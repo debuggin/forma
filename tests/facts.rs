@@ -159,7 +159,7 @@ fn a_function_of_one_name_in_two_programs() {
 fn without_a_reader_a_changed_file_is_named() {
     let tree = Tree::new(&[("a.cpp", "one")]);
     tree.take(&(tree.state("a.cpp") + &function("work", "a.cpp", 1, 1, "d") + "Z\ta.cpp\twhole\n"));
-    let facts = Facts::open(&tree.store(), &tree.root(), None).unwrap();
+    let facts = Facts::open(&tree.store(), &tree.root(), &tree.root(), None).unwrap();
     let answer = || facts.answer(&tree.root().join("a.cpp"), 1, 1).unwrap();
     assert_eq!(answer(), "called by nothing the compiler sees\n");
     std::fs::write(tree.root().join("a.cpp"), "other").unwrap();

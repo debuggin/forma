@@ -9,9 +9,11 @@ mod files;
 mod graph;
 mod reader;
 pub mod store;
+mod trees;
 
 pub use graph::Graph;
 pub use reader::Reader;
+pub use trees::{Base, Trees};
 
 use anyhow::Result;
 use files::Files;
@@ -28,6 +30,8 @@ const PATIENCE: Duration = Duration::from_secs(20);
 pub struct Facts {
     shared: Arc<Shared>,
     files: Mutex<Files>,
+    /// The tree whose build made the headers that are not in git.
+    built: PathBuf,
     /// The sources the compile database names.
     units: Vec<String>,
     reader: Option<Sender<reader::Order>>,
@@ -50,8 +54,9 @@ struct Unread {
 }
 
 impl Facts {
-    /// The facts on the tree at `root`, kept in the file `store`. Without a reader a changed file is only named.
-    pub fn open(store: &Path, root: &Path, reader: Option<Reader>) -> Result<Self> {
+    /// The facts on the tree at `root`, kept in the file `store`; `built` is the tree that has the headers a build
+    /// makes, most often the same. Without a reader a changed file is only named.
+    pub fn open(store: &Path, root: &Path, built: &Path, reader: Option<Reader>) -> Result<Self> {
         let store = Store::open(store)?;
         let shared = Arc::new(Shared {
             root: root.to_path_buf(),
@@ -68,7 +73,13 @@ impl Facts {
                 .spawn(move || reader.serve(store, &shared, &orders))
                 .map(|_| order)
         });
-        Ok(Self { shared, files: Mutex::default(), units, reader: reader.transpose()? })
+        Ok(Self {
+            shared,
+            files: Mutex::default(),
+            built: built.to_path_buf(),
+            units,
+            reader: reader.transpose()?,
+        })
     }
 
     /// The function written in these lines of a file, with who calls it, what it calls, how far a change reaches and
@@ -102,8 +113,9 @@ impl Facts {
     fn renew(&self) -> Option<String> {
         let stale = {
             let mut files = self.files.lock().unwrap_or_else(|broken| broken.into_inner());
-            files.look(&self.shared.root);
-            files.stale(&self.graph(), &self.units)
+            let graph = self.graph();
+            files.look(&self.shared.root, &self.built, &graph);
+            files.stale(&graph, &self.units)
         };
         if stale.is_empty() {
             return None;

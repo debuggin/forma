@@ -104,6 +104,16 @@ impl Store {
         Ok(count)
     }
 
+    /// Writes all facts into a new file.
+    pub fn copy(&self, to: &Path) -> Result<()> {
+        let part = to.with_extension("part");
+        if part.exists() {
+            std::fs::remove_file(&part)?;
+        }
+        self.conn.execute("VACUUM INTO ?1", [part.to_string_lossy()])?;
+        Ok(std::fs::rename(part, to)?)
+    }
+
     /// A source that is gone takes with it what only it told.
     pub fn forget(&mut self, unit: &str) -> Result<()> {
         let tx = self.conn.transaction()?;

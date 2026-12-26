@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 /// While many units are read, what is new comes into the answers this often.
 const SHOWN: Duration = Duration::from_secs(30);
 
+/// The file a compile database is in.
+pub(super) const DATABASE: &str = "compile_commands.json";
+
 pub(super) type Order = Vec<Stale>;
 
 /// The program that reads C++, and the folder with the compile database it reads by.
@@ -38,7 +41,7 @@ struct Running {
 impl Reader {
     /// The sources in the tree that the compile database names.
     pub(super) fn units(&self, root: &Path) -> Result<Vec<String>> {
-        let path = self.database.join("compile_commands.json");
+        let path = self.database.join(DATABASE);
         let text = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         let commands: Vec<serde_json::Value> = serde_json::from_slice(&text)?;
         let root = root.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_string() + "/";
@@ -141,7 +144,7 @@ impl Reader {
         }
         let mut command = Command::new(&self.program);
         command.arg(&self.database).arg(root).arg(&out).arg("these").arg(&list);
-        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(File::create(out.with_extension("err"))?);
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // no window
         let child = command.spawn().with_context(|| format!("starting {}", self.program.display()))?;
@@ -153,7 +156,8 @@ impl Running {
     fn take(&mut self, store: &mut Store) -> Result<()> {
         let ended = self.child.wait()?;
         if !ended.success() {
-            bail!("the reader ended with {ended}");
+            let said = std::fs::read_to_string(self.out.with_extension("err")).unwrap_or_default();
+            bail!("the reader ended with {ended} and said: {}", said.trim());
         }
         let taken = store.take(BufReader::with_capacity(1 << 20, File::open(&self.out)?))?;
         if taken != self.units.len() {
@@ -161,6 +165,7 @@ impl Running {
         }
         std::fs::remove_file(&self.out)?;
         std::fs::remove_file(self.out.with_extension("list"))?;
+        std::fs::remove_file(self.out.with_extension("err"))?;
         Ok(())
     }
 }

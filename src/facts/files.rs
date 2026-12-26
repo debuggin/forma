@@ -39,8 +39,9 @@ impl Stale {
 }
 
 impl Files {
-    /// Looks at every file; only one whose size or time is another is read.
-    pub fn look(&mut self, root: &Path) {
+    /// Looks at every file; only one whose size or time is another is read. `known` are the files the units have read:
+    /// what a build made is hidden from git, and stands in the tree that was built.
+    pub fn look(&mut self, root: &Path, built: &Path, known: &Graph) {
         let found = Mutex::new(Vec::new());
         ignore::WalkBuilder::new(root).hidden(false).threads(8).build_parallel().run(|| {
             Box::new(|entry| {
@@ -57,7 +58,14 @@ impl Files {
                 ignore::WalkState::Continue
             })
         });
-        let found = found.into_inner().unwrap_or_default();
+        let mut found = found.into_inner().unwrap_or_default();
+        let there: HashSet<String> = found.iter().map(|(path, ..)| path.clone()).collect();
+        let read = known.reads.keys().filter_map(|file| known.files.get(*file as usize));
+        found.extend(read.filter(|path| !there.contains(*path)).filter_map(|path| {
+            let meta =
+                std::fs::metadata(root.join(path)).or_else(|_| std::fs::metadata(built.join(path))).ok()?;
+            Some((path.clone(), meta.len(), meta.modified().ok()))
+        }));
         self.now = found
             .into_par_iter()
             .map(|(path, size, changed)| {
@@ -66,6 +74,7 @@ impl Files {
                 let sha256 = match known {
                     Some(stamp) => stamp.sha256.clone(),
                     None => std::fs::read(root.join(&path))
+                        .or_else(|_| std::fs::read(built.join(&path)))
                         .map(|bytes| format!("{:x}", Sha256::digest(bytes)))
                         .unwrap_or_default(),
                 };
@@ -87,7 +96,6 @@ impl Files {
             }
         }
         for (file, reads) in &graph.reads {
-            // What is made by a build stands outside of the tree and is not looked at.
             let Some(file) = graph.files.get(*file as usize) else { continue };
             let state = self.now.get(file).map_or("", |stamp| stamp.sha256.as_str());
             let old = reads.iter().filter(|(_, sha256)| sha256 != state).map(|(unit, _)| unit);

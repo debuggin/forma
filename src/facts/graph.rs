@@ -101,8 +101,8 @@ pub(super) struct Unit {
 
 pub struct Graph {
     pub(super) units: Vec<Unit>,
-    /// Who read a file, and in which state.
-    pub(super) reads: HashMap<u32, Vec<(u32, String)>>,
+    /// The states in which a file was read, each with the units that did; most often there is one.
+    pub(super) reads: HashMap<u32, Vec<(String, Vec<u32>)>>,
     pub(super) root: PathBuf,
     pub(super) files: Vec<String>,
     pub(super) functions: Vec<Function>,
@@ -251,13 +251,18 @@ impl Graph {
             units.resize_with(units.len().max(id + 1), || Unit { path: String::new(), reads: 0 });
             units[id].path = row.get(1)?;
         }
-        let mut reads: HashMap<u32, Vec<(u32, String)>> = HashMap::new();
+        let mut reads: HashMap<u32, Vec<(String, Vec<u32>)>> = HashMap::new();
         let mut find = conn.prepare("SELECT unit, file, sha256 FROM reads")?;
         let mut rows = find.query([])?;
         while let Some(row) = rows.next()? {
             let unit: u32 = row.get(0)?;
             units[unit as usize].reads += 1;
-            add(&mut reads, row.get(1)?, (unit, row.get(2)?));
+            let sha256 = row.get_ref(2)?.as_str()?;
+            let states = reads.entry(row.get(1)?).or_default();
+            match states.iter_mut().find(|(state, _)| state == sha256) {
+                Some((_, units)) => units.push(unit),
+                None => states.push((sha256.to_string(), vec![unit])),
+            }
         }
         let (things, uses) = things(conn, &keys, &one)?;
         let mut things_in: HashMap<u32, Vec<u32>> = HashMap::new();

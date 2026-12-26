@@ -13,7 +13,7 @@
 //   L from file line text                    a string written in the code
 //   X from file line name                    a call of a function that is not ours, or of a value that can be called
 //   N id file line kind name                 a type, field, constant or global of ours
-//   R from id kind file line                 a use of it: writes, reads, type
+//   R from id kind file line                 a use of it: writes, reads, type; builds: an object of the type is made
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Mangle.h"
@@ -620,6 +620,7 @@ class Reader : public RecursiveASTVisitor<Reader> {
         const InitListExpr* whole = list->isSemanticForm() ? list : list->getSemanticForm();
         if (!whole || !whole->getType()->isRecordType()) { return true; }
         const auto* record = whole->getType()->getAsRecordDecl();
+        use(record, "builds", whole->getBeginLoc());
         unsigned i = 0;
         if (const auto* made = dyn_cast<CXXRecordDecl>(record)) { i = made->getNumBases(); }
         for (const FieldDecl* field : record->fields()) {
@@ -677,6 +678,7 @@ class Reader : public RecursiveASTVisitor<Reader> {
 
     bool VisitCXXConstructExpr(CXXConstructExpr* made) {
         if (handed_.count(made)) { return true; }
+        if (!made->getConstructor()->isCopyOrMoveConstructor()) { use(made->getConstructor()->getParent(), "builds", made->getLocation()); }
         hand_arguments(made);
         bound(made->arguments(), nullptr);
         edge(made->getConstructor(), "builds", made->getLocation());

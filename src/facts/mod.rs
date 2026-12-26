@@ -82,12 +82,15 @@ impl Facts {
         })
     }
 
-    /// The function written in these lines of a file, with who calls it, what it calls, how far a change reaches and
-    /// what of that is not known. Nothing when no compiler has told of a function there.
+    /// Of the function written in these lines of a file: who calls it, what it calls, how far a change reaches and what
+    /// of that is not known. Of a type: who builds and names it, and where its fields are written and read. Nothing
+    /// when no compiler has told of either there.
     pub fn answer(&self, file: &Path, first: usize, last: usize) -> Option<String> {
         let changed = self.renew();
         let graph = self.graph();
-        let answer = graph.function_at(file, first, last).map(|function| graph.answer(function));
+        let function = graph.function_at(file, first, last).map(|function| graph.answer(function));
+        let answer =
+            function.or_else(|| graph.type_at(file, first, last).map(|id| graph.answer_type(id, last)));
         match (answer, changed) {
             (Some(answer), Some(changed)) => Some(answer + &changed),
             (answer, changed) => answer.or(changed),

@@ -10,7 +10,7 @@ use std::io::BufRead;
 use std::path::Path;
 
 /// Raised when the tables change. The facts can be read anew at any time, so an older store is made afresh.
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 
 const TABLES: &str = "
 CREATE TABLE units(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, whole INTEGER NOT NULL) STRICT;
@@ -36,8 +36,15 @@ CREATE TABLE addresses(piece INTEGER NOT NULL, function INTEGER NOT NULL, type T
 CREATE INDEX addresses_of_piece ON addresses(piece);
 CREATE TABLE skipped(piece INTEGER NOT NULL, file INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL) STRICT;
 CREATE INDEX skipped_of_piece ON skipped(piece);
+CREATE TABLE things(piece INTEGER NOT NULL, thing INTEGER NOT NULL, file INTEGER NOT NULL, line INTEGER NOT NULL,
+    kind TEXT NOT NULL, name TEXT NOT NULL, whole INTEGER NOT NULL) STRICT;
+CREATE INDEX things_of_piece ON things(piece);
+CREATE TABLE uses(piece INTEGER NOT NULL, source INTEGER NOT NULL, thing INTEGER NOT NULL, kind TEXT NOT NULL,
+    file INTEGER NOT NULL, line INTEGER NOT NULL) STRICT;
+CREATE INDEX uses_of_piece ON uses(piece);
 ";
-const FACTS: [&str; 6] = ["definitions", "edges", "unsettled", "overrides", "addresses", "skipped"];
+const FACTS: [&str; 8] =
+    ["definitions", "edges", "unsettled", "overrides", "addresses", "skipped", "things", "uses"];
 
 pub struct Store {
     pub(super) conn: Connection,
@@ -80,7 +87,8 @@ impl Store {
             let line = line.trim_end_matches('\r');
             let fields: Vec<&str> = line.split('\t').collect();
             let piece = match fields[..] {
-                ["F", id, file, ..] | ["E", id, _, _, file, ..] | ["P" | "U", id, file, ..] => (id, file),
+                ["F" | "P" | "U", id, file, ..] | ["E" | "R", id, _, _, file, ..] => (id, file),
+                ["N", _, file, ..] => ("", file),
                 ["O" | "I", id, ..] => (id, ""),
                 ["S", file, ..] => ("", file),
                 ["H", file, sha256] => {
@@ -271,6 +279,30 @@ fn write(tx: &Transaction, names: &mut Names, piece: i64, line: &str) -> Result<
                 file,
                 count(first)?,
                 count(last)?,
+            ])?;
+        }
+        ["N", id, file, at, kind, name, named] => {
+            let (id, file) = (names.function(tx, id)?, names.file(tx, file)?);
+            tx.prepare_cached("INSERT INTO things VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?.execute(params![
+                piece,
+                id,
+                file,
+                count(at)?,
+                kind,
+                name,
+                named != "named"
+            ])?;
+        }
+        ["R", from, id, kind, file, at] => {
+            let (from, id, file) =
+                (names.function(tx, from)?, names.function(tx, id)?, names.file(tx, file)?);
+            tx.prepare_cached("INSERT INTO uses VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?.execute(params![
+                piece,
+                from,
+                id,
+                kind,
+                file,
+                count(at)?
             ])?;
         }
         _ => bail!(bad()),

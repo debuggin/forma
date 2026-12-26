@@ -1,6 +1,6 @@
 //! Puts into few lines what a graph says of one function.
 
-use super::graph::{Edge, Function, Graph, Kind, NONE, Why};
+use super::graph::{Edge, Function, Graph, Kind, NONE, Use, Way, Why};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -9,6 +9,8 @@ use std::path::Path;
 const NAMED: usize = 12;
 /// So many places are given for one caller, and so many of a sort that is not settled or not seen.
 const PLACES: usize = 4;
+/// So many fields of a type are told of.
+const FIELDS: usize = 24;
 
 /// By what the callers are sorted: tests last, then file, line and number of the function.
 type Place<'a> = (bool, &'a str, u32, u32);
@@ -30,6 +32,13 @@ impl Graph {
             it.last as usize == last && it.first as usize >= first && !it.flags.contains(['l', 'i'])
         })
         .min_by_key(|id| self.functions[*id as usize].first)
+    }
+
+    /// The type that is written in these lines of a file.
+    pub fn type_at(&self, file: &Path, first: usize, last: usize) -> Option<u32> {
+        let here = self.things_in.get(&self.number(file)?)?.iter().copied();
+        here.filter(|id| self.things[id].is_type && self.things[id].whole)
+            .find(|id| (first..=last).contains(&(self.things[id].line as usize)))
     }
 
     /// For each line the innermost function with a name that it stands in.
@@ -73,6 +82,73 @@ impl Graph {
         self.reaches(&mut out, function);
         self.not_known(&mut out, function, it);
         out
+    }
+
+    /// Who builds and uses a type, and where its fields are written and read; the type ends with the line `last`.
+    pub fn answer_type(&self, id: u32, last: usize) -> String {
+        let mut out = String::new();
+        let it = &self.things[&id];
+        let uses = self.uses_of(id);
+        let of = |way: Way| uses.iter().filter(move |one| one.way == way);
+        self.used(&mut out, "built", of(Way::Builds));
+        self.used(&mut out, "named", of(Way::Names));
+        let inside = format!("{}::", it.name);
+        let fields = self.things_in[&it.file].iter().filter(|field| {
+            let field = &self.things[field];
+            (it.line as usize..=last).contains(&(field.line as usize))
+                && !field.is_type
+                && field.name.strip_prefix(&inside).is_some_and(|rest| !rest.contains("::"))
+        });
+        let mut fields: Vec<(&str, &[Use])> =
+            fields.map(|field| (&self.things[field].name[inside.len()..], self.uses_of(*field))).collect();
+        let left = fields.len().saturating_sub(FIELDS);
+        fields.truncate(FIELDS);
+        for (name, uses) in fields {
+            let places = |way: Way| -> BTreeSet<(bool, String)> {
+                let of = uses
+                    .iter()
+                    .filter(|one| one.way == way)
+                    .map(|one| self.files[one.file as usize].as_str());
+                uses.iter()
+                    .filter(|one| one.way == way)
+                    .zip(of)
+                    .map(|(one, file)| (is_test(file), format!("{file}:{}", one.line)))
+                    .collect()
+            };
+            let (written, read) = (places(Way::Writes), places(Way::Reads));
+            let first: Vec<&str> = written.iter().take(PLACES).map(|(_, place)| place.as_str()).collect();
+            let more = some(written.len().saturating_sub(PLACES), " and ", " more");
+            let written = if first.is_empty() {
+                "nowhere".to_string()
+            } else {
+                format!("at {}{more}", first.join(", "))
+            };
+            writeln!(out, " {name}: written {written}; read at {}", number(read.len(), "place")).unwrap();
+        }
+        if left > 0 {
+            writeln!(out, " and {} more", number(left, "field")).unwrap();
+        }
+        self.unseen_word(&mut out, word(&it.name), it.file, (it.line, last as u32), &HashSet::new());
+        out
+    }
+
+    /// The functions of these uses, tests last.
+    fn used<'a>(&'a self, out: &mut String, how: &str, uses: impl Iterator<Item = &'a Use>) {
+        let mut users: BTreeMap<(bool, &str, u32), BTreeSet<u32>> = BTreeMap::new();
+        for one in uses {
+            let file = self.files[one.file as usize].as_str();
+            users.entry((is_test(file), file, one.source)).or_default().insert(one.line);
+        }
+        let tests = users.keys().filter(|(test, ..)| *test).count();
+        match users.len() {
+            0 => writeln!(out, "{how} nowhere the compiler sees").unwrap(),
+            all => writeln!(out, "{how} in {}{}:", number(all, "function"), some(tests, ", ", " in tests"))
+                .unwrap(),
+        }
+        for ((_, file, source), lines) in users.iter().take(NAMED) {
+            writeln!(out, " {file}:{} {}", places(lines), self.short(*source)).unwrap();
+        }
+        self.more(out, users.keys().skip(NAMED).map(|(_, file, _)| *file));
     }
 
     fn called_by(&self, out: &mut String, function: u32) {
@@ -288,7 +364,27 @@ impl Graph {
             writeln!(out, "not settled: a template calls something named {word} at {}", few(&templates))
                 .unwrap();
         }
-        let own = |file: u32, line: u32| file == it.file && (it.first..=it.last).contains(&line);
+        self.unseen_word(out, word, it.file, (it.first, it.last), &seen);
+        let parts = self.skipped.get(&it.file).into_iter().flatten();
+        let parts: Vec<String> = parts
+            .filter(|(first, last)| *first >= it.first && *last <= it.last)
+            .map(|(first, last)| format!("{first}-{last}"))
+            .collect();
+        if !parts.is_empty() {
+            writeln!(out, "not seen: lines {} of it are left out of this build", parts.join(", ")).unwrap();
+        }
+    }
+
+    /// Where a name stands in text no reader has understood, but for the lines of its own and those that are known.
+    fn unseen_word(
+        &self,
+        out: &mut String,
+        word: &str,
+        home: u32,
+        lines: (u32, u32),
+        seen: &HashSet<(u32, u32)>,
+    ) {
+        let own = |file: u32, line: u32| file == home && (lines.0..=lines.1).contains(&line);
         let mut texts: BTreeMap<Why, BTreeSet<String>> = BTreeMap::new();
         for (why, file, line) in self.unseen_places(word) {
             if !own(file, line) && !seen.contains(&(file, line)) {
@@ -302,14 +398,6 @@ impl Graph {
                 Why::LeftOut => "lines this build leaves out",
             };
             writeln!(out, "not seen: {word} also stands in {why}: {}", few(&places)).unwrap();
-        }
-        let parts = self.skipped.get(&it.file).into_iter().flatten();
-        let parts: Vec<String> = parts
-            .filter(|(first, last)| *first >= it.first && *last <= it.last)
-            .map(|(first, last)| format!("{first}-{last}"))
-            .collect();
-        if !parts.is_empty() {
-            writeln!(out, "not seen: lines {} of it are left out of this build", parts.join(", ")).unwrap();
         }
     }
 

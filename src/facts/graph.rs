@@ -3,6 +3,7 @@
 use super::store::Store;
 use anyhow::Result;
 use rayon::prelude::*;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -49,6 +50,35 @@ pub(super) struct Function {
     pub flags: String,
 }
 
+/// A type, field, constant or global value.
+#[derive(Debug, Clone)]
+pub(super) struct Thing {
+    pub name: String,
+    pub file: u32,
+    pub line: u32,
+    pub is_type: bool,
+    /// Else it is only named there.
+    pub whole: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Way {
+    Builds,
+    Writes,
+    Reads,
+    Names,
+}
+
+/// One place where `source` uses `thing`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Use {
+    pub thing: u32,
+    pub way: Way,
+    pub source: u32,
+    pub file: u32,
+    pub line: u32,
+}
+
 /// A file with text that no reader has understood: all of it, or the lines this build leaves out.
 pub(super) struct Unseen {
     pub file: u32,
@@ -89,6 +119,11 @@ pub struct Graph {
     pub(super) of_type: HashMap<String, Vec<u32>>,
     /// Several programs have a function of one name: a declaration that may mean each of them.
     pub(super) perhaps: HashMap<u32, Vec<u32>>,
+    pub(super) things: HashMap<u32, Thing>,
+    /// By file, sorted by line.
+    pub(super) things_in: HashMap<u32, Vec<u32>>,
+    /// Sorted by thing.
+    pub(super) uses: Vec<Use>,
     pub(super) unseen: Vec<Unseen>,
     pub(super) in_file: HashMap<u32, Vec<u32>>,
     pub(super) skipped: HashMap<u32, Vec<(u32, u32)>>,
@@ -224,7 +259,16 @@ impl Graph {
             units[unit as usize].reads += 1;
             add(&mut reads, row.get(1)?, (unit, row.get(2)?));
         }
+        let (things, uses) = things(conn, &keys, &one)?;
+        let mut things_in: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (id, thing) in &things {
+            add(&mut things_in, thing.file, *id);
+        }
+        things_in.values_mut().for_each(|all| all.sort_unstable_by_key(|id| (things[id].line, *id)));
         let mut graph = Self {
+            things,
+            things_in,
+            uses,
             units,
             reads,
             root: root.to_path_buf(),
@@ -327,10 +371,71 @@ impl Graph {
         &self.from[from..to]
     }
 
+    pub(super) fn uses_of(&self, thing: u32) -> &[Use] {
+        let from = self.uses.partition_point(|one| one.thing < thing);
+        let to = self.uses.partition_point(|one| one.thing <= thing);
+        &self.uses[from..to]
+    }
+
     /// How many functions and places the graph has.
     pub fn size(&self) -> (usize, usize) {
         (self.in_file.values().map(Vec::len).sum(), self.to.len())
     }
+}
+
+/// All types, fields and values with their uses. One that is only named in a file is the one that is written elsewhere.
+fn things(
+    conn: &rusqlite::Connection,
+    keys: &[String],
+    one: &[u32],
+) -> Result<(HashMap<u32, Thing>, Vec<Use>)> {
+    let mut things: HashMap<u32, Thing> = HashMap::new();
+    let mut find = conn.prepare("SELECT thing, name, file, line, kind, whole FROM things")?;
+    let mut rows = find.query([])?;
+    while let Some(row) = rows.next()? {
+        if let Entry::Vacant(free) = things.entry(row.get(0)?) {
+            let is_type = row.get_ref(4)?.as_str()? == "type";
+            free.insert(Thing {
+                name: row.get(1)?,
+                file: row.get(2)?,
+                line: row.get(3)?,
+                is_type,
+                whole: row.get(5)?,
+            });
+        }
+    }
+    let bare = |id: u32| keys[id as usize].split("@@").next().unwrap_or_default();
+    let mut written: HashMap<&str, Vec<u32>> = HashMap::new();
+    for (id, _) in things.iter().filter(|(_, thing)| thing.whole) {
+        add(&mut written, bare(*id), *id);
+    }
+    let named: HashMap<u32, u32> = things
+        .iter()
+        .filter(|(_, thing)| !thing.whole)
+        .filter_map(|(id, _)| match written.get(bare(*id))?.as_slice() {
+            [single] => Some((*id, *single)),
+            _ => None,
+        })
+        .collect();
+    let mut uses = Vec::new();
+    let mut find = conn.prepare("SELECT thing, source, kind, file, line FROM uses")?;
+    let mut rows = find.query([])?;
+    while let Some(row) = rows.next()? {
+        let thing = row.get(0)?;
+        let way = match row.get_ref(2)?.as_str()? {
+            "builds" => Way::Builds,
+            "writes" => Way::Writes,
+            "reads" => Way::Reads,
+            _ => Way::Names,
+        };
+        let source = one[row.get::<_, usize>(1)?];
+        let thing = named.get(&thing).copied().unwrap_or(thing);
+        uses.push(Use { thing, way, source, file: row.get(3)?, line: row.get(4)? });
+    }
+    uses.par_sort_unstable();
+    uses.dedup();
+    things.retain(|id, _| !named.contains_key(id));
+    Ok((things, uses))
 }
 
 /// A file of a language that has a reader.

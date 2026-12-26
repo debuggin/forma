@@ -165,3 +165,22 @@ fn without_a_reader_a_changed_file_is_named() {
     std::fs::write(tree.root().join("a.cpp"), "other").unwrap();
     assert!(answer().ends_with("not read yet: 1 source whose files have changed (a.cpp)\n"), "{}", answer());
 }
+
+#[test]
+fn a_type_with_its_builders_and_fields() {
+    let tree = Tree::new(&[("a.h", ""), ("a.cpp", "")]);
+    let told = "N\tcpp|T\ta.h\t1\ttype\tspace::T\t-\nN\tcpp|T@size\ta.h\t2\tfield\tspace::T::size\t-\n"
+        .to_string()
+        + "N\tcpp|T@depth\ta.h\t3\tfield\tspace::T::depth\t-\n"
+        + &function("make", "a.cpp", 1, 5, "d")
+        + "R\tcpp|make\tcpp|T\tbuilds\ta.cpp\t2\nR\tcpp|make\tcpp|T\ttype\ta.cpp\t2\n"
+        + "R\tcpp|make\tcpp|T@size\twrites\ta.cpp\t2\nR\tcpp|make\tcpp|T@size\treads\ta.cpp\t3\n"
+        + "Z\ta.cpp\twhole\n";
+    tree.take(&told);
+    let facts = Facts::open(&tree.store(), &tree.root(), &tree.root(), None).unwrap();
+    assert_eq!(
+        facts.answer(&tree.root().join("a.h"), 1, 4).unwrap(),
+        "built in 1 function:\n a.cpp:2 space::make\nnamed in 1 function:\n a.cpp:2 space::make\n \
+         size: written at a.cpp:2; read at 1 place\n depth: written nowhere; read at 0 places\n"
+    );
+}

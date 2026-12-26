@@ -1,0 +1,153 @@
+//! Who calls a function, what it calls and how far a change of it reaches, as the compilers know it. The readers of the
+//! languages write lines (see `store`); the store keeps each fact once; answers come from a graph in memory.
+//!
+//! Before an answer the files are looked at. What was read in another state than it has now is read anew: the answer
+//! waits for one unit of each changed file, the others are read behind it and named until they are done.
+
+mod answer;
+mod files;
+mod graph;
+mod reader;
+pub mod store;
+
+pub use graph::Graph;
+pub use reader::Reader;
+
+use anyhow::Result;
+use files::Files;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::{Duration, Instant};
+use store::Store;
+
+/// An agent waits this long at most for what has changed.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+pub struct Facts {
+    shared: Arc<Shared>,
+    files: Mutex<Files>,
+    /// The sources the compile database names.
+    units: Vec<String>,
+    reader: Option<Sender<reader::Order>>,
+}
+
+/// What the answers and the reading both know.
+struct Shared {
+    root: PathBuf,
+    graph: RwLock<Arc<Graph>>,
+    unread: Mutex<Unread>,
+    read: Condvar,
+}
+
+#[derive(Default)]
+struct Unread {
+    /// Units that are being read or wait for it.
+    waiting: BTreeSet<String>,
+    /// Units the reader could not read in the state they have, with that state.
+    failed: Vec<(String, String)>,
+}
+
+impl Facts {
+    /// The facts on the tree at `root`, kept in the file `store`. Without a reader a changed file is only named.
+    pub fn open(store: &Path, root: &Path, reader: Option<Reader>) -> Result<Self> {
+        let store = Store::open(store)?;
+        let shared = Arc::new(Shared {
+            root: root.to_path_buf(),
+            graph: RwLock::new(Arc::new(Graph::load(&store, root)?)),
+            unread: Mutex::default(),
+            read: Condvar::new(),
+        });
+        let units = reader.as_ref().map(|reader| reader.units(root)).transpose()?.unwrap_or_default();
+        let reader = reader.map(|reader| {
+            let (order, orders) = channel();
+            let shared = shared.clone();
+            std::thread::Builder::new()
+                .name("facts".into())
+                .spawn(move || reader.serve(store, &shared, &orders))
+                .map(|_| order)
+        });
+        Ok(Self { shared, files: Mutex::default(), units, reader: reader.transpose()? })
+    }
+
+    /// The function written in these lines of a file, with who calls it, what it calls, how far a change reaches and
+    /// what of that is not known. Nothing when no compiler has told of a function there.
+    pub fn answer(&self, file: &Path, first: usize, last: usize) -> Option<String> {
+        let changed = self.renew();
+        let graph = self.graph();
+        let answer = graph.function_at(file, first, last).map(|function| graph.answer(function));
+        match (answer, changed) {
+            (Some(answer), Some(changed)) => Some(answer + &changed),
+            (answer, changed) => answer.or(changed),
+        }
+    }
+
+    /// For each line of a file the name of the innermost function it stands in.
+    pub fn functions_at(&self, file: &Path, lines: &[usize]) -> Vec<Option<String>> {
+        self.renew();
+        let graph = self.graph();
+        graph
+            .functions_at(file, lines)
+            .into_iter()
+            .map(|function| function.map(|id| graph.short(id)))
+            .collect()
+    }
+
+    pub fn graph(&self) -> Arc<Graph> {
+        self.shared.graph.read().unwrap_or_else(|broken| broken.into_inner()).clone()
+    }
+
+    /// Has read anew what has changed, and says what of it is not read yet.
+    fn renew(&self) -> Option<String> {
+        let stale = {
+            let mut files = self.files.lock().unwrap_or_else(|broken| broken.into_inner());
+            files.look(&self.shared.root);
+            files.stale(&self.graph(), &self.units)
+        };
+        if stale.is_empty() {
+            return None;
+        }
+        let shared = &self.shared;
+        let mut unread = shared.unread.lock().unwrap_or_else(|broken| broken.into_inner());
+        if let Some(reader) = &self.reader {
+            let new = |unit: &&files::Stale| {
+                !unread.waiting.contains(&unit.unit)
+                    && !unread.failed.contains(&(unit.unit.clone(), unit.state.clone()))
+            };
+            let mut order: Vec<files::Stale> = stale.iter().filter(new).cloned().collect();
+            if !order.is_empty() {
+                order.sort_by_key(|unit| !unit.first);
+                unread.waiting.extend(order.iter().map(|unit| unit.unit.clone()));
+                // The thread ends only with this value.
+                let _ = reader.send(order);
+            }
+            let until = Instant::now() + PATIENCE;
+            let first =
+                |unread: &Unread| stale.iter().any(|unit| unit.first && unread.waiting.contains(&unit.unit));
+            while first(&unread) && Instant::now() < until {
+                let left = until.saturating_duration_since(Instant::now());
+                unread =
+                    shared.read.wait_timeout(unread, left).unwrap_or_else(|broken| broken.into_inner()).0;
+            }
+        }
+        let open: Vec<&files::Stale> = stale
+            .iter()
+            .filter(|unit| {
+                self.reader.is_none()
+                    || unread.waiting.contains(&unit.unit)
+                    || unread.failed.iter().any(|(name, _)| *name == unit.unit)
+            })
+            .collect();
+        if open.is_empty() {
+            return None;
+        }
+        let because: BTreeSet<&str> = open.iter().map(|unit| unit.because.as_str()).collect();
+        let because: Vec<&str> = because.into_iter().take(4).collect();
+        Some(format!(
+            "not read yet: {} whose files have changed ({})\n",
+            answer::number(open.len(), "source"),
+            because.join(", ")
+        ))
+    }
+}

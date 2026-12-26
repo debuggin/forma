@@ -1,0 +1,412 @@
+//! Puts into few lines what a graph says of one function.
+
+use super::graph::{Edge, Function, Graph, Kind, NONE, Unseen, Why};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt::Write as _;
+use std::path::Path;
+
+/// So many callers and callees are named; of the rest their number and where they are.
+const NAMED: usize = 12;
+/// So many places are given for one caller, and so many of a sort that is not settled or not seen.
+const PLACES: usize = 4;
+
+/// By what the callers are sorted: tests last, then file, line and number of the function.
+type Place<'a> = (bool, &'a str, u32, u32);
+
+/// Where one caller calls, and in which ways.
+#[derive(Default)]
+struct Calls {
+    lines: BTreeSet<u32>,
+    how: BTreeSet<&'static str>,
+}
+
+impl Graph {
+    /// The function that is written in these lines of a file and ends with them.
+    pub fn function_at(&self, file: &Path, first: usize, last: usize) -> Option<u32> {
+        let file = self.number(file)?;
+        let here = self.in_file.get(&file)?.iter().copied();
+        here.filter(|id| {
+            let it = &self.functions[*id as usize];
+            it.last as usize == last && it.first as usize >= first && !it.flags.contains(['l', 'i'])
+        })
+        .min_by_key(|id| self.functions[*id as usize].first)
+    }
+
+    /// For each line the innermost function with a name that it stands in.
+    pub fn functions_at(&self, file: &Path, lines: &[usize]) -> Vec<Option<u32>> {
+        let here = self.number(file).and_then(|file| self.in_file.get(&file)).map_or(&[][..], Vec::as_slice);
+        let inner = |line: usize| {
+            let around = here.iter().copied().filter(|id| {
+                let it = &self.functions[*id as usize];
+                (it.first as usize..=it.last as usize).contains(&line) && !it.flags.contains(['l', 'i'])
+            });
+            around.min_by_key(|id| self.functions[*id as usize].last - self.functions[*id as usize].first)
+        };
+        lines.iter().map(|line| inner(*line)).collect()
+    }
+
+    /// All functions of this name; the types and namespaces it stands in may be left out from the left.
+    pub fn named(&self, name: &str) -> Vec<u32> {
+        let ends = format!("::{name}");
+        let all = self.in_file.values().flatten().copied();
+        let mut found: Vec<u32> = all
+            .filter(|id| {
+                let it = &self.functions[*id as usize];
+                (it.name == name || it.name.ends_with(&ends)) && !it.flags.contains(['l', 'i'])
+            })
+            .collect();
+        found.sort_unstable();
+        found
+    }
+
+    fn number(&self, file: &Path) -> Option<u32> {
+        let file = file.strip_prefix(&self.root).unwrap_or(file).to_string_lossy().replace('\\', "/");
+        self.files.iter().position(|known| *known == file).map(|at| at as u32)
+    }
+
+    /// Who calls it, what it calls, how far a change reaches, and what of that is not known.
+    pub fn answer(&self, function: u32) -> String {
+        let mut out = String::new();
+        let it = &self.functions[function as usize];
+        self.called_by(&mut out, function);
+        self.calls(&mut out, function);
+        self.reaches(&mut out, function);
+        self.not_known(&mut out, function, it);
+        out
+    }
+
+    fn called_by(&self, out: &mut String, function: u32) {
+        let mut edges: Vec<(Edge, &'static str)> =
+            self.callers(function).iter().map(|edge| (*edge, "")).collect();
+        for base in self.over(function) {
+            edges.extend(
+                self.callers(base)
+                    .iter()
+                    .filter(|e| e.kind == Kind::Virtual)
+                    .map(|edge| (*edge, " (virtual)")),
+            );
+        }
+        for declared in self.perhaps.get(&function).into_iter().flatten() {
+            let which = " (or another program's function of this name)";
+            edges.extend(self.callers(*declared).iter().map(|edge| (*edge, which)));
+        }
+        let mut callers: BTreeMap<Place<'_>, Calls> = BTreeMap::new();
+        let mut library = BTreeSet::new();
+        for (edge, how) in &edges {
+            let source = &self.functions[edge.source as usize];
+            if source.name.is_empty() && self.keys[edge.source as usize].starts_with("other:") {
+                library.insert(&self.keys[edge.source as usize]["other:".len()..]);
+                continue;
+            }
+            let file = self.files[edge.file as usize].as_str();
+            let caller = callers.entry((is_test(file), file, source.first, edge.source)).or_default();
+            caller.lines.insert(edge.line);
+            caller.how.insert(match edge.kind {
+                Kind::Names => " (takes its address)",
+                Kind::Lambda => " (it is written there)",
+                Kind::Virtual if how.is_empty() => " (virtual)",
+                _ => how,
+            });
+        }
+        let functions: BTreeSet<(bool, u32)> = callers.keys().map(|(test, _, _, id)| (*test, *id)).collect();
+        let tests = functions.iter().filter(|(test, _)| *test).count();
+        match functions.len() {
+            0 => out.push_str("called by nothing the compiler sees\n"),
+            _ => writeln!(out, "called by {}{}:", functions.len(), some(tests, ", ", " in tests")).unwrap(),
+        }
+        for ((_, file, _, id), Calls { lines, how }) in callers.iter().take(NAMED) {
+            let how: String = how.iter().copied().collect();
+            writeln!(out, " {file}:{} {}{how}", places(lines), self.short(*id)).unwrap();
+        }
+        self.more(out, callers.keys().skip(NAMED).map(|(_, file, ..)| *file));
+        if !library.is_empty() {
+            let names: Vec<&str> = library.iter().take(PLACES).copied().collect();
+            let more = some(library.len().saturating_sub(PLACES), " and ", " more");
+            writeln!(out, " also by code of others: {}{more}", names.join(", ")).unwrap();
+        }
+        let types = self.types.get(&function).map_or(&[][..], Vec::as_slice);
+        let through: BTreeSet<String> = self
+            .open
+            .iter()
+            .filter(|call| call.pointer && types.contains(&call.what))
+            .map(|call| format!("{}:{}", self.files[call.file as usize], call.line))
+            .collect();
+        if !through.is_empty() {
+            writeln!(out, " may be called through a pointer of its type at {}", few(&through)).unwrap();
+        }
+    }
+
+    fn calls(&self, out: &mut String, function: u32) {
+        let mut callees: BTreeMap<(u32, u32), (BTreeSet<u32>, BTreeSet<Kind>)> = BTreeMap::new();
+        let mut quiet = BTreeSet::new();
+        for edge in self.callees(function) {
+            let target = &self.functions[edge.target as usize];
+            let it = &self.functions[function as usize];
+            let own = target.flags.contains('l')
+                && target.file == it.file
+                && (it.first..=it.last).contains(&target.first);
+            if target.name.is_empty() || own {
+                continue;
+            }
+            if edge.kind == Kind::Ends || target.flags.contains(['i', '=']) || is_coroutine_part(&target.name)
+            {
+                quiet.insert(edge.target);
+                continue;
+            }
+            let callee = callees.entry((edge.line, edge.target)).or_default();
+            callee.0.insert(edge.line);
+            callee.1.insert(edge.kind);
+        }
+        // One line for each callee, in the order in which the code calls them.
+        let mut seen: Vec<(u32, BTreeSet<Kind>)> = Vec::new();
+        for ((_, target), (_, kinds)) in callees {
+            match seen.iter_mut().find(|(known, _)| *known == target) {
+                Some((_, known)) => known.extend(kinds),
+                None => seen.push((target, kinds)),
+            }
+        }
+        if !seen.is_empty() {
+            writeln!(out, "calls {}:", seen.len()).unwrap();
+        }
+        for (target, kinds) in seen.iter().take(NAMED) {
+            let it = &self.functions[*target as usize];
+            write!(out, " {} {}:{}", self.short(*target), self.files[it.file as usize], it.first).unwrap();
+            let under = self.under(*target);
+            if kinds.contains(&Kind::Virtual) && !under.is_empty() {
+                let names: Vec<String> = under.iter().take(PLACES).map(|id| self.short(*id)).collect();
+                let more = some(under.len().saturating_sub(PLACES), " and ", " more");
+                write!(out, " or what overrides it: {}{more}", names.join(", ")).unwrap();
+            }
+            if kinds.len() == 1 && kinds.contains(&Kind::Names) {
+                out.push_str(" (takes its address)");
+            }
+            out.push('\n');
+        }
+        self.more(out, seen.iter().skip(NAMED).map(|(id, _)| self.file_of(*id)));
+        if !quiet.is_empty() {
+            writeln!(
+                out,
+                " and {} destructors, members the compiler makes or parts of coroutines",
+                quiet.len()
+            )
+            .unwrap();
+        }
+        let here = self.open.partition_point(|call| call.source < function);
+        let mut told = BTreeSet::new();
+        for call in self.open[here..].iter().take_while(|call| call.source == function) {
+            if !told.insert((call.pointer, &call.what)) || told.len() > PLACES {
+                continue;
+            }
+            if !call.pointer {
+                writeln!(
+                    out,
+                    " not settled: line {} calls {}, which depends on the template's types",
+                    call.line, call.what
+                )
+                .unwrap();
+                continue;
+            }
+            let reached = self.of_type.get(&call.what).map_or(&[][..], Vec::as_slice);
+            let names: BTreeSet<String> = reached.iter().map(|id| self.short(*id)).collect();
+            let what = if names.is_empty() {
+                "what it holds is not known".to_string()
+            } else {
+                format!("it can hold {}", few(&names))
+            };
+            writeln!(out, " not settled: line {} calls through {}; {what}", call.line, call.what).unwrap();
+        }
+    }
+
+    /// All functions that may behave differently when this one does: its callers, theirs, and so on.
+    fn reaches(&self, out: &mut String, function: u32) {
+        let mut seen: HashSet<u32> = HashSet::from([function]);
+        let mut next = vec![function];
+        while let Some(id) = next.pop() {
+            let mut callers: Vec<u32> = self.callers(id).iter().map(|edge| edge.source).collect();
+            for base in self.over(id) {
+                callers.extend(
+                    self.callers(base).iter().filter(|e| e.kind == Kind::Virtual).map(|edge| edge.source),
+                );
+            }
+            for declared in self.perhaps.get(&id).into_iter().flatten() {
+                callers.extend(self.callers(*declared).iter().map(|edge| edge.source));
+            }
+            next.extend(callers.into_iter().filter(|caller| seen.insert(*caller)));
+        }
+        seen.remove(&function);
+        let ours = seen.iter().filter(|id| !self.functions[**id as usize].name.is_empty());
+        let mut parts: BTreeMap<String, usize> = BTreeMap::new();
+        let (mut all, mut tests) = (0, 0);
+        for id in ours {
+            all += 1;
+            let file = self.file_of(*id);
+            if is_test(file) {
+                tests += 1;
+            } else {
+                *parts.entry(part(file)).or_default() += 1;
+            }
+        }
+        if all > 0 {
+            let mut parts: Vec<(usize, String)> =
+                parts.into_iter().map(|(name, count)| (count, name)).collect();
+            parts.sort_unstable_by(|a, b| b.cmp(a));
+            let mut list: Vec<String> =
+                parts.iter().take(6).map(|(count, name)| format!("{name} {count}")).collect();
+            if parts.len() > 6 {
+                list.push(format!(
+                    "{} more folders {}",
+                    parts.len() - 6,
+                    parts[6..].iter().map(|(count, _)| count).sum::<usize>()
+                ));
+            }
+            if tests > 0 {
+                list.push(format!("tests {tests}"));
+            }
+            writeln!(out, "a change reaches {}: {}", number(all, "function"), list.join(", ")).unwrap();
+        }
+    }
+
+    fn not_known(&self, out: &mut String, function: u32, it: &Function) {
+        let word = word(&it.name);
+        let seen: HashSet<(u32, u32)> =
+            self.callers(function).iter().map(|edge| (edge.file, edge.line)).collect();
+        let named = |call: &&super::graph::Open| !call.pointer && call.what == word;
+        let templates: BTreeSet<String> = self
+            .open
+            .iter()
+            .filter(named)
+            .map(|call| format!("{}:{}", self.files[call.file as usize], call.line))
+            .collect();
+        if !templates.is_empty() {
+            writeln!(out, "not settled: a template calls something named {word} at {}", few(&templates))
+                .unwrap();
+        }
+        let own = |place: &Unseen| place.file == it.file && (it.first..=it.last).contains(&place.line);
+        let mut texts: BTreeMap<Why, BTreeSet<String>> = BTreeMap::new();
+        for place in self.unseen.get(word).into_iter().flatten() {
+            if !own(place) && !seen.contains(&(place.file, place.line)) {
+                texts
+                    .entry(place.why)
+                    .or_default()
+                    .insert(format!("{}:{}", self.files[place.file as usize], place.line));
+            }
+        }
+        for (why, places) in texts {
+            let why = match why {
+                Why::NoReader => "files not read by any unit of this build",
+                Why::Errors => "files read only with errors",
+                Why::LeftOut => "lines this build leaves out",
+            };
+            writeln!(out, "not seen: {word} also stands in {why}: {}", few(&places)).unwrap();
+        }
+        let parts = self.skipped.get(&it.file).into_iter().flatten();
+        let parts: Vec<String> = parts
+            .filter(|(first, last)| *first >= it.first && *last <= it.last)
+            .map(|(first, last)| format!("{first}-{last}"))
+            .collect();
+        if !parts.is_empty() {
+            writeln!(out, "not seen: lines {} of it are left out of this build", parts.join(", ")).unwrap();
+        }
+    }
+
+    fn more<'a>(&self, out: &mut String, files: impl Iterator<Item = &'a str>) {
+        let mut parts: BTreeMap<String, usize> = BTreeMap::new();
+        for file in files {
+            *parts.entry(part(file)).or_default() += 1;
+        }
+        if !parts.is_empty() {
+            let list: Vec<String> = parts.iter().map(|(part, count)| format!("{part} {count}")).collect();
+            writeln!(out, " and {} more: {}", parts.values().sum::<usize>(), list.join(", ")).unwrap();
+        }
+    }
+
+    fn file_of(&self, function: u32) -> &str {
+        let file = self.functions[function as usize].file;
+        if file == NONE { "" } else { &self.files[file as usize] }
+    }
+
+    /// Everything it overrides, up to the first declaration.
+    fn over(&self, function: u32) -> BTreeSet<u32> {
+        closure(&self.bases, function)
+    }
+
+    /// Everything that overrides it.
+    fn under(&self, function: u32) -> BTreeSet<u32> {
+        closure(&self.overriders, function)
+    }
+
+    /// The name with the type it stands in.
+    pub fn short(&self, function: u32) -> String {
+        let it = &self.functions[function as usize];
+        if it.name.is_empty() {
+            return "outside any function".to_string();
+        }
+        if it.flags.contains('l') {
+            return "a lambda".to_string();
+        }
+        let name = it.name.replace("(anonymous namespace)::", "");
+        // Only the parts outside of <> and () count.
+        let (mut depth, mut cuts) = (0i32, Vec::new());
+        for (at, c) in name.char_indices() {
+            match c {
+                '<' | '(' => depth += 1,
+                '>' | ')' => depth -= 1,
+                ':' if depth == 0 && name[at..].starts_with("::") => cuts.push(at + 2),
+                _ => {}
+            }
+        }
+        let from = if cuts.len() >= 2 { cuts[cuts.len() - 2] } else { 0 };
+        name[from..].to_string()
+    }
+}
+
+fn closure(next: &std::collections::HashMap<u32, Vec<u32>>, from: u32) -> BTreeSet<u32> {
+    let mut found = BTreeSet::new();
+    let mut open = vec![from];
+    while let Some(id) = open.pop() {
+        open.extend(next.get(&id).into_iter().flatten().filter(|id| found.insert(**id)));
+    }
+    found
+}
+
+/// The bare name, as it is written where it is called.
+fn word(name: &str) -> &str {
+    let name = name.split(['<', '(']).next().unwrap_or(name);
+    name.rsplit("::").next().unwrap_or(name).trim_start_matches('~')
+}
+
+fn is_coroutine_part(name: &str) -> bool {
+    ["promise_type", "FinalAwaiter", "::await_ready", "::await_suspend", "::await_resume"]
+        .iter()
+        .any(|part| name.contains(part))
+}
+
+fn is_test(file: &str) -> bool {
+    file.split('/')
+        .any(|part| part == "tests" || part == "test" || part.starts_with("test_") || part.contains("_test."))
+}
+
+/// The folder by which a place is counted.
+fn part(file: &str) -> String {
+    let parts: Vec<&str> = file.split('/').collect();
+    let folder = parts[..parts.len().saturating_sub(1).min(3)].join("/");
+    if folder.is_empty() { ".".to_string() } else { folder }
+}
+
+fn places(lines: &BTreeSet<u32>) -> String {
+    let named: Vec<String> = lines.iter().take(PLACES).map(u32::to_string).collect();
+    named.join(",") + &some(lines.len().saturating_sub(PLACES), " and ", " more")
+}
+
+fn few(all: &BTreeSet<String>) -> String {
+    let named: Vec<&str> = all.iter().take(PLACES).map(String::as_str).collect();
+    named.join(", ") + &some(all.len().saturating_sub(PLACES), " and ", " more")
+}
+
+pub(super) fn number(count: usize, what: &str) -> String {
+    format!("{count} {what}{}", if count == 1 { "" } else { "s" })
+}
+
+fn some(count: usize, before: &str, after: &str) -> String {
+    if count == 0 { String::new() } else { format!("{before}{count}{after}") }
+}

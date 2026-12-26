@@ -1,0 +1,167 @@
+//! What a reader told is kept once, taken back when it is told anew, and answered in full.
+
+use forma::facts::{Facts, Graph, store::Store};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+
+/// A tree with a header and the sources that see it, and what a reader tells of them.
+struct Tree {
+    folder: tempfile::TempDir,
+}
+
+impl Tree {
+    fn new(files: &[(&str, &str)]) -> Self {
+        let tree = Self { folder: tempfile::tempdir().unwrap() };
+        std::fs::create_dir(tree.root()).unwrap();
+        for (name, text) in files {
+            std::fs::write(tree.root().join(name), text).unwrap();
+        }
+        tree
+    }
+
+    fn root(&self) -> std::path::PathBuf {
+        self.folder.path().join("tree")
+    }
+
+    fn store(&self) -> std::path::PathBuf {
+        self.folder.path().join("facts.db")
+    }
+
+    fn state(&self, file: &str) -> String {
+        format!("H\t{file}\t{:x}\n", Sha256::digest(std::fs::read(self.root().join(file)).unwrap()))
+    }
+
+    fn take(&self, told: &str) -> Graph {
+        let mut store = Store::open(&self.store()).unwrap();
+        store.take(told.as_bytes()).unwrap();
+        Graph::load(&store, &self.root()).unwrap()
+    }
+}
+
+fn function(id: &str, file: &str, first: usize, last: usize, flags: &str) -> String {
+    format!("F\tcpp|{id}\t{file}\t{first}\t{last}\t{flags}\tspace::{id}\tvoid ()\n")
+}
+
+fn edge(from: &str, to: &str, kind: &str, file: &str, line: usize) -> String {
+    format!("E\tcpp|{from}\tcpp|{to}\t{kind}\t{file}\t{line}\t-\n")
+}
+
+fn asked(graph: &Graph, name: &str) -> String {
+    let found = graph.named(name);
+    assert_eq!(found.len(), 1, "functions called {name}");
+    graph.answer(found[0])
+}
+
+const HEADER: (&str, &str) = ("a.h", "void base();\ninline void twice() {\n base();\n}\n");
+
+#[test]
+fn callers_callees_and_reach() {
+    let tree = Tree::new(&[HEADER, ("a.cpp", ""), ("b.cpp", "")]);
+    let header =
+        tree.state("a.h") + &function("twice", "a.h", 2, 4, "d") + &edge("twice", "base", "call", "a.h", 3);
+    let a = header.clone() + &function("base", "a.cpp", 2, 2, "d") + "Z\ta.cpp\twhole\n";
+    let b = header
+        + &function("user", "b.cpp", 5, 9, "d")
+        + &edge("user", "twice", "call", "b.cpp", 7)
+        + "Z\tb.cpp\twhole\n";
+    let graph = tree.take(&(a + &b));
+    assert_eq!(
+        asked(&graph, "twice"),
+        "called by 1:\n b.cpp:7 space::user\ncalls 1:\n space::base a.cpp:2\na change reaches 1 function: . 1\n"
+    );
+    assert_eq!(
+        asked(&graph, "base"),
+        "called by 1:\n a.h:3 space::twice\na change reaches 2 functions: . 2\n"
+    );
+    let at = graph.functions_at(Path::new("b.cpp"), &[4, 5, 9, 10]);
+    assert_eq!(at.iter().map(Option::is_some).collect::<Vec<_>>(), [false, true, true, false]);
+}
+
+#[test]
+fn what_is_told_anew_takes_the_place_of_the_old() {
+    let tree = Tree::new(&[HEADER, ("a.cpp", ""), ("b.cpp", "")]);
+    let header = function("twice", "a.h", 2, 4, "d");
+    let both = |calls: &str| {
+        let a = header.clone() + "Z\ta.cpp\twhole\n";
+        a + &header + &function("user", "b.cpp", 1, 3, "d") + calls + "Z\tb.cpp\twhole\n"
+    };
+    let calls = edge("user", "twice", "call", "b.cpp", 2);
+    assert!(asked(&tree.take(&both(&calls)), "twice").starts_with("called by 1:"));
+    // Told twice, kept once.
+    let size = tree.take(&both(&calls)).size();
+    assert_eq!(size, (2, 1));
+    assert!(asked(&tree.take(&both("")), "twice").starts_with("called by nothing"));
+    let mut store = Store::open(&tree.store()).unwrap();
+    store.forget("b.cpp").unwrap();
+    let graph = Graph::load(&store, &tree.root()).unwrap();
+    assert_eq!(
+        (graph.named("user").len(), graph.named("twice").len()),
+        (0, 1),
+        "a.cpp still tells of the header"
+    );
+}
+
+#[test]
+fn a_virtual_call_reaches_what_overrides() {
+    let tree = Tree::new(&[("a.cpp", "")]);
+    let told = function("Base::run", "a.cpp", 1, 1, "dv")
+        + &function("Left::run", "a.cpp", 2, 2, "dv")
+        + "O\tcpp|Left::run\tcpp|Base::run\n"
+        + &function("user", "a.cpp", 4, 6, "d")
+        + &edge("user", "Base::run", "virtual", "a.cpp", 5)
+        + "Z\ta.cpp\twhole\n";
+    let graph = tree.take(&told);
+    assert!(asked(&graph, "user").contains("Base::run a.cpp:1 or what overrides it: Left::run"));
+    assert!(asked(&graph, "Left::run").starts_with("called by 1:\n a.cpp:5 space::user (virtual)"));
+}
+
+#[test]
+fn what_is_not_settled_or_not_seen_is_named() {
+    let tree = Tree::new(&[
+        ("a.cpp", "#if X\n work();\n#endif\n"),
+        ("b_linux.cpp", "// work\nvoid x() { work(); }\n"),
+    ]);
+    let told = tree.state("a.cpp")
+        + "S\ta.cpp\t1\t3\n"
+        + &function("work", "a.cpp", 10, 20, "d")
+        + "I\tcpp|work\tvoid ()\nP\tcpp|user\ta.cpp\t32\tvoid ()\nU\tcpp|user\ta.cpp\t33\twork\n"
+        + &function("user", "a.cpp", 30, 40, "d")
+        + "Z\ta.cpp\twhole\n";
+    let graph = tree.take(&told);
+    let work = asked(&graph, "work");
+    assert!(work.contains("may be called through a pointer of its type at a.cpp:32"), "{work}");
+    assert!(work.contains("not settled: a template calls something named work at a.cpp:33"), "{work}");
+    assert!(work.contains("files not read by any unit of this build: b_linux.cpp:2\n"), "{work}");
+    assert!(work.contains("lines this build leaves out: a.cpp:2\n"), "{work}");
+    let user = asked(&graph, "user");
+    assert!(user.contains("line 32 calls through void (); it can hold space::work"), "{user}");
+}
+
+#[test]
+fn a_function_of_one_name_in_two_programs() {
+    let tree = Tree::new(&[("a.cpp", ""), ("b.cpp", "")]);
+    let told = function("start@@a.cpp:1", "a.cpp", 1, 1, "d")
+        + "Z\ta.cpp\twhole\n"
+        + &function("start@@b.cpp:1", "b.cpp", 1, 1, "d")
+        + "Z\tb.cpp\twhole\n"
+        + &function("start@@c.h:1", "c.h", 1, 1, "-")
+        + &function("user", "c.cpp", 1, 3, "d")
+        + &edge("user", "start@@c.h:1", "call", "c.cpp", 2)
+        + "Z\tc.cpp\twhole\n";
+    let graph = tree.take(&told);
+    for program in ["start@@a.cpp:1", "start@@b.cpp:1"] {
+        let answer = asked(&graph, program);
+        assert!(answer.contains("user (or another program's function of this name)"), "{answer}");
+    }
+}
+
+#[test]
+fn without_a_reader_a_changed_file_is_named() {
+    let tree = Tree::new(&[("a.cpp", "one")]);
+    tree.take(&(tree.state("a.cpp") + &function("work", "a.cpp", 1, 1, "d") + "Z\ta.cpp\twhole\n"));
+    let facts = Facts::open(&tree.store(), &tree.root(), None).unwrap();
+    let answer = || facts.answer(&tree.root().join("a.cpp"), 1, 1).unwrap();
+    assert_eq!(answer(), "called by nothing the compiler sees\n");
+    std::fs::write(tree.root().join("a.cpp"), "other").unwrap();
+    assert!(answer().ends_with("not read yet: 1 source whose files have changed (a.cpp)\n"), "{}", answer());
+}

@@ -1,0 +1,269 @@
+//! Keeps on disk what the readers wrote. Every unit tells again what stands in the headers it reads, so the facts of one
+//! function in one file are a piece, an equal piece is kept once, and the units that told it are its holders. When a
+//! unit is read anew it lets go of its old pieces, and a piece nobody holds is gone.
+
+use anyhow::{Context, Result, bail};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
+use std::io::BufRead;
+use std::path::Path;
+
+/// Raised when the tables change. The facts can be read anew at any time, so an older store is made afresh.
+const VERSION: i64 = 1;
+
+const TABLES: &str = "
+CREATE TABLE units(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, whole INTEGER NOT NULL) STRICT;
+CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE) STRICT;
+CREATE TABLE reads(unit INTEGER NOT NULL, file INTEGER NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY(unit, file)) STRICT, WITHOUT ROWID;
+CREATE INDEX reads_of_file ON reads(file);
+CREATE TABLE functions(id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE) STRICT;
+CREATE TABLE pieces(id INTEGER PRIMARY KEY, hash BLOB NOT NULL UNIQUE) STRICT;
+CREATE TABLE holds(unit INTEGER NOT NULL, piece INTEGER NOT NULL, PRIMARY KEY(unit, piece)) STRICT, WITHOUT ROWID;
+CREATE INDEX holds_of_piece ON holds(piece);
+CREATE TABLE definitions(piece INTEGER NOT NULL, function INTEGER NOT NULL, file INTEGER NOT NULL, first INTEGER NOT NULL,
+    last INTEGER NOT NULL, flags TEXT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL) STRICT;
+CREATE INDEX definitions_of_piece ON definitions(piece);
+CREATE TABLE edges(piece INTEGER NOT NULL, source INTEGER NOT NULL, target INTEGER NOT NULL, kind TEXT NOT NULL,
+    file INTEGER NOT NULL, line INTEGER NOT NULL, some INTEGER NOT NULL) STRICT;
+CREATE INDEX edges_of_piece ON edges(piece);
+CREATE TABLE unsettled(piece INTEGER NOT NULL, source INTEGER NOT NULL, file INTEGER NOT NULL, line INTEGER NOT NULL,
+    pointer INTEGER NOT NULL, what TEXT NOT NULL) STRICT;
+CREATE INDEX unsettled_of_piece ON unsettled(piece);
+CREATE TABLE overrides(piece INTEGER NOT NULL, function INTEGER NOT NULL, base INTEGER NOT NULL) STRICT;
+CREATE INDEX overrides_of_piece ON overrides(piece);
+CREATE TABLE addresses(piece INTEGER NOT NULL, function INTEGER NOT NULL, type TEXT NOT NULL) STRICT;
+CREATE INDEX addresses_of_piece ON addresses(piece);
+CREATE TABLE skipped(piece INTEGER NOT NULL, file INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL) STRICT;
+CREATE INDEX skipped_of_piece ON skipped(piece);
+";
+const FACTS: [&str; 6] = ["definitions", "edges", "unsettled", "overrides", "addresses", "skipped"];
+
+pub struct Store {
+    pub(super) conn: Connection,
+}
+
+/// What one unit told, sorted into pieces.
+#[derive(Default)]
+struct Unit {
+    /// By the function and the file the facts belong to.
+    pieces: BTreeMap<(String, String), Vec<String>>,
+    reads: Vec<(String, String)>,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        // The facts can be read anew, so a lost last write costs time and nothing else.
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA cache_size=-65536; PRAGMA temp_store=MEMORY;")?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version == 0 {
+            conn.execute_batch(&format!("BEGIN; {TABLES} PRAGMA user_version = {VERSION}; COMMIT;"))?;
+        } else if version != VERSION {
+            bail!(
+                "{} has tables of version {version}, this program needs {VERSION}: delete it, it is made anew",
+                path.display()
+            );
+        }
+        Ok(Self { conn })
+    }
+
+    /// Takes in what a reader wrote: each unit's facts take the place of those it told before. Returns how many units.
+    pub fn take(&mut self, lines: impl BufRead) -> Result<usize> {
+        let mut unit = Unit::default();
+        let mut count = 0;
+        let mut names = Names::default();
+        let mut tx = self.conn.transaction()?;
+        for line in lines.split(b'\n') {
+            let line = line?;
+            let line = String::from_utf8_lossy(&line);
+            let line = line.trim_end_matches('\r');
+            let fields: Vec<&str> = line.split('\t').collect();
+            let piece = match fields[..] {
+                ["F", id, file, ..] | ["E", id, _, _, file, ..] | ["P" | "U", id, file, ..] => (id, file),
+                ["O" | "I", id, ..] => (id, ""),
+                ["S", file, ..] => ("", file),
+                ["H", file, sha256] => {
+                    unit.reads.push((file.to_string(), sha256.to_string()));
+                    continue;
+                }
+                ["Z", path, state] => {
+                    std::mem::take(&mut unit).keep(&tx, &mut names, path, state == "whole")?;
+                    count += 1;
+                    if count % 50 == 0 {
+                        tx.commit()?;
+                        tx = self.conn.transaction()?;
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            unit.pieces.entry((piece.0.to_string(), piece.1.to_string())).or_default().push(line.to_string());
+        }
+        tx.commit()?;
+        Ok(count)
+    }
+
+    /// A source that is gone takes with it what only it told.
+    pub fn forget(&mut self, unit: &str) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        Unit::default().keep(&tx, &mut Names::default(), unit, false)?;
+        tx.execute("DELETE FROM units WHERE path = ?1", [unit])?;
+        Ok(tx.commit()?)
+    }
+}
+
+/// Numbers of names already seen in this run.
+#[derive(Default)]
+struct Names {
+    functions: HashMap<String, i64>,
+    files: HashMap<String, i64>,
+}
+
+impl Names {
+    fn function(&mut self, tx: &Transaction, key: &str) -> Result<i64> {
+        number(tx, &mut self.functions, "functions", "key", key)
+    }
+
+    fn file(&mut self, tx: &Transaction, path: &str) -> Result<i64> {
+        number(tx, &mut self.files, "files", "path", path)
+    }
+}
+
+fn number(
+    tx: &Transaction,
+    seen: &mut HashMap<String, i64>,
+    table: &str,
+    column: &str,
+    name: &str,
+) -> Result<i64> {
+    if let Some(id) = seen.get(name) {
+        return Ok(*id);
+    }
+    let known: Option<i64> = tx
+        .prepare_cached(&format!("SELECT id FROM {table} WHERE {column} = ?1"))?
+        .query_row([name], |row| row.get(0))
+        .optional()?;
+    let id = match known {
+        Some(id) => id,
+        None => tx.prepare_cached(&format!("INSERT INTO {table}({column}) VALUES (?1)"))?.insert([name])?,
+    };
+    seen.insert(name.to_string(), id);
+    Ok(id)
+}
+
+impl Unit {
+    fn keep(self, tx: &Transaction, names: &mut Names, path: &str, whole: bool) -> Result<()> {
+        let unit: i64 = tx
+            .prepare_cached("INSERT INTO units(path, whole) VALUES (?1, ?2) ON CONFLICT(path) DO UPDATE SET whole = ?2 RETURNING id")?
+            .query_row(params![path, whole], |row| row.get(0))?;
+        let mut before: Vec<i64> = tx
+            .prepare_cached("SELECT piece FROM holds WHERE unit = ?1")?
+            .query_map([unit], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        tx.prepare_cached("DELETE FROM holds WHERE unit = ?1")?.execute([unit])?;
+        tx.prepare_cached("DELETE FROM reads WHERE unit = ?1")?.execute([unit])?;
+        for (file, sha256) in self.reads {
+            let file = names.file(tx, &file)?;
+            tx.prepare_cached("INSERT OR IGNORE INTO reads(unit, file, sha256) VALUES (?1, ?2, ?3)")?
+                .execute(params![unit, file, sha256])?;
+        }
+        for mut lines in self.pieces.into_values() {
+            lines.sort_unstable();
+            let mut hash = Sha256::new();
+            for line in &lines {
+                hash.update(line);
+                hash.update(b"\n");
+            }
+            let hash = hash.finalize();
+            let known: Option<i64> = tx
+                .prepare_cached("SELECT id FROM pieces WHERE hash = ?1")?
+                .query_row([hash.as_slice()], |row| row.get(0))
+                .optional()?;
+            let piece = match known {
+                Some(piece) => piece,
+                None => {
+                    let piece = tx
+                        .prepare_cached("INSERT INTO pieces(hash) VALUES (?1)")?
+                        .insert([hash.as_slice()])?;
+                    for line in &lines {
+                        write(tx, names, piece, line)?;
+                    }
+                    piece
+                }
+            };
+            tx.prepare_cached("INSERT INTO holds(unit, piece) VALUES (?1, ?2)")?.execute([unit, piece])?;
+        }
+        before.retain(|piece| {
+            let held = tx
+                .prepare_cached("SELECT 1 FROM holds WHERE piece = ?1")
+                .and_then(|mut find| find.exists([piece]));
+            !matches!(held, Ok(true))
+        });
+        for piece in before {
+            for table in FACTS {
+                tx.prepare_cached(&format!("DELETE FROM {table} WHERE piece = ?1"))?.execute([piece])?;
+            }
+            tx.prepare_cached("DELETE FROM pieces WHERE id = ?1")?.execute([piece])?;
+        }
+        Ok(())
+    }
+}
+
+/// One line of a reader as a row.
+fn write(tx: &Transaction, names: &mut Names, piece: i64, line: &str) -> Result<()> {
+    let bad = || format!("a reader wrote a line that cannot be read: {line}");
+    let count = |text: &str| text.parse::<i64>().with_context(bad);
+    let fields: Vec<&str> = line.split('\t').collect();
+    match fields[..] {
+        ["F", id, file, first, last, flags, name, kind] => {
+            let (id, file) = (names.function(tx, id)?, names.file(tx, file)?);
+            tx.prepare_cached("INSERT INTO definitions VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?
+                .execute(params![piece, id, file, count(first)?, count(last)?, flags, name, kind])?;
+        }
+        ["E", from, to, kind, file, at, some] => {
+            let (from, to, file) =
+                (names.function(tx, from)?, names.function(tx, to)?, names.file(tx, file)?);
+            tx.prepare_cached("INSERT INTO edges VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?.execute(params![
+                piece,
+                from,
+                to,
+                kind,
+                file,
+                count(at)?,
+                some == "i"
+            ])?;
+        }
+        [sort @ ("P" | "U"), from, file, at, what] => {
+            let (from, file) = (names.function(tx, from)?, names.file(tx, file)?);
+            tx.prepare_cached("INSERT INTO unsettled VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?.execute(params![
+                piece,
+                from,
+                file,
+                count(at)?,
+                sort == "P",
+                what
+            ])?;
+        }
+        ["O", id, base] => {
+            let (id, base) = (names.function(tx, id)?, names.function(tx, base)?);
+            tx.prepare_cached("INSERT INTO overrides VALUES (?1, ?2, ?3)")?.execute([piece, id, base])?;
+        }
+        ["I", id, kind] => {
+            let id = names.function(tx, id)?;
+            tx.prepare_cached("INSERT INTO addresses VALUES (?1, ?2, ?3)")?
+                .execute(params![piece, id, kind])?;
+        }
+        ["S", file, first, last] => {
+            let file = names.file(tx, file)?;
+            tx.prepare_cached("INSERT INTO skipped VALUES (?1, ?2, ?3, ?4)")?.execute([
+                piece,
+                file,
+                count(first)?,
+                count(last)?,
+            ])?;
+        }
+        _ => bail!(bad()),
+    }
+    Ok(())
+}

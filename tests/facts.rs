@@ -188,7 +188,9 @@ fn a_type_with_its_builders_and_fields() {
 #[test]
 fn a_diff_names_who_depends_on_it_untouched() {
     let tree = Tree::new(&[("a.h", ""), ("a.cpp", ""), ("b.cpp", "")]);
-    let told = "N\tcpp|T@size\ta.h\t2\tfield\tspace::T::size\t-\n".to_string()
+    let told = tree.state("a.h")
+        + &tree.state("a.cpp")
+        + "N\tcpp|T@size\ta.h\t2\tfield\tspace::T::size\t-\n"
         + &function("work", "a.cpp", 1, 5, "d")
         + &function("near", "a.cpp", 10, 12, "d")
         + &function("far", "b.cpp", 1, 9, "d")
@@ -199,11 +201,13 @@ fn a_diff_names_who_depends_on_it_untouched() {
     let graph = tree.take(&told);
     let part =
         |file: &str, line: usize| format!("--- a/{file}\n+++ b/{file}\n@@ -{line} +{line} @@\n-old\n+new\n");
-    let answer = graph.untouched(&(part("a.h", 2) + &part("a.cpp", 3) + &part("a.cpp", 11)));
+    let answer =
+        graph.untouched(&(part("a.h", 2) + &part("a.cpp", 3) + &part("a.cpp", 11) + &part("run.lua", 1)));
     assert_eq!(
         answer,
         "changed: 3 functions, types and fields; 2 of them are used where nothing is changed\n\
          space::work is called by 1 function unchanged:\n b.cpp:4 space::far\n\
-         T::size is used by 1 function unchanged:\n b.cpp:7 space::far\n"
+         T::size is used by 1 function unchanged:\n b.cpp:7 space::far\n\
+         not seen: changed, and no compiler has told of them: run.lua\n"
     );
 }

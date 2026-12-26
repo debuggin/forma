@@ -1,6 +1,6 @@
 //! What a change has touched and who depends on it without being touched: where an overlooked place would be.
 
-use super::graph::{Graph, Kind};
+use super::graph::{Graph, Kind, Why};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -102,10 +102,31 @@ impl Graph {
                 places.map(|one| (one.source, one.file, one.line)).collect(),
             ));
         }
+        let unknown: BTreeSet<&str> =
+            changed.keys().map(String::as_str).filter(|file| !self.tells_of(file)).collect();
+        if !unknown.is_empty() {
+            let first: Vec<&str> = unknown.iter().take(PLACES).copied().collect();
+            let more = if unknown.len() > PLACES {
+                format!(" and {} more", unknown.len() - PLACES)
+            } else {
+                String::new()
+            };
+            writeln!(out, "not seen: changed, and no compiler has told of them: {}{more}", first.join(", "))
+                .unwrap();
+        }
         let all = functions.len() + things.len();
         format!(
             "changed: {all} functions, types and fields; {open} of them are used where nothing is changed\n{out}"
         )
+    }
+
+    /// Whether a unit has read this file without an error.
+    fn tells_of(&self, file: &str) -> bool {
+        let known = self.files.iter().position(|known| known == file).map(|at| at as u32);
+        known.is_some_and(|file| {
+            self.reads.contains_key(&file)
+                && !self.unseen.iter().any(|one| one.file == file && one.why != Why::LeftOut)
+        })
     }
 
     fn tell(&self, out: &mut String, name: &str, how: &str, places: BTreeSet<(u32, u32, u32)>) -> bool {

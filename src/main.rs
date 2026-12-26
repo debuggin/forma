@@ -44,7 +44,8 @@ fn trees() -> Result<Option<Trees>> {
     let Some(root) = std::env::var_os(BUILT_VAR) else { return Ok(None) };
     let path = |name: &'static str| std::env::var_os(name).map(Into::into).context(name);
     let (folder, program, database) = (path(STORES_VAR)?, path(CPP_VAR)?, path(COMMANDS_VAR)?);
-    let at_once = std::thread::available_parallelism().map_or(4, usize::from);
+    // A reader takes a processor and up to 1.5 GB, and builds run beside it.
+    let at_once = std::thread::available_parallelism().map_or(4, usize::from).div_ceil(2);
     Trees::new(Base { root: root.into(), folder, program, database, at_once }).map(Some)
 }
 

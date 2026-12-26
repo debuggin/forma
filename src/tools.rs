@@ -1,6 +1,7 @@
 //! The two tools: what an agent reads about them, and how their arguments become a question. The arguments have the names
 //! that agents know from the search tools they already use.
 
+use crate::calls::{TREES, check};
 use crate::find::{Finder, Lines, Place};
 use crate::show::Question;
 use anyhow::{Result, bail};
@@ -23,6 +24,15 @@ const AST_GREP: &str = "\
 Searches code for a piece of syntax, as ast-grep does: a pattern is code in which $NAME stands for any one part and $$$ \
 for any number of them, as in 'foo($A, $$$)'. Line breaks, spaces and comments make no difference. Take it for what a \
 regular expression cannot say, such as calls over several lines. The answer has the form of grep's.";
+
+/// Said of grep when the compilers' facts are there.
+const WITH_CALLS: &str = " Such a function comes with who calls it, what it calls and how far a change of it reaches, as the \
+compiler knows it; a type with who builds it and where its fields are written and read.";
+
+const CHECK_CHANGE: &str = "\
+After an edit: names each function, type and field you have changed that is called or used in places you have not \
+touched, with file and line, as the compiler knows it. Take it before you call a change done; what a search by name \
+overlooks stands here.";
 
 /// Claude Code and Antigravity show an agent only the names of the tools at first, unless a tool has this mark.
 const SHOWN_AT_ONCE: [&str; 2] = ["anthropic/alwaysLoad", "antigravity/alwaysLoad"];
@@ -52,10 +62,11 @@ pub fn tools() -> Vec<Tool> {
     let limit = count("Show at most so many hits; the others are counted");
     let mode = json!({ "type": "string", "enum": ["content", "files_with_matches", "count"],
         "description": "content, the lines, if left out. The other two list the files with their number of hits" });
-    vec![
+    let facts = TREES.get().is_some();
+    let mut tools = vec![
         tool(
             "grep",
-            GREP,
+            &(GREP.to_string() + if facts { WITH_CALLS } else { "" }),
             json!({
                 "pattern": text("The regular expression. Either-or is a|b, a bracket as a sign is \\("),
                 "path": path,
@@ -84,16 +95,29 @@ pub fn tools() -> Vec<Tool> {
             }),
             &["pattern", "lang", "path"],
         ),
-    ]
+    ];
+    if facts {
+        let args = json!({
+            "path": text("The folder you work in, as in C:/code/project or /home/me/project"),
+            "since": text("Compare with this commit; the last one if left out"),
+        });
+        tools.push(tool("check_change", CHECK_CHANGE, args, &["path"]));
+    }
+    tools
 }
 
 /// Runs a tool and returns its answer.
 pub fn call(name: &str, args: &Map<String, Value>, unwanted: &AtomicBool) -> Result<String> {
     let tools = tools();
     let Some(tool) = tools.iter().find(|tool| tool.name == name) else {
-        bail!("There is no tool '{name}'. There are grep and ast_grep");
+        let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+        bail!("There is no tool '{name}'. There are {}", names.join(", "));
     };
     let args = Args::checked(tool, args)?;
+    if name == "check_change" {
+        let since = args.text("since");
+        return check(&args.whole(&args.text("path"))?, if since.is_empty() { "HEAD" } else { &since });
+    }
     let pattern = args.text("pattern");
     let finder = if name == "grep" {
         let around = args.count("-C");
@@ -200,19 +224,18 @@ impl Args {
 
     /// The server does not know the folder an agent works in, and never guesses it.
     fn paths(&self) -> Result<Vec<PathBuf>> {
-        let paths: Vec<PathBuf> = self.list("path").iter().map(|path| plain(Path::new(path))).collect();
-        for path in &paths {
-            if !path.is_absolute() {
-                bail!(
-                    "'{}' is no whole path. Give it from the top, with the folder you work in",
-                    path.display()
-                );
-            }
-            if !path.exists() {
-                bail!("There is no file or folder {}", path.display());
-            }
+        self.list("path").iter().map(|path| self.whole(path)).collect()
+    }
+
+    fn whole(&self, path: &str) -> Result<PathBuf> {
+        let path = plain(Path::new(path));
+        if !path.is_absolute() {
+            bail!("'{}' is no whole path. Give it from the top, with the folder you work in", path.display());
         }
-        Ok(paths)
+        if !path.exists() {
+            bail!("There is no file or folder {}", path.display());
+        }
+        Ok(path)
     }
 }
 

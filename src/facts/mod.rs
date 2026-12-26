@@ -116,6 +116,11 @@ impl Facts {
             .collect()
     }
 
+    /// The tree these facts are on.
+    pub fn root(&self) -> &Path {
+        &self.shared.root
+    }
+
     pub fn graph(&self) -> Arc<Graph> {
         self.shared.graph.read().unwrap_or_else(|broken| broken.into_inner()).clone()
     }

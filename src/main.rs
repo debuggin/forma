@@ -7,6 +7,8 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
 use axum::response::{IntoResponse, Response};
+use forma::calls::TREES;
+use forma::facts::{Base, Trees};
 use forma::tools::{INSTRUCTIONS, call, tools};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListToolsResult,
@@ -29,6 +31,22 @@ use tracing_subscriber::prelude::*;
 const TOKEN_VAR: &str = "FORMA_TOKEN";
 const LISTEN_VAR: &str = "FORMA_LISTEN";
 const LISTEN: &str = "127.0.0.1:8771";
+
+/// The tree that was built; facts are kept of it and of all other working trees of its repository. Without it there are
+/// none. With it go a folder for the facts, the C++ reader, and the folder of the build's compile_commands.json.
+const BUILT_VAR: &str = "FORMA_BUILT";
+const STORES_VAR: &str = "FORMA_STORES";
+const CPP_VAR: &str = "FORMA_CPP";
+const COMMANDS_VAR: &str = "FORMA_COMMANDS";
+
+/// The facts these settings ask for.
+fn trees() -> Result<Option<Trees>> {
+    let Some(root) = std::env::var_os(BUILT_VAR) else { return Ok(None) };
+    let path = |name: &'static str| std::env::var_os(name).map(Into::into).context(name);
+    let (folder, program, database) = (path(STORES_VAR)?, path(CPP_VAR)?, path(COMMANDS_VAR)?);
+    let at_once = std::thread::available_parallelism().map_or(4, usize::from);
+    Trees::new(Base { root: root.into(), folder, program, database, at_once }).map(Some)
+}
 
 #[derive(Clone)]
 struct FormaServer;
@@ -111,6 +129,10 @@ async fn main() -> Result<()> {
     let token = std::env::var(TOKEN_VAR).context(TOKEN_VAR)?;
     if token.is_empty() {
         bail!("{TOKEN_VAR} is empty");
+    }
+    if let Some(trees) = trees()? {
+        // Nobody else sets it.
+        let _ = TREES.set(trees);
     }
     let listen = std::env::var(LISTEN_VAR).unwrap_or_else(|_| LISTEN.to_string());
     let listen: SocketAddr = listen.parse().with_context(|| format!("{LISTEN_VAR} {listen}"))?;

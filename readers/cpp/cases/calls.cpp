@@ -48,3 +48,10 @@ int elided_braces() { Pair p{make(1), make(2)}; return p.two[0].v; }
 struct Plain2 { int a; };
 template <typename T> void destroy(T* t) { t->~T(); }
 void destroys(Plain2* p, R* r) { destroy(p); destroy(r); }
+struct Two {
+    template <typename A> Two(int, A&& a);
+};
+struct Many2 { Two list[1]; };
+int raw_braces() { Many2 m{{{1, R{2}}}}; return sizeof(m); }
+struct Light { int* held = nullptr; constexpr Light() {} constexpr ~Light() { if (held) { compute(); } } };
+int nothing_to_end() { const Light light{}; return light.held ? 1 : 0; }

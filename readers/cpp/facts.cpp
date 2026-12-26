@@ -332,7 +332,7 @@ class Reader : public RecursiveASTVisitor<Reader> {
                 value = taken->getExpr();
             } else if (const auto* left = dyn_cast<CXXDefaultInitExpr>(value)) {
                 value = left->getExpr();
-            } else if (const auto* list = dyn_cast<InitListExpr>(value)) {
+            } else if (const auto* list = dyn_cast<InitListExpr>(value); list && !list->getType()->isVoidType()) {
                 for (const Expr* one : list->inits()) { hand(one); }
                 return;
             } else {
@@ -607,6 +607,7 @@ class Reader : public RecursiveASTVisitor<Reader> {
 
     bool VisitInitListExpr(InitListExpr* list) {
         // As written a value may still have to be converted; only what the list means is made in place. The written form comes first.
+        // Braces that became a call of a constructor have no type and mean nothing themselves.
         hand(list->isSemanticForm() ? list : list->getSemanticForm());
         if (list->isSemanticForm()) {
             bound(list->inits(), nullptr);
@@ -729,7 +730,8 @@ class Reader : public RecursiveASTVisitor<Reader> {
             // One that is kept ends with its thread or the program, not in the function it is written in.
             const bool kept = !variable->hasLocalStorage();
             if (kept) { around_.push_back(nullptr); }
-            ends(variable->getType(), variable->getLocation());
+            // One whose end is worked out while compiling needs no code.
+            if (variable->needsDestruction(ast_) != QualType::DK_none) { ends(variable->getType(), variable->getLocation()); }
             if (kept) { around_.pop_back(); }
         } else if (const auto* given = dyn_cast<ParmVarDecl>(variable); given && !around_.empty()) {
             const auto* function = dyn_cast_or_null<FunctionDecl>(around_.back());

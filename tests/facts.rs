@@ -211,3 +211,18 @@ fn a_diff_names_who_depends_on_it_untouched() {
          not seen: changed, and no compiler has told of them: run.lua\n"
     );
 }
+
+#[test]
+fn many_callers_are_a_number_and_places() {
+    let tree = Tree::new(&[("a.cpp", "")]);
+    let mut told = function("work", "a.cpp", 1, 5, "d");
+    for i in 0..15 {
+        told += &(function(&format!("f{i:02}"), "src/deep/b.cpp", 10 * i + 1, 10 * i + 9, "d")
+            + &edge(&format!("f{i:02}"), "work", "call", "src/deep/b.cpp", 10 * i + 5));
+    }
+    told += &(function("check", "tests/c.cpp", 1, 9, "d") + &edge("check", "work", "call", "tests/c.cpp", 3));
+    let answer = asked(&tree.take(&(told + "Z\ta.cpp\twhole\n")), "work");
+    assert!(answer.starts_with("called by 16, 1 in tests:\n src/deep/b.cpp:5 space::f00\n"), "{answer}");
+    let rest = " src/deep/b.cpp:115 space::f11\n and 4 more:\n src/deep: b.cpp:125, b.cpp:135, b.cpp:145\n 1 function in tests\n";
+    assert!(answer.contains(rest), "{answer}");
+}

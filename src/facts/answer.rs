@@ -7,6 +7,8 @@ use std::path::Path;
 
 /// So many callers and callees are named; of the rest their number and where they are.
 const NAMED: usize = 12;
+/// So many more callers are given by their places alone.
+const SHORT: usize = 60;
 /// So many places are given for one caller, and so many of a sort that is not settled or not seen.
 const PLACES: usize = 4;
 /// So many fields of a type are told of.
@@ -155,7 +157,7 @@ impl Graph {
         for ((_, file, source), lines) in users.iter().take(NAMED) {
             writeln!(out, " {file}:{} {}", places(lines), self.short(*source)).unwrap();
         }
-        self.more(out, users.keys().skip(NAMED).map(|(_, file, _)| *file));
+        self.rest(out, users.iter().skip(NAMED).map(|((test, file, _), lines)| (*test, *file, lines)));
     }
 
     fn called_by(&self, out: &mut String, function: u32) {
@@ -201,7 +203,10 @@ impl Graph {
             let how: String = how.iter().copied().collect();
             writeln!(out, " {file}:{} {}{how}", places(lines), self.short(*id)).unwrap();
         }
-        self.more(out, callers.keys().skip(NAMED).map(|(_, file, ..)| *file));
+        self.rest(
+            out,
+            callers.iter().skip(NAMED).map(|((test, file, ..), calls)| (*test, *file, &calls.lines)),
+        );
         if !library.is_empty() {
             let names: Vec<&str> = library.iter().take(PLACES).copied().collect();
             let more = some(library.len().saturating_sub(PLACES), " and ", " more");
@@ -405,6 +410,35 @@ impl Graph {
                 Why::LeftOut => "lines this build leaves out",
             };
             writeln!(out, "not seen: {word} also stands in {why}: {}", few(&places)).unwrap();
+        }
+    }
+
+    /// The callers that are not named: their places, by folder. Of tests, and of what goes beyond that, the number.
+    fn rest<'a>(&self, out: &mut String, places: impl Iterator<Item = (bool, &'a str, &'a BTreeSet<u32>)>) {
+        let mut folders: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        let (mut all, mut shown, mut tests, mut beyond) = (0, 0, 0, Vec::new());
+        for (test, file, lines) in places {
+            all += 1;
+            if test {
+                tests += 1;
+            } else if shown == SHORT {
+                beyond.push(file);
+            } else {
+                shown += 1;
+                let (folder, name) = file.rsplit_once('/').unwrap_or((".", file));
+                folders.entry(folder).or_default().push(format!("{name}:{}", self::places(lines)));
+            }
+        }
+        if all == 0 {
+            return;
+        }
+        writeln!(out, " and {all} more{}", if shown > 0 { ":" } else { "" }).unwrap();
+        for (folder, places) in folders {
+            writeln!(out, " {folder}: {}", places.join(", ")).unwrap();
+        }
+        self.more(out, beyond.into_iter());
+        if tests > 0 {
+            writeln!(out, " {}", number(tests, "function") + " in tests").unwrap();
         }
     }
 

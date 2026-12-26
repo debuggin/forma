@@ -145,22 +145,22 @@ impl Files {
             if old.is_empty() {
                 continue;
             }
-            let first = old
-                .iter()
-                .find(|unit| unit.path == *file)
-                .or_else(|| old.iter().min_by_key(|unit| unit.reads));
+            // Once anyone has read the file as it is now, its own functions are known and nobody waits any more.
+            let known = reads.iter().any(|(sha256, _)| sha256 == state);
+            let own = old.iter().find(|unit| unit.path == *file);
+            let first = own.or_else(|| old.iter().min_by_key(|unit| unit.reads)).filter(|_| !known);
             for unit in &old {
                 let goes_first = first.is_some_and(|first| first.path == unit.path);
-                let known = stale.entry(&unit.path).or_insert_with(|| Stale {
+                let one = stale.entry(&unit.path).or_insert_with(|| Stale {
                     unit: unit.path.clone(),
                     because: file.clone(),
                     state: state.to_string(),
                     first: false,
                 });
-                known.first |= goes_first;
+                one.first |= goes_first;
                 if unit.path == *file {
                     // Its own state says whether it is still there.
-                    (known.because, known.state) = (file.clone(), state.to_string());
+                    (one.because, one.state) = (file.clone(), state.to_string());
                 }
             }
         }
@@ -215,5 +215,26 @@ mod tests {
         assert_eq!(names(), [one("src/a.cpp", 5), one("src/deep/er/c.h", 1)]);
         std::fs::remove_file(root.join("src/a.cpp")).unwrap();
         assert_eq!(names(), [one("src/deep/er/c.h", 1)]);
+    }
+
+    #[test]
+    fn an_answer_waits_until_one_unit_has_read_what_changed_and_no_longer() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = crate::facts::store::Store::open(&folder.path().join("facts.db")).unwrap();
+        let unit = |name: &str, state: &str| format!("H\ta.h\t{state}\nH\t{name}\tsame\nZ\t{name}\twhole\n");
+        let stamp = |state: &str| Stamp { size: 0, changed: None, sha256: state.to_string() };
+        let mut files = Files::default();
+        files.now.insert("a.h".into(), stamp("new"));
+        for name in ["a.cpp", "b.cpp", "c.cpp"] {
+            files.now.insert(name.into(), stamp("same"));
+            store.take(unit(name, "old").as_bytes()).unwrap();
+        }
+        let mut waits = || {
+            let stale = files.stale(&Graph::load(&store, folder.path()).unwrap(), &[]);
+            let answer = (stale.len(), stale.iter().filter(|unit| unit.first).count());
+            store.take(unit(["c.cpp", "b.cpp", "a.cpp"][3 - stale.len()], "new").as_bytes()).unwrap();
+            answer
+        };
+        assert_eq!([waits(), waits(), waits()], [(3, 1), (2, 0), (1, 0)]);
     }
 }

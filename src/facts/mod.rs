@@ -5,6 +5,7 @@
 //! waits for one unit of each changed file, the others are read behind it and named until they are done.
 
 mod answer;
+mod diff;
 mod files;
 mod graph;
 mod reader;
@@ -95,6 +96,13 @@ impl Facts {
             (Some(answer), Some(changed)) => Some(answer + &changed),
             (answer, changed) => answer.or(changed),
         }
+    }
+
+    /// Which functions, types and fields a diff in git's form has changed that are used where it has changed nothing. The
+    /// diff has to lead to the files as they are now.
+    pub fn untouched(&self, diff: &str) -> String {
+        let changed = self.renew();
+        self.graph().untouched(diff) + &changed.unwrap_or_default()
     }
 
     /// For each line of a file the name of the innermost function it stands in.

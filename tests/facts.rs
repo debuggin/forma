@@ -184,3 +184,26 @@ fn a_type_with_its_builders_and_fields() {
          size: written at a.cpp:2; read at 1 place\n depth: written nowhere; read at 0 places\n"
     );
 }
+
+#[test]
+fn a_diff_names_who_depends_on_it_untouched() {
+    let tree = Tree::new(&[("a.h", ""), ("a.cpp", ""), ("b.cpp", "")]);
+    let told = "N\tcpp|T@size\ta.h\t2\tfield\tspace::T::size\t-\n".to_string()
+        + &function("work", "a.cpp", 1, 5, "d")
+        + &function("near", "a.cpp", 10, 12, "d")
+        + &function("far", "b.cpp", 1, 9, "d")
+        + &edge("near", "work", "call", "a.cpp", 11)
+        + &edge("far", "work", "call", "b.cpp", 4)
+        + "R\tcpp|far\tcpp|T@size\twrites\tb.cpp\t7\n"
+        + "Z\ta.cpp\twhole\n";
+    let graph = tree.take(&told);
+    let part =
+        |file: &str, line: usize| format!("--- a/{file}\n+++ b/{file}\n@@ -{line} +{line} @@\n-old\n+new\n");
+    let answer = graph.untouched(&(part("a.h", 2) + &part("a.cpp", 3) + &part("a.cpp", 11)));
+    assert_eq!(
+        answer,
+        "changed: 3 functions, types and fields; 2 of them are used where nothing is changed\n\
+         space::work is called by 1 function unchanged:\n b.cpp:4 space::far\n\
+         T::size is used by 1 function unchanged:\n b.cpp:7 space::far\n"
+    );
+}

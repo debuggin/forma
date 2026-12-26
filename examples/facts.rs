@@ -58,6 +58,12 @@ fn main() -> anyhow::Result<()> {
     }
     let graph = Graph::load(&store, Path::new(&words[3]))?;
     println!("{:?} functions and places, loaded in {:.1?}", graph.size(), start.elapsed());
+    if words.get(4).is_some_and(|word| word == "diff") {
+        let asked = Instant::now();
+        let answer = graph.untouched(&std::io::read_to_string(std::io::stdin())?);
+        println!("[{:.2?}]\n{answer}", asked.elapsed());
+        return Ok(());
+    }
     for name in &words[4..] {
         for id in graph.named(name) {
             let asked = Instant::now();

@@ -41,6 +41,13 @@ impl Graph {
             .find(|id| (first..=last).contains(&(self.things[id].line as usize)))
     }
 
+    /// The types and fields that are written in one of these lines.
+    pub(super) fn things_at(&self, file: &Path, lines: &[usize]) -> Vec<u32> {
+        let here =
+            self.number(file).and_then(|file| self.things_in.get(&file)).map_or(&[][..], Vec::as_slice);
+        here.iter().copied().filter(|id| lines.contains(&(self.things[id].line as usize))).collect()
+    }
+
     /// For each line the innermost function with a name that it stands in.
     pub fn functions_at(&self, file: &Path, lines: &[usize]) -> Vec<Option<u32>> {
         let here = self.number(file).and_then(|file| self.in_file.get(&file)).map_or(&[][..], Vec::as_slice);
@@ -418,7 +425,7 @@ impl Graph {
     }
 
     /// Everything it overrides, up to the first declaration.
-    fn over(&self, function: u32) -> BTreeSet<u32> {
+    pub(super) fn over(&self, function: u32) -> BTreeSet<u32> {
         closure(&self.bases, function)
     }
 
@@ -473,7 +480,7 @@ fn is_coroutine_part(name: &str) -> bool {
         .any(|part| name.contains(part))
 }
 
-fn is_test(file: &str) -> bool {
+pub(super) fn is_test(file: &str) -> bool {
     file.split('/')
         .any(|part| part == "tests" || part == "test" || part.starts_with("test_") || part.contains("_test."))
 }

@@ -2,6 +2,7 @@
 
 use super::store::Store;
 use anyhow::Result;
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -48,12 +49,11 @@ pub(super) struct Function {
     pub flags: String,
 }
 
-/// Text that no reader has understood: a line of a file nobody compiles here, or of a part that is left out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// A file with text that no reader has understood: all of it, or the lines this build leaves out.
 pub(super) struct Unseen {
     pub file: u32,
-    pub line: u32,
     pub why: Why,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -89,7 +89,7 @@ pub struct Graph {
     pub(super) of_type: HashMap<String, Vec<u32>>,
     /// Several programs have a function of one name: a declaration that may mean each of them.
     pub(super) perhaps: HashMap<u32, Vec<u32>>,
-    pub(super) unseen: HashMap<String, Vec<Unseen>>,
+    pub(super) unseen: Vec<Unseen>,
     pub(super) in_file: HashMap<u32, Vec<u32>>,
     pub(super) skipped: HashMap<u32, Vec<(u32, u32)>>,
 }
@@ -239,7 +239,7 @@ impl Graph {
             types,
             of_type,
             perhaps,
-            unseen: HashMap::new(),
+            unseen: Vec::new(),
             in_file,
             skipped,
         };
@@ -247,7 +247,7 @@ impl Graph {
         Ok(graph)
     }
 
-    /// The words of all text no reader has understood, so that a name that stands there is told and not passed over.
+    /// Keeps all text no reader has understood, so that a name that stands there is told and not passed over.
     fn look_at_unseen(&mut self, store: &Store) -> Result<()> {
         let mut whole: HashMap<String, bool> = HashMap::new();
         let mut find = store.conn.prepare(
@@ -258,7 +258,8 @@ impl Graph {
             whole.insert(row.get(0)?, row.get(1)?);
         }
         let mut known: HashMap<String, u32> =
-            self.files.iter().enumerate().map(|(id, path)| (path.clone(), id as u32)).collect();
+            (0..).zip(&self.files).map(|(id, path)| (path.clone(), id)).collect();
+        let mut unseen = Vec::new();
         for entry in ignore::WalkBuilder::new(&self.root).hidden(false).build().flatten() {
             let path = entry.path();
             let Some(relative) = path.strip_prefix(&self.root).ok().filter(|_| is_source(path)) else {
@@ -266,41 +267,52 @@ impl Graph {
             };
             let relative = relative.to_string_lossy().replace('\\', "/");
             let why = match whole.get(&relative) {
-                None => Some(Why::NoReader),
-                Some(false) => Some(Why::Errors),
-                Some(true) => None,
+                None => Why::NoReader,
+                Some(false) => Why::Errors,
+                Some(true) if known.get(&relative).is_some_and(|file| self.skipped.contains_key(file)) => {
+                    Why::LeftOut
+                }
+                Some(true) => continue,
             };
-            let parts = known.get(&relative).and_then(|file| self.skipped.get(file));
-            if why.is_none() && parts.is_none() {
-                continue;
-            }
-            let Ok(text) = std::fs::read(path) else { continue };
             let next = self.files.len() as u32;
             let file = *known.entry(relative.clone()).or_insert_with(|| {
                 self.files.push(relative);
                 next
             });
-            for (line, text) in (1..).zip(String::from_utf8_lossy(&text).lines()) {
+            unseen.push((file, why, entry.into_path()));
+        }
+        let read = unseen.into_par_iter().filter_map(|(file, why, path)| {
+            let text = std::fs::read(path).ok()?;
+            Some(Unseen { file, why, text: String::from_utf8_lossy(&text).into_owned() })
+        });
+        self.unseen = read.collect();
+        Ok(())
+    }
+
+    /// The lines of unseen text where this word stands outside of a comment.
+    pub(super) fn unseen_places(&self, word: &str) -> Vec<(Why, u32, u32)> {
+        let part = |c: char| c.is_alphanumeric() || c == '_';
+        let in_file = |unseen: &Unseen| {
+            let (text, mut places) = (&unseen.text, Vec::new());
+            let (mut line, mut counted) = (1, 0);
+            for (at, _) in text.match_indices(word) {
+                if text[..at].ends_with(part) || text[at + word.len()..].starts_with(part) {
+                    continue;
+                }
+                line += text[counted..at].matches('\n').count() as u32;
+                counted = at;
+                let begins = text[..at].rfind('\n').map_or(0, |end| end + 1);
                 let left_out = || {
-                    parts.is_some_and(|parts| {
-                        parts.iter().any(|(first, last)| (*first..=*last).contains(&line))
-                    })
+                    let mut parts = self.skipped.get(&unseen.file).into_iter().flatten();
+                    parts.any(|(first, last)| (*first..=*last).contains(&line))
                 };
-                let Some(why) = why.or_else(|| left_out().then_some(Why::LeftOut)) else { continue };
-                // A comment is not code.
-                let text = text.split("//").next().unwrap_or_default();
-                for word in
-                    text.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|word| word.len() > 1)
-                {
-                    let places = self.unseen.entry(word.to_string()).or_default();
-                    let place = Unseen { file, line, why };
-                    if places.last() != Some(&place) {
-                        places.push(place);
-                    }
+                if !text[begins..at].contains("//") && (unseen.why != Why::LeftOut || left_out()) {
+                    places.push((unseen.why, unseen.file, line));
                 }
             }
-        }
-        Ok(())
+            places
+        };
+        if word.is_empty() { Vec::new() } else { self.unseen.par_iter().flat_map_iter(in_file).collect() }
     }
 
     pub(super) fn callers(&self, function: u32) -> &[Edge] {

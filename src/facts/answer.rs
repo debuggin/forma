@@ -1,6 +1,6 @@
 //! Puts into few lines what a graph says of one function.
 
-use super::graph::{Edge, Function, Graph, Kind, NONE, Unseen, Why};
+use super::graph::{Edge, Function, Graph, Kind, NONE, Why};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -138,7 +138,7 @@ impl Graph {
 
     fn calls(&self, out: &mut String, function: u32) {
         let mut callees: BTreeMap<(u32, u32), (BTreeSet<u32>, BTreeSet<Kind>)> = BTreeMap::new();
-        let mut quiet = BTreeSet::new();
+        let (mut quiet, mut handed) = (BTreeSet::new(), BTreeSet::new());
         for edge in self.callees(function) {
             let target = &self.functions[edge.target as usize];
             let it = &self.functions[function as usize];
@@ -146,6 +146,10 @@ impl Graph {
                 && target.file == it.file
                 && (it.first..=it.last).contains(&target.first);
             if target.name.is_empty() || own {
+                continue;
+            }
+            if target.flags.contains('l') {
+                handed.insert(edge.target);
                 continue;
             }
             if edge.kind == Kind::Ends || target.flags.contains(['i', '=']) || is_coroutine_part(&target.name)
@@ -183,6 +187,9 @@ impl Graph {
             out.push('\n');
         }
         self.more(out, seen.iter().skip(NAMED).map(|(id, _)| self.file_of(*id)));
+        if !handed.is_empty() {
+            writeln!(out, " and {} that its callers hand it", number(handed.len(), "lambda")).unwrap();
+        }
         if !quiet.is_empty() {
             writeln!(
                 out,
@@ -281,14 +288,11 @@ impl Graph {
             writeln!(out, "not settled: a template calls something named {word} at {}", few(&templates))
                 .unwrap();
         }
-        let own = |place: &Unseen| place.file == it.file && (it.first..=it.last).contains(&place.line);
+        let own = |file: u32, line: u32| file == it.file && (it.first..=it.last).contains(&line);
         let mut texts: BTreeMap<Why, BTreeSet<String>> = BTreeMap::new();
-        for place in self.unseen.get(word).into_iter().flatten() {
-            if !own(place) && !seen.contains(&(place.file, place.line)) {
-                texts
-                    .entry(place.why)
-                    .or_default()
-                    .insert(format!("{}:{}", self.files[place.file as usize], place.line));
+        for (why, file, line) in self.unseen_places(word) {
+            if !own(file, line) && !seen.contains(&(file, line)) {
+                texts.entry(why).or_default().insert(format!("{}:{line}", self.files[file as usize]));
             }
         }
         for (why, places) in texts {

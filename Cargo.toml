@@ -31,6 +31,8 @@ tree-sitter-batch = "=0.11.1"
 tree-sitter-cmake = "=0.7.6"
 tree-sitter-containerfile = "=0.9.2"
 tree-sitter-powershell = "=0.26.6"
+tree-sitter-proto = "=0.6.1"
+tree-sitter-toml-ng = "=0.7.0"
 
 # Only its C sources are used, Postgres' own parser: build.rs compiles them and src/sql.rs declares the functions it
 # calls. Its Rust side would need libclang on every machine that builds this. The condition is never true, so cargo pins

@@ -20,7 +20,9 @@ pub enum Lang {
     CMake,
     Containerfile,
     PowerShell,
+    Proto,
     Sql,
+    Toml,
 }
 
 /// What a line stands in: a function or type with a name and a body, or what does the same in other files.
@@ -58,7 +60,8 @@ fn kinds(lang: Lang) -> Option<Kinds> {
             NONE,
             ".",
         ),
-        Lang::Batch | Lang::Containerfile | Lang::Sql => return None,
+        Lang::Proto => (&["rpc"], &["message", "enum", "service", "oneof", "extend"], NONE, "."),
+        Lang::Batch | Lang::Containerfile | Lang::Sql | Lang::Toml => return None,
         Lang::Known(lang) => match lang {
             L::C | L::Cpp => (
                 &["function_definition"],
@@ -159,7 +162,9 @@ pub fn language(path: &Path) -> Option<Lang> {
         }
         (_, "bat" | "cmd") => return Some(Lang::Batch),
         (_, "ps1" | "psm1") => return Some(Lang::PowerShell),
+        (_, "proto") => return Some(Lang::Proto),
         (_, "sql") => return Some(Lang::Sql),
+        (_, "toml") => return Some(Lang::Toml),
         (_, "h" | "hxx" | "inl" | "ipp" | "tpp" | "inc" | "cppm" | "ixx") => SupportLang::Cpp,
         (_, "jsonc") => SupportLang::Json,
         _ => SupportLang::from_path(path)?,
@@ -175,6 +180,8 @@ fn grammar(lang: Lang) -> Option<tree_sitter::Language> {
         Lang::CMake => tree_sitter_cmake::LANGUAGE.into(),
         Lang::Containerfile => tree_sitter_containerfile::LANGUAGE.into(),
         Lang::PowerShell => tree_sitter_powershell::LANGUAGE.into(),
+        Lang::Proto => tree_sitter_proto::LANGUAGE.into(),
+        Lang::Toml => tree_sitter_toml_ng::LANGUAGE.into(),
         Lang::Sql => return None,
     })
 }
@@ -213,7 +220,7 @@ pub fn holders(lang: Lang, text: &[u8]) -> Vec<Holder> {
             };
             let root = tree.root_node();
             match lang {
-                Lang::Known(SupportLang::Json | SupportLang::Yaml) => keys::keys(root, text),
+                Lang::Known(SupportLang::Json | SupportLang::Yaml) | Lang::Toml => keys::keys(root, text),
                 Lang::Batch => sections(root, text, "label", label),
                 Lang::Containerfile => sections(root, text, "from_instruction", stage),
                 _ => declared(lang, root, text),
@@ -368,6 +375,9 @@ fn name(lang: Lang, node: Node, text: &[u8]) -> Option<String> {
             (last_line(node) > node.start_position().row + 1).then(|| command(node, text))?
         }
         (Lang::CMake, _) => command(node.named_child(0)?, text),
+        (Lang::Proto, "oneof") => Some(read(child("identifier")?, text)),
+        (Lang::Proto, "extend") => Some(format!("extend {}", read(child("full_ident")?, text))),
+        (Lang::Proto, kind) => Some(read(child(&format!("{kind}_name"))?, text)),
         (Lang::PowerShell, "function_statement") => Some(read(child("function_name")?, text)),
         (Lang::PowerShell, _) => Some(read(child("simple_name")?, text)),
         _ => None,

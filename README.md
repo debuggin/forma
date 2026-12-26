@@ -11,8 +11,8 @@ Both leave out what git ignores. Each hit stands under its file and what it is i
 
 | In | A hit stands under |
 |---|---|
-| code in 16 languages, shell and PowerShell | the function or type |
-| JSON, YAML | the nearest key or list entry over several lines, with its path: `tools[3].files` |
+| code in 16 languages, shell, PowerShell, proto | the function or type, the message or rpc |
+| JSON, YAML, TOML | the nearest key or list entry over several lines, with its path: `tools[3].files` |
 | SQL | the statement, as Postgres' own parser reads it; a file that Postgres cannot read has none |
 | Markdown | the headings above it |
 | CMake | the function, or the command over several lines |

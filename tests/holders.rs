@@ -210,6 +210,82 @@ fn a_comment_before_the_next_key_is_not_of_the_one_before() {
 }
 
 #[test]
+fn toml() {
+    let text = "\
+top = [
+  1,
+]
+one.\"b c\" = 1
+
+# About a.
+[a]
+x = 1
+
+[[a.list]]
+name = 'one'
+[[a.list]]
+name = 'two'
+files = [
+  { p = 1 },
+]
+[a.list.more]
+y = \"\"\"
+[no]
+\"\"\"
+# About z.
+[z]
+[on.'cfg(a = \"b\")'.c]
+x = 1
+";
+    let want = [
+        "top 1-3",
+        "a 7-8",
+        "a.list[0] 10-11",
+        "a.list[1] 12-16",
+        "a.list[1].files 14-16",
+        "a.list[1].more 17-20",
+        "a.list[1].more.y 18-20",
+        "on['cfg(a = \"b\")'].c 23-24",
+    ];
+    assert_eq!(read("a.toml", text), want);
+}
+
+#[test]
+fn proto() {
+    let text = "\
+syntax = \"proto3\";
+// A box.
+message Box {
+  enum Kind { SMALL = 0; }
+  message Side {
+    int32 a = 1;
+  }
+  oneof what {
+    int32 b = 2;
+  }
+}
+service Boxes {
+  rpc Get(Box) returns (Box);
+  rpc Put(Box) returns (Box) {
+    option deprecated = true;
+  }
+}
+";
+    let want = [
+        "Box 3-11",
+        "Box.Kind 4-4",
+        "Box.Side 5-7",
+        "Box.what 8-10",
+        "Boxes 12-17",
+        "Boxes.Get 13-13",
+        "Boxes.Put 14-16",
+    ];
+    assert_eq!(read("a.proto", text), want);
+    let all = holders(language(Path::new("a.proto")).unwrap(), text.as_bytes());
+    assert_eq!(all[0].from, 2);
+}
+
+#[test]
 fn sql() {
     let text = "\
 -- The file.

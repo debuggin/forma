@@ -36,12 +36,12 @@ fn long(name: &str, lines: usize) -> String {
 fn a_short_function_comes_whole_and_other_hits_as_lines() {
     let tree = tree(&[
         ("src/a.cpp", "// Says it.\nvoid f() {\n    word();\n}\nint word = 1;\n"),
-        ("data/a.sql", "select word\nfrom x\n"),
+        ("data/a.txt", "select word\nfrom x\n"),
     ]);
     let answer = ask(&tree, "grep", json!({ "pattern": "word" })).unwrap();
     let want = "\
 3 hits in 2 files, from ROOT
-data/a.sql
+data/a.txt
 1:select word
 src/a.cpp
  in f 2-4
@@ -51,6 +51,44 @@ src/a.cpp
 4-}
  outside
 5:int word = 1;
+";
+    assert_eq!(answer, want);
+}
+
+#[test]
+fn a_hit_in_settings_stands_under_its_keys() {
+    let mut text = String::from("{\n  \"tools\": [\n    {\n      \"name\": \"word\"");
+    text.push_str(&",\n      \"x\": 1".repeat(200));
+    text.push_str("\n    }\n  ]\n}\n");
+    let tree = tree(&[("a.json", &text)]);
+    let answer = ask(&tree, "grep", json!({ "pattern": "word" })).unwrap();
+    assert_eq!(
+        answer,
+        "1 hit in 1 file, from ROOT\na.json\n in tools[0] 3-205\n4:      \"name\": \"word\",\n"
+    );
+}
+
+#[test]
+fn only_code_comes_whole() {
+    let tree = tree(&[
+        ("a.sql", "CREATE TABLE a (\n    word int,\n    b int\n);\n"),
+        ("b.md", "# Box\n\nA word.\n\nMore.\n"),
+        ("c.go", "package c\n\nfunc word() {\n\ta()\n}\n"),
+    ]);
+    let answer = ask(&tree, "grep", json!({ "pattern": "word" })).unwrap();
+    let want = "\
+3 hits in 3 files, from ROOT
+a.sql
+ in CREATE TABLE a 1-4
+2:    word int,
+b.md
+ in Box 1-5
+3:A word.
+c.go
+ in word 3-5
+3:func word() {
+4-\ta()
+5-}
 ";
     assert_eq!(answer, want);
 }

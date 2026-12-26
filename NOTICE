@@ -4,3 +4,8 @@ has been changed since and goes its own way.
 
 Built in, unchanged: the parts of ripgrep 16.0.0 by Andrew Gallant (grep-searcher, grep-regex, grep-matcher, grep-pcre2,
 ignore, globset; Unlicense OR MIT) and of ast-grep 0.51.3 by Herrington Darkholme (ast-grep-core, ast-grep-language; MIT).
+
+Also built in, unchanged: pg_query 18.1.0 (https://github.com/pganalyze/pg_query.rs, MIT) for the C sources of libpg_query,
+which hold the parser of PostgreSQL (PostgreSQL License); and the grammars tree-sitter-cmake 0.7.6 (uyha),
+tree-sitter-containerfile 0.9.2 and tree-sitter-batch 0.11.1 (wharflab) and tree-sitter-powershell 0.26.6 (airbus-cert),
+all MIT.

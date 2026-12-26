@@ -16,8 +16,8 @@ the function it stands in. Take them instead of a grep in the shell: no reading 
 
 const GREP: &str = "\
 Searches files for a regular expression, as ripgrep does: the same syntax, the same hits, and what git ignores is left \
-out. Each hit stands under its file and its function with the lines this goes over; if the hits lead to a few short \
-functions, these come whole. A line with a hit is number:text, any other number-text. Use it for every search in files.";
+out. Each hit stands under its file and what it is in, with the lines this goes over: the function or type, the key \
+in settings, the statement in SQL, the heading in a text. A few short functions come whole. A line with a hit is number:text, any other number-text. Use it for every search in files.";
 
 const AST_GREP: &str = "\
 Searches code for a piece of syntax, as ast-grep does: a pattern is code in which $NAME stands for any one part and $$$ \

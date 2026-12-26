@@ -149,10 +149,156 @@ void f() {}
 }
 
 #[test]
-fn a_file_without_functions_has_no_language() {
-    for file in ["a.sql", "a.json", "a.md", "Makefile"] {
+fn a_file_of_another_kind_has_no_language() {
+    for file in ["a.txt", "a.csv", "Makefile", "a"] {
         assert_eq!(language(Path::new(file)), None, "{file}");
     }
+}
+
+#[test]
+fn settings() {
+    let text = r#"{
+  // What is used.
+  "tools": [
+    { "name": "one" },
+    {
+      "name": "two",
+      "a.b": [
+        1
+      ]
+    }
+  ],
+  "last": 1
+}
+"#;
+    assert_eq!(read("a.jsonc", text), ["tools 3-11", "tools[1] 5-10", "tools[1][\"a.b\"] 7-9"]);
+
+    let text = "\
+jobs:
+  build:
+    steps:
+      - name: get
+      - name: make
+        run: |
+          one
+          two
+
+  # About test.
+  test: {a: 1}
+note: \"a \\\"b\\\"
+  c\"
+last: 1
+";
+    let want = [
+        "jobs 1-11",
+        "jobs.build 2-8",
+        "jobs.build.steps 3-8",
+        "jobs.build.steps[1] 5-8",
+        "jobs.build.steps[1].run 6-8",
+        "note 12-13",
+    ];
+    assert_eq!(read("a.yml", text), want);
+}
+
+#[test]
+fn a_comment_before_the_next_key_is_not_of_the_one_before() {
+    let text = "one:\n  - a\n# About two.\ntwo:\n  - b\nthree: |\n  # in the text\nfour:\n  - c\n";
+    let all = holders(language(Path::new("a.yaml")).unwrap(), text.as_bytes());
+    let held = |line| at(&all, line).map(|h| h.name.as_str());
+    let want = ["one", "one", "two", "two", "two", "three", "three", "four", "four"].map(Some);
+    assert_eq!((1..=9).map(held).collect::<Vec<_>>(), want);
+}
+
+#[test]
+fn sql() {
+    let text = "\
+-- The file.
+
+-- What is kept; and why.
+CREATE TABLE IF NOT EXISTS items (
+    id int, -- a ; here
+    name text DEFAULT ';'
+); -- beside
+CREATE OR REPLACE PROCEDURE fill(n int) LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO items VALUES (n, 'x');
+END;
+$$;
+DELETE FROM items
+WHERE id = 1
+";
+    let want = [
+        "CREATE TABLE IF NOT EXISTS items 4-7",
+        "CREATE OR REPLACE PROCEDURE fill 8-12",
+        "DELETE FROM items WHERE id = 1 13-14",
+    ];
+    assert_eq!(read("a.sql", text), want);
+    let all = holders(language(Path::new("a.sql")).unwrap(), text.as_bytes());
+    assert_eq!(all[0].from, 3);
+    assert_eq!(all[1].from, 8);
+    // What Postgres cannot read is not guessed at.
+    assert!(read("a.sql", "CREATE TABLEX a (b int);\n").is_empty());
+}
+
+#[test]
+fn text_with_headings() {
+    let text = "\
+# Box
+
+Text.
+
+## Use it
+
+```sh
+# no heading
+```
+
+### On Linux
+
+Text.
+
+## Leave it
+";
+    let want = ["Box 1-15", "Box > Use it 5-13", "Box > Use it > On Linux 11-13", "Box > Leave it 15-15"];
+    let all = read("a.md", text);
+    assert_eq!(all.iter().map(|h| h.split(' ').next_back().unwrap()).collect::<Vec<_>>().len(), want.len());
+    for (is, want) in all.iter().zip(want) {
+        assert_eq!(is.rsplit_once('-').unwrap().0, want.rsplit_once('-').unwrap().0);
+    }
+}
+
+#[test]
+fn build_files() {
+    let text = "\
+project(box)
+add_library(box
+    a.cpp
+    b.cpp)
+function(add_all name)
+    target_sources(box
+        PRIVATE c.cpp)
+endfunction()
+";
+    assert_eq!(read("CMakeLists.txt", text), ["add_library box 2-4", "function add_all 5-8"]);
+    let text = "ARG A=1\n# To build.\nFROM rust:1 AS build\nRUN one\n\n# To run.\nFROM debian\nCOPY a b\n";
+    assert_eq!(read("Dockerfile", text), ["stage build 3-5", "stage debian 7-8"]);
+    assert_eq!(read("run.Dockerfile", text).len(), 2);
+}
+
+#[test]
+fn windows_scripts() {
+    let text = "\
+function Get-Box {
+    param($Name)
+    $Name
+}
+class Box {
+    [int] Size() { return 1 }
+}
+";
+    assert_eq!(read("a.ps1", text), ["Get-Box 1-4", "Box 5-7", "Box.Size 6-6"]);
+    let text = "@echo off\r\ncall :one\r\nexit /b 0\r\n:one\r\necho 1\r\nrem Two.\r\n:two\r\necho 2\r\n";
+    assert_eq!(read("a.cmd", text), [":one 4-5", ":two 7-8"]);
 }
 
 #[test]

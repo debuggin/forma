@@ -133,7 +133,7 @@ fn whole(files: &[Shown], all: bool) -> Vec<(usize, Holder)> {
     }
     for (i, file) in files.iter().enumerate() {
         for line in file.found.lines.iter().filter(|line| line.hit) {
-            let Some(holder) = at(&file.holders, line.number) else { continue };
+            let Some(holder) = at(&file.holders, line.number).filter(|holder| holder.code) else { continue };
             if !whole.iter().any(|(at, known)| *at == i && known == holder) {
                 whole.push((i, holder.clone()));
             }

@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// So many characters are shown as lines; what is beyond is counted for each file. An agent's program cuts off or puts
@@ -35,6 +35,8 @@ pub struct Question {
 
 /// One file as it was read for the answer.
 struct Shown {
+    file: PathBuf,
+    /// As the answer names it.
     path: String,
     found: Found,
     text: String,
@@ -118,7 +120,7 @@ impl Question {
         let holders = language(&file.path).map_or_else(Vec::new, |lang| holders(lang, &bytes));
         let path = file.path.strip_prefix(root).unwrap_or(&file.path);
         let text = String::from_utf8_lossy(&bytes).into_owned();
-        Ok(Shown { path: slashes(path), found, text, holders })
+        Ok(Shown { file: file.path.clone(), path: slashes(path), found, text, holders })
     }
 }
 
@@ -185,7 +187,7 @@ impl Shown {
                     let at = hit.map_or(0, |l| l.at);
                     writeln!(out, "{number}{sign}{}", cut(text[number - 1], at)).unwrap();
                 }
-                if let Some(calls) = calls(Path::new(&self.path), holder.first, holder.last) {
+                if let Some(calls) = calls(&self.file, holder.first, holder.last) {
                     writeln!(out, "{}", calls.trim_end()).unwrap();
                 }
                 done = holder.last;

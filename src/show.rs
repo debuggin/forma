@@ -1,0 +1,265 @@
+//! Makes the answer: the hits as lines, each under its file and its function. A function that has them all, or few
+//! that have, comes whole.
+
+use crate::calls::calls;
+use crate::find::{Counted, Finder, Found, Place};
+use crate::holders::{Holder, at, holders, language};
+use anyhow::{Result, bail};
+use rayon::prelude::*;
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// So many characters are shown as lines; what is beyond is counted for each file. An agent's program cuts off or puts
+/// away an answer that is much longer.
+const LONGEST: usize = 30_000;
+/// Functions come whole when there are no more of them, and no more lines in all of them together.
+const FEW: usize = 3;
+const FEW_LINES: usize = 120;
+/// Of a longer line only the part around the hit is shown.
+const LONG_LINE: usize = 400;
+/// So many files are named with their counts; beyond that, folders.
+const MOST_FILES: usize = 60;
+/// So many files are read at once.
+const AT_ONCE: usize = 32;
+
+pub struct Question {
+    pub finder: Finder,
+    pub place: Place,
+    /// Hits to show at most.
+    pub limit: Option<usize>,
+    /// Only the files with their counts.
+    pub only_files: bool,
+}
+
+/// One file as it was read for the answer.
+struct Shown {
+    path: String,
+    found: Found,
+    text: String,
+    holders: Vec<Holder>,
+}
+
+impl Question {
+    /// Nobody waiting any more is told by `unwanted`.
+    pub fn answer(&self, unwanted: &AtomicBool) -> Result<String> {
+        let root = self.place.root();
+        let counts = self.finder.count(&self.place, unwanted)?;
+        let hits: usize = counts.files.iter().map(|file| file.hits).sum();
+        let mut out = String::new();
+        if hits == 0 {
+            write!(out, "No hits in {}", number(counts.searched, "file"))?;
+        } else {
+            let files = number(counts.files.len(), "file");
+            write!(out, "{} in {files}, from {}", number(hits, "hit"), slashes(&root))?;
+        }
+        out.push('\n');
+        if hits > 0 && self.only_files {
+            list(&mut out, &counts.files, &root);
+        } else if hits > 0 {
+            self.lines(&mut out, &counts.files, &root, unwanted)?;
+        }
+        if !counts.unread.is_empty() {
+            writeln!(out, "Not read:")?;
+            for unread in counts.unread.iter().take(MOST_FILES) {
+                writeln!(out, "{unread}")?;
+            }
+            if let Some(more) = counts.unread.len().checked_sub(MOST_FILES + 1) {
+                writeln!(out, "and {} more", more + 1)?;
+            }
+        }
+        Ok(out)
+    }
+
+    fn lines(&self, out: &mut String, files: &[Counted], root: &Path, unwanted: &AtomicBool) -> Result<()> {
+        let mut room = self.limit.unwrap_or(usize::MAX);
+        let mut shown = Vec::new();
+        let mut size = 0;
+        let mut next = 0;
+        while next < files.len() && room > 0 && size < LONGEST {
+            if unwanted.load(Ordering::Relaxed) {
+                bail!("nobody waits for the answer");
+            }
+            let some = &files[next..files.len().min(next + AT_ONCE)];
+            let read = some.par_iter().map(|file| self.read(file, root));
+            for file in read.collect::<Vec<Result<Shown>>>() {
+                let file = file?;
+                size += file.found.lines.iter().map(|line| line.text.len().min(LONG_LINE) + 6).sum::<usize>();
+                shown.push(file);
+            }
+            next += some.len();
+        }
+        let whole = whole(&shown, next == files.len() && self.limit.is_none());
+        // What finds no room any more, with its hits.
+        let mut rest: Vec<Counted> = Vec::new();
+        for (file, counted) in shown.iter().zip(files) {
+            let left = if room == 0 || out.len() >= LONGEST {
+                file.found.hits
+            } else {
+                file.write(out, &whole, &mut room)
+            };
+            if left > 0 {
+                rest.push(Counted { hits: left, ..counted.clone() });
+            }
+        }
+        rest.extend_from_slice(&files[next..]);
+        if !rest.is_empty() {
+            let hits = rest.iter().map(|file| file.hits).sum();
+            writeln!(out, "Not shown: {} in {}", number(hits, "hit"), number(rest.len(), "file"))?;
+            list(out, &rest, root);
+        }
+        Ok(())
+    }
+
+    fn read(&self, file: &Counted, root: &Path) -> Result<Shown> {
+        let bytes = std::fs::read(&file.path)?;
+        let found = self.finder.lines(&file.path, file.named, &bytes)?;
+        let holders = language(&file.path).map_or_else(Vec::new, |lang| holders(lang, &bytes));
+        let path = file.path.strip_prefix(root).unwrap_or(&file.path);
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        Ok(Shown { path: slashes(path), found, text, holders })
+    }
+}
+
+/// The functions that come whole, each with the number of its file: all that have hits, if they are few and short.
+fn whole(files: &[Shown], all: bool) -> Vec<(usize, Holder)> {
+    let mut whole: Vec<(usize, Holder)> = Vec::new();
+    if !all {
+        return whole;
+    }
+    for (i, file) in files.iter().enumerate() {
+        for line in file.found.lines.iter().filter(|line| line.hit) {
+            let Some(holder) = at(&file.holders, line.number) else { continue };
+            if !whole.iter().any(|(at, known)| *at == i && known == holder) {
+                whole.push((i, holder.clone()));
+            }
+            if whole.len() > FEW {
+                return Vec::new();
+            }
+        }
+    }
+    let lines: usize = whole.iter().map(|(_, h)| h.last + 1 - h.from).sum();
+    if lines > FEW_LINES { Vec::new() } else { whole }
+}
+
+impl Shown {
+    /// Writes the file with its hits and returns how many of them found no room.
+    fn write(&self, out: &mut String, whole: &[(usize, Holder)], room: &mut usize) -> usize {
+        writeln!(out, "{}", self.path).unwrap();
+        if self.found.binary {
+            writeln!(out, " no text, but it has a hit").unwrap();
+            return 0;
+        }
+        let text: Vec<&str> = self.text.lines().collect();
+        let mut around = None;
+        // The last line of what came whole.
+        let mut done = 0;
+        let mut last = 0;
+        for line in &self.found.lines {
+            if line.number <= done {
+                continue;
+            }
+            if out.len() >= LONGEST || line.begins > 0 && *room == 0 {
+                let left = self.found.lines.iter().filter(|l| l.number >= line.number);
+                return left.map(|l| l.begins).sum();
+            }
+            let holder = at(&self.holders, line.number);
+            if holder != around {
+                match holder {
+                    Some(h) => writeln!(out, " in {} {}-{}", h.name, h.first, h.last),
+                    None => writeln!(out, " outside"),
+                }
+                .unwrap();
+                around = holder;
+            } else if last > 0 && line.number > last + 1 && self.found.lines.iter().any(|l| !l.hit) {
+                writeln!(out, "--").unwrap();
+            }
+            last = line.number;
+            if let Some(holder) = holder
+                && whole.iter().any(|(_, w)| w == holder)
+            {
+                for number in holder.from..=holder.last.min(text.len()) {
+                    let hit = self.found.lines.iter().find(|l| l.hit && l.number == number);
+                    let sign = if hit.is_some() { ':' } else { '-' };
+                    let at = hit.map_or(0, |l| l.at);
+                    writeln!(out, "{number}{sign}{}", cut(text[number - 1], at)).unwrap();
+                }
+                if let Some(calls) = calls(Path::new(&self.path), holder.first, holder.last) {
+                    writeln!(out, "{}", calls.trim_end()).unwrap();
+                }
+                done = holder.last;
+                last = done;
+                continue;
+            }
+            let sign = if line.hit { ':' } else { '-' };
+            writeln!(out, "{}{sign}{}", line.number, cut(&line.text, line.at)).unwrap();
+            *room = room.saturating_sub(line.begins);
+        }
+        0
+    }
+}
+
+/// Of a long line the part with the hit, and how long it is.
+fn cut(line: &str, at: usize) -> String {
+    if line.len() <= LONG_LINE {
+        return line.to_string();
+    }
+    let mut from = at.min(line.len()).saturating_sub(LONG_LINE / 4);
+    while !line.is_char_boundary(from) {
+        from -= 1;
+    }
+    let mut to = (from + LONG_LINE).min(line.len());
+    while !line.is_char_boundary(to) {
+        to -= 1;
+    }
+    format!("[{from}-{to} of {} characters] {}", line.len(), &line[from..to])
+}
+
+/// The files with their counts, or the folders when there are too many.
+fn list(out: &mut String, files: &[Counted], root: &Path) {
+    let paths: Vec<(String, usize)> = files
+        .iter()
+        .map(|file| (slashes(file.path.strip_prefix(root).unwrap_or(&file.path)), file.hits))
+        .collect();
+    if paths.len() <= MOST_FILES {
+        for (path, hits) in paths {
+            writeln!(out, "{path}:{hits}").unwrap();
+        }
+        return;
+    }
+    // As deep into the folders as there is room for.
+    let folders = |depth: usize| {
+        let mut folders: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        for (path, hits) in &paths {
+            let parts: Vec<&str> = path.split('/').collect();
+            let folder = parts[..parts.len() - 1].iter().take(depth);
+            let folder: String = folder.map(|part| format!("{part}/")).collect();
+            let count = folders.entry(folder).or_default();
+            count.0 += hits;
+            count.1 += 1;
+        }
+        folders
+    };
+    let mut best = folders(0);
+    for depth in 1..32 {
+        let deeper = folders(depth);
+        if deeper.len() > MOST_FILES || deeper.len() == best.len() && depth > 8 {
+            break;
+        }
+        best = deeper;
+    }
+    for (folder, (hits, count)) in best {
+        let folder = if folder.is_empty() { "./" } else { &folder };
+        writeln!(out, "{folder} {} in {}", number(hits, "hit"), number(count, "file")).unwrap();
+    }
+}
+
+fn number(count: usize, what: &str) -> String {
+    format!("{count} {what}{}", if count == 1 { "" } else { "s" })
+}
+
+fn slashes(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) { path.replace('\\', "/") } else { path.into_owned() }
+}

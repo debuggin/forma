@@ -1,0 +1,232 @@
+//! The two tools: what an agent reads about them, and how their arguments become a question. The arguments have the names
+//! that agents know from the search tools they already use.
+
+use crate::find::{Finder, Lines, Place};
+use crate::show::Question;
+use anyhow::{Result, bail};
+use rmcp::model::{JsonObject, MetaObject, Tool, ToolAnnotations};
+use serde_json::{Map, Value, json};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+/// What an agent is told when it connects.
+pub const INSTRUCTIONS: &str = "\
+Searches code and all other text files. grep and ast_grep find what the programs of that name find, and show each hit in \
+the function it stands in. Take them instead of a grep in the shell: no reading of the file after it to see where a hit is.";
+
+const GREP: &str = "\
+Searches files for a regular expression, as ripgrep does: the same syntax, the same hits, and what git ignores is left \
+out. Each hit stands under its file and its function with the lines this goes over; if the hits lead to a few short \
+functions, these come whole. A line with a hit is number:text, any other number-text. Use it for every search in files.";
+
+const AST_GREP: &str = "\
+Searches code for a piece of syntax, as ast-grep does: a pattern is code in which $NAME stands for any one part and $$$ \
+for any number of them, as in 'foo($A, $$$)'. Line breaks, spaces and comments make no difference. Take it for what a \
+regular expression cannot say, such as calls over several lines. The answer has the form of grep's.";
+
+/// Claude Code and Antigravity show an agent only the names of the tools at first, unless a tool has this mark.
+const SHOWN_AT_ONCE: [&str; 2] = ["anthropic/alwaysLoad", "antigravity/alwaysLoad"];
+
+fn tool(name: &str, help: &str, args: Value, needed: &[&str]) -> Tool {
+    let schema = JsonObject::from_iter([
+        ("type".to_string(), json!("object")),
+        ("properties".to_string(), args),
+        ("required".to_string(), json!(needed)),
+        ("additionalProperties".to_string(), json!(false)),
+    ]);
+    let shown = SHOWN_AT_ONCE.map(|mark| (mark.to_string(), json!(true)));
+    Tool::new(name.to_string(), help.to_string(), schema)
+        .with_annotations(ToolAnnotations::new().read_only(true).idempotent(true).open_world(false))
+        .with_meta(MetaObject(JsonObject::from_iter(shown)))
+}
+
+pub fn tools() -> Vec<Tool> {
+    let text = |help: &str| json!({ "type": "string", "description": help });
+    let count = |help: &str| json!({ "type": "integer", "minimum": 0, "description": help });
+    let yes = |help: &str| json!({ "type": "boolean", "description": help });
+    let list = |help: &str| json!({ "type": "array", "items": { "type": "string" }, "description": help });
+    let path = list(
+        "Files or folders to search, each with its whole path, as in C:/code/project/src or /home/me/project",
+    );
+    let glob = list("Only files that fit, as in *.cpp or src/**/*.h, or with ! in front all but those");
+    let limit = count("Show at most so many hits; the others are counted");
+    let mode = json!({ "type": "string", "enum": ["content", "files_with_matches", "count"],
+        "description": "content, the lines, if left out. The other two list the files with their number of hits" });
+    vec![
+        tool(
+            "grep",
+            GREP,
+            json!({
+                "pattern": text("The regular expression. Either-or is a|b, a bracket as a sign is \\("),
+                "path": path,
+                "glob": glob,
+                "type": list("Only files of this type, as in cpp, cs, go, lua, py, rust, sql, json"),
+                "-i": yes("Ignore case"),
+                "-A": count("Lines to show after each hit"),
+                "-B": count("Lines to show before each hit"),
+                "-C": count("Lines to show before and after each hit"),
+                "multiline": yes("Let the pattern go over line ends, with \\n or (?s:.)"),
+                "output_mode": mode,
+                "head_limit": limit,
+            }),
+            &["pattern", "path"],
+        ),
+        tool(
+            "ast_grep",
+            AST_GREP,
+            json!({
+                "pattern": text("The piece of code"),
+                "lang": text("Its language, as in cpp, cs, go, lua, py, rust, ts, bash"),
+                "path": path,
+                "glob": glob,
+                "output_mode": mode,
+                "head_limit": limit,
+            }),
+            &["pattern", "lang", "path"],
+        ),
+    ]
+}
+
+/// Runs a tool and returns its answer.
+pub fn call(name: &str, args: &Map<String, Value>, unwanted: &AtomicBool) -> Result<String> {
+    let tools = tools();
+    let Some(tool) = tools.iter().find(|tool| tool.name == name) else {
+        bail!("There is no tool '{name}'. There are grep and ast_grep");
+    };
+    let args = Args::checked(tool, args)?;
+    let pattern = args.text("pattern");
+    let finder = if name == "grep" {
+        let around = args.count("-C");
+        Finder::text(
+            &pattern,
+            Lines {
+                ignore_case: args.is_set("-i"),
+                multiline: args.is_set("multiline"),
+                before: args.count("-B").or(around).unwrap_or(0),
+                after: args.count("-A").or(around).unwrap_or(0),
+            },
+        )?
+    } else {
+        Finder::syntax(&pattern, &args.text("lang"))?
+    };
+    let odd = finder.has_error();
+    let place = Place { paths: args.paths()?, globs: args.list("glob"), types: args.list("type") };
+    let question = Question {
+        finder,
+        place,
+        limit: args.count("head_limit").filter(|limit| *limit > 0),
+        only_files: matches!(args.text("output_mode").as_str(), "files_with_matches" | "count"),
+    };
+    let mut answer = question.answer(unwanted)?;
+    if answer.starts_with("No hits") {
+        if name == "grep" && pattern.contains("\\|") {
+            answer.push_str("\\| stands for the sign | itself. Either-or is a|b, without the backslash\n");
+        }
+        if odd {
+            answer.push_str("The pattern is no whole piece of code in this language, so it may never fit\n");
+        }
+    }
+    Ok(answer)
+}
+
+/// The arguments of a call, each known and of its type.
+struct Args(Map<String, Value>);
+
+impl Args {
+    /// Tells all that is wrong at once, with the arguments that would be right.
+    fn checked(tool: &Tool, args: &Map<String, Value>) -> Result<Self> {
+        let schema = &tool.input_schema;
+        let known = schema["properties"].as_object().expect("a tool has arguments");
+        let mut wrong = Vec::new();
+        let mut unknown = false;
+        let mut checked = Map::new();
+        for (key, value) in args.iter().filter(|(_, value)| !value.is_null()) {
+            let Some(property) = known.get(key) else {
+                wrong.push(format!("{} has no argument '{key}'", tool.name));
+                unknown = true;
+                continue;
+            };
+            let value = match (property["type"].as_str(), value) {
+                (Some("array"), Value::String(one)) => json!([one]),
+                _ => value.clone(),
+            };
+            let fits = match property["type"].as_str() {
+                Some("string") => value.as_str().is_some_and(|text| {
+                    property["enum"].as_array().is_none_or(|all| all.iter().any(|one| one == text))
+                }),
+                Some("integer") => value.as_u64().is_some(),
+                Some("boolean") => value.is_boolean(),
+                _ => value.as_array().is_some_and(|all| all.iter().all(Value::is_string)),
+            };
+            if !fits {
+                wrong.push(match property.get("enum") {
+                    Some(all) => format!("{key} is one of {all}"),
+                    None => format!("{key} is of the type {}", property["type"]),
+                });
+            }
+            checked.insert(key.clone(), value);
+        }
+        for needed in schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if checked.get(needed).is_none_or(|value| value == "" || value == &json!([])) {
+                wrong.push(format!("{needed} is missing"));
+            }
+        }
+        if unknown {
+            let known: Vec<&str> = known.keys().map(String::as_str).collect();
+            wrong.push(format!("It has {}", known.join(", ")));
+        }
+        if !wrong.is_empty() {
+            bail!("{}", wrong.join(". "));
+        }
+        Ok(Self(checked))
+    }
+
+    fn text(&self, name: &str) -> String {
+        self.0.get(name).and_then(Value::as_str).unwrap_or_default().to_string()
+    }
+
+    fn list(&self, name: &str) -> Vec<String> {
+        let all = self.0.get(name).and_then(Value::as_array).into_iter().flatten();
+        all.filter_map(|one| one.as_str().map(String::from)).collect()
+    }
+
+    fn count(&self, name: &str) -> Option<usize> {
+        self.0.get(name).and_then(Value::as_u64).map(|count| count as usize)
+    }
+
+    fn is_set(&self, name: &str) -> bool {
+        self.0.get(name).and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    /// The server does not know the folder an agent works in, and never guesses it.
+    fn paths(&self) -> Result<Vec<PathBuf>> {
+        let paths: Vec<PathBuf> = self.list("path").iter().map(|path| plain(Path::new(path))).collect();
+        for path in &paths {
+            if !path.is_absolute() {
+                bail!(
+                    "'{}' is no whole path. Give it from the top, with the folder you work in",
+                    path.display()
+                );
+            }
+            if !path.exists() {
+                bail!("There is no file or folder {}", path.display());
+            }
+        }
+        Ok(paths)
+    }
+}
+
+/// A path without the steps . and .. in it, so that one file has one path.
+fn plain(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if plain.file_name().is_some() => {
+                plain.pop();
+            }
+            part => plain.push(part),
+        }
+    }
+    plain
+}

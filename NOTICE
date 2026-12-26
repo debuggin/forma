@@ -1,0 +1,6 @@
+Forma began as symgraph 2026.12.5 by Graham Brooks (https://github.com/grahambrooks/symgraph, commit be94f65), licensed
+under MIT (see LICENSE). Its table of what declares a function or type in each language lives on in src/holders.rs. It
+has been changed since and goes its own way.
+
+Built in, unchanged: the parts of ripgrep 16.0.0 by Andrew Gallant (grep-searcher, grep-regex, grep-matcher, grep-pcre2,
+ignore, globset; Unlicense OR MIT) and of ast-grep 0.51.3 by Herrington Darkholme (ast-grep-core, ast-grep-language; MIT).

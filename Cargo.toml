@@ -1,117 +1,37 @@
 [package]
-name = "symgraph"
-version = "2026.12.5"
+name = "forma"
+version = "0.1.0"
 edition = "2024"
-# Must equal `channel` in rust-toolchain.toml (CI fails if they drift). The floor
-# from dependencies is tree-sitter 0.27 / tree-sitter-language 0.1.8 (1.99.0).
-# The `msrv` CI job builds against exactly this toolchain, so the number is
-# checked rather than asserted.
-rust-version = "1.100.1"
-description = "Semantic code intelligence library and MCP server - build knowledge graphs of codebases"
+description = "MCP server that searches code for agents and shows each hit in its function"
 license = "MIT"
-authors = ["Graham Brooks"]
-repository = "https://github.com/grahambrooks/symgraph"
-readme = "README.md"
-keywords = ["mcp", "code-analysis", "tree-sitter", "semantic-search"]
-categories = ["development-tools", "command-line-utilities"]
-exclude = [
-    "target/*",
-    ".github/*",
-    "devcontainer-feature/*",
-    "tests/fixtures/*",
-    "*.mcpb",
-    "*.png",
-]
+keywords = ["mcp", "code", "search", "agents"]
+categories = ["development-tools"]
 
 [dependencies]
-# MCP protocol (server-only; gated behind the `server` feature)
-rmcp = { version = "3.11.0", features = ["server", "macros", "transport-io", "transport-streamable-http-server"], optional = true }
-
-# HTTP server (server-only)
-axum = { version = "0.8", optional = true }
-tokio-util = { version = "0.7", optional = true }
-
-# Async runtime (server-only)
-tokio = { version = "1", features = ["full"], optional = true }
-
-# JSON Schema derive for MCP request types. Depended on directly (rather than
-# via rmcp's re-export) so the request structs compile in CLI-only builds that
-# exclude the server stack.
-schemars = "1.2"
-
-# Rust is parsed by rust-analyzer's parser: pure Rust, lossless, and it reads
-# macro-heavy code tree-sitter-rust gave errors on. Its 0.0.x releases are
-# weekly and may break the API, so a bump is a reviewed change, not a refresh.
-ra_ap_syntax = "0.0.369"
-
-# Tree-sitter for parsing every other language
-tree-sitter = "0.27"
-tree-sitter-javascript = "0.25"
-tree-sitter-typescript = "0.23"
-tree-sitter-python = "0.25"
-tree-sitter-go = "0.25.0"
-tree-sitter-java = "0.23"
-tree-sitter-c = "0.24"
-tree-sitter-cpp = "0.23"
-tree-sitter-c-sharp = "0.24"
-tree-sitter-kotlin-ng = "1.1.0"
-tree-sitter-scala = "0.26"
-tree-sitter-groovy = "0.1.2"
-tree-sitter-ruby = "0.23"
-tree-sitter-bash = "0.25"
-tree-sitter-swift = "0.7.4"
-
-# Database
-rusqlite = { version = "0.43", features = ["bundled"], optional = true }
-
-# Serialization
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-toml = "1"
-# Edits Codex's config.toml in place, keeping its comments and layout (agent install).
-toml_edit = "0.25"
-
-# Error handling
 anyhow = "1"
-
-# Parallelism
-rayon = "1.12"
-
-# Utilities
-ignore = "0.4"
-regex = "1"
-# Diffs of what `agent install` would change.
-similar = "3.2"
-sha2 = "0.11"
-hex = "0.4"
+ast-grep-core = "=0.51.3"
+ast-grep-language = "=0.51.3"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+grep-matcher = "=0.1.10"
+grep-pcre2 = "=0.1.11"
+grep-regex = "=0.1.15"
+grep-searcher = "=0.1.18"
+ignore = "=0.4.35"
+rayon = "1"
+rmcp = { version = "3.17", default-features = false, features = ["server", "transport-streamable-http-server"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+subtle = "2"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-indicatif = "0.18"
-
-[features]
-default = ["sqlite", "server"]
-sqlite = ["rusqlite"]
-# The MCP server (stdio + HTTP transports). Pulls in the async/HTTP stack.
-# Disable it (`--no-default-features --features sqlite`) for a lean CLI-only
-# `symgraph` without rmcp/axum/tokio — every command except `serve`.
-server = ["sqlite", "dep:rmcp", "dep:axum", "dep:tokio", "dep:tokio-util"]
+tracing-subscriber = "0.3"
+tree-sitter = "0.27"
 
 [dev-dependencies]
 tempfile = "3"
-criterion = { version = "0.8", features = ["html_reports"] }
 
-# Performance guard for the operations that scale with codebase size:
-# full index build, no-op incremental pass, and graph folding.
-[[bench]]
-name = "indexing"
-harness = false
-required-features = ["sqlite"]
+[profile.release]
+debug = 1
 
-# One binary: every CLI command, plus `serve` for the MCP server when the
-# `server` feature is on. A CLI-only build is the same binary minus that one
-# command (`--no-default-features --features sqlite`); it does not need a
-# separate target, and having one produced two dispatch tables that drifted.
 [[bin]]
-name = "symgraph"
+name = "forma"
 path = "src/main.rs"
-required-features = ["sqlite"]

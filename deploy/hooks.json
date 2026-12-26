@@ -1,0 +1,16 @@
+{
+  "Claude Code": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{python}",
+            "args": ["{hooks}/forma_start.py", "${FORMA_PROGRAM}", "${FORMA_CREDENTIALS}", "session"],
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -210,6 +210,12 @@ answer as not known, and the others go on.
 
 Start the server with normal priority. Below that, a busy machine lets each question wait for seconds.
 
+## Every day
+
+[deploy/README.md](deploy/README.md) says how to build the server and all readers with one command, how to start it so that
+it outlives the shell and is there again after a restart of the machine, how to put in a new version while agents work, and
+how to put it into Claude Code, Codex and Antigravity.
+
 ## Build and test
 
 `cargo test --workspace --locked` runs all tests that need nothing but Rust, a C compiler and Git;

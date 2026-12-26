@@ -3,12 +3,13 @@
 
 use crate::calls::calls;
 use crate::find::{Counted, Finder, Found, Place};
-use crate::holders::{Holder, at, holders, language};
+use crate::holders::{Holder, at, known, language};
 use anyhow::{Result, bail};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// So many characters are shown as lines; what is beyond is counted for each file. An agent's program cuts off or puts
@@ -40,7 +41,7 @@ struct Shown {
     path: String,
     found: Found,
     text: String,
-    holders: Vec<Holder>,
+    holders: Arc<Vec<Holder>>,
 }
 
 impl Question {
@@ -117,7 +118,7 @@ impl Question {
     fn read(&self, file: &Counted, root: &Path) -> Result<Shown> {
         let bytes = std::fs::read(&file.path)?;
         let found = self.finder.lines(&file.path, file.named, &bytes)?;
-        let holders = language(&file.path).map_or_else(Vec::new, |lang| holders(lang, &bytes));
+        let holders = language(&file.path).map(|lang| known(lang, &bytes)).unwrap_or_default();
         let path = file.path.strip_prefix(root).unwrap_or(&file.path);
         let text = String::from_utf8_lossy(&bytes).into_owned();
         Ok(Shown { file: file.path.clone(), path: slashes(path), found, text, holders })

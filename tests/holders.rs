@@ -1,7 +1,8 @@
 //! Functions and types, with the lines they go over, as each language writes them.
 
-use forma::holders::{at, holders, language};
+use forma::holders::{at, holders, known, language};
 use std::path::Path;
+use std::sync::Arc;
 
 fn read(file: &str, text: &str) -> Vec<String> {
     let lang = language(Path::new(file)).expect("a language with functions");
@@ -152,4 +153,22 @@ fn a_file_without_functions_has_no_language() {
     for file in ["a.sql", "a.json", "a.md", "Makefile"] {
         assert_eq!(language(Path::new(file)), None, "{file}");
     }
+}
+
+#[test]
+fn a_content_is_parsed_once_and_a_changed_one_anew() {
+    let lang = language(Path::new("a.cpp")).unwrap();
+    let before = "void kept_once() {}\n";
+    let first = known(lang, before.as_bytes());
+    assert_eq!(*first, holders(lang, before.as_bytes()));
+    assert!(Arc::ptr_eq(&first, &known(lang, before.as_bytes())));
+
+    // As long as before, but another function.
+    let after = "void kept_anew() {}\n";
+    assert_eq!(known(lang, after.as_bytes())[0].name, "kept_anew");
+    assert_eq!(known(lang, before.as_bytes())[0].name, "kept_once");
+
+    // The same signs in another language are another content.
+    let script = language(Path::new("a.lua")).unwrap();
+    assert_eq!(*known(script, before.as_bytes()), holders(script, before.as_bytes()));
 }

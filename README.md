@@ -26,7 +26,8 @@ src/box.cpp
 ```
 
 A line with a hit is `number:text`, any other `number-text`. The files are read at each question, so an answer is never
-older than the files. Paths are given whole, because the server does not know the folder an agent works in.
+older than the files. Which functions a file has is kept in memory by the SHA-256 of its content, so nothing is parsed
+twice. Paths are given whole, because the server does not know the folder an agent works in.
 
 ## Start
 

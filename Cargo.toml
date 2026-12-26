@@ -17,9 +17,11 @@ grep-pcre2 = "=0.1.11"
 grep-regex = "=0.1.15"
 grep-searcher = "=0.1.18"
 ignore = "=0.4.35"
+papaya = "0.2.5"
 rayon = "1"
 rmcp = { version = "3.17", default-features = false, features = ["server", "transport-streamable-http-server"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.11.3"
 subtle = "2"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
 tracing = "0.1"

@@ -3,7 +3,10 @@
 
 use ast_grep_core::tree_sitter::LanguageExt;
 use ast_grep_language::{Language, SupportLang};
+use papaya::HashMap;
+use sha2::{Digest, Sha256};
 use std::path::Path;
+use std::sync::{Arc, LazyLock};
 use tree_sitter::{Node, Parser};
 
 /// A function or type with a name and a body.
@@ -120,6 +123,28 @@ pub fn language(path: &Path) -> Option<SupportLang> {
         _ => SupportLang::from_path(path)?,
     };
     kinds(lang).map(|_| lang)
+}
+
+/// The functions of so many contents are kept. All of them are let go when there are more, and read again when asked for.
+const MOST_KEPT: usize = 50_000;
+
+/// By the content itself, so what is kept can never be out of date, and files that are the same share it.
+type Kept = HashMap<(SupportLang, [u8; 32]), Arc<Vec<Holder>>>;
+
+/// The same as `holders`, but a content is parsed only the first time. Parsing is most of the work of an answer.
+pub fn known(lang: SupportLang, text: &[u8]) -> Arc<Vec<Holder>> {
+    static KEPT: LazyLock<Kept> = LazyLock::new(HashMap::new);
+    let kept = KEPT.pin();
+    let content = (lang, Sha256::digest(text).into());
+    if let Some(known) = kept.get(&content) {
+        return known.clone();
+    }
+    let read = Arc::new(holders(lang, text));
+    if kept.len() >= MOST_KEPT {
+        kept.clear();
+    }
+    kept.insert(content, read.clone());
+    read
 }
 
 /// All functions and types of a text, in its order.

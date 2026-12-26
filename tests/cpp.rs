@@ -11,14 +11,20 @@ type Pairs = BTreeSet<(String, String)>;
 fn differences(told: &str) -> (Pairs, Pairs, usize) {
     let lines: Vec<Vec<&str>> = told.lines().map(|line| line.split('\t').collect()).collect();
     let of = |sort: &'static str| lines.iter().filter(move |line| line[0] == sort);
-    // The code of a lambda counts for the function around it.
-    let within: HashMap<&str, &str> = of("E").filter(|e| e[3] == "lambda").map(|e| (e[2], e[1])).collect();
+    // The code of a lambda counts for the function around it; one in a field's default is in each constructor.
+    let mut within: HashMap<&str, Vec<&str>> = HashMap::new();
+    for line in of("E").filter(|line| line[3] == "lambda") {
+        within.entry(line[2]).or_default().push(line[1]);
+    }
     let outer = |id: &str| {
-        let mut id = id.to_string();
-        while let Some(around) = within.get(id.as_str()) {
-            id = (*around).to_string();
+        let (mut found, mut open) = (Vec::new(), vec![id.to_string()]);
+        while let Some(id) = open.pop() {
+            match within.get(id.as_str()) {
+                Some(around) => open.extend(around.iter().map(|id| (*id).to_string())),
+                None => found.push(id),
+            }
         }
-        id
+        found
     };
     let mut names: HashMap<&str, HashSet<&str>> = HashMap::new();
     for line in of("M") {
@@ -27,14 +33,18 @@ fn differences(told: &str) -> (Pairs, Pairs, usize) {
         names.entry(name).or_default().insert(line[2]);
     }
     // The two makers of linker names number lambdas differently, so a lambda is known by its place.
-    for line in of("D")
-        .filter(|line| line[1].contains("<lambda") || line[1].contains("UlvE") || line[1].contains("$_"))
-    {
+    for line in of("D").filter(|line| ["<lambda", "UlvE", "$_"].iter().any(|mark| line[1].contains(mark))) {
         let place = format!("lambda@{}:{}:", line[2], line[3]);
-        names.insert(line[1], within.keys().filter(|id| id.contains(&place)).copied().collect());
+        let here: HashSet<&str> = within.keys().filter(|id| id.contains(&place)).copied().collect();
+        if !here.is_empty() {
+            names.insert(line[1], here);
+        }
     }
-    let ids =
-        |name: &str| names.get(name).into_iter().flatten().map(|id| (*id).to_string()).collect::<Vec<_>>();
+    let ids = |name: &str| -> Vec<String> {
+        // A coroutine calls await_suspend in a function made for it alone.
+        let name = name.split(".__await_suspend_wrapper").next().unwrap_or_default();
+        names.get(name).into_iter().flatten().map(|id| (*id).to_string()).collect()
+    };
     let mut generated = Pairs::new();
     let mut only_passing = Pairs::new();
     for line in of("C") {
@@ -44,23 +54,24 @@ fn differences(told: &str) -> (Pairs, Pairs, usize) {
                 if from == to && line[1] != line[2] {
                     continue;
                 }
-                let pair = (outer(&from), to);
-                if line[5] == "passing" { &mut only_passing } else { &mut generated }.insert(pair);
+                for from in outer(&from) {
+                    let pairs = if line[5] == "passing" { &mut only_passing } else { &mut generated };
+                    pairs.insert((from, to.clone()));
+                }
             }
         }
     }
-    let bodies: HashSet<String> = of("D").flat_map(|line| ids(line[1])).map(|id| outer(&id)).collect();
+    let bodies = of("D").flat_map(|line| ids(line[1])).flat_map(|id| outer(&id));
+    let bodies: HashSet<String> = bodies.filter(|id| !id.starts_with("outside:")).collect();
     let pairs = |all: bool| -> Pairs {
         of("E")
             .filter(|e| all || ["call", "builds", "ends"].contains(&e[3]))
             .map(|e| (e[1].to_string(), e[2].to_string()))
             .collect()
     };
-    let missing = generated
-        .difference(&pairs(true))
-        .filter(|(_, to)| !within.contains_key(to.as_str()))
-        .cloned()
-        .collect();
+    let told = pairs(true);
+    let missing =
+        generated.difference(&told).filter(|(_, to)| !within.contains_key(to.as_str())).cloned().collect();
     let extra = pairs(false)
         .into_iter()
         .filter(|pair| bodies.contains(&pair.0) && !generated.contains(pair) && !only_passing.contains(pair))

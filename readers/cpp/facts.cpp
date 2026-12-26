@@ -243,6 +243,7 @@ class Reader : public RecursiveASTVisitor<Reader> {
             const FunctionDecl* other = nullptr;
             for (auto at = around_.rbegin(); at != around_.rend() && *at && !other; ++at) {
                 other = dyn_cast<FunctionDecl>(*at);
+                if (lambda(other)) { other = nullptr; }
             }
             source = other ? "other:" + other->getQualifiedNameAsString() : "outside:" + file;
         }
@@ -339,6 +340,35 @@ class Reader : public RecursiveASTVisitor<Reader> {
                 return;
             }
         }
+    }
+
+    // Beside what an expression means clang keeps it as it was written, and both hold the same parts. Only what it means is read.
+
+    bool TraverseInitListExpr(InitListExpr* list) {
+        InitListExpr* means = list->isSemanticForm() || !list->getSemanticForm() ? list : list->getSemanticForm();
+        if (means->getType()->isVoidType()) {
+            // Braces in a template, for a type that is not settled: who ends what is in them is told by its instances.
+            for (const Expr* one : means->inits()) { hand(one); }
+        }
+        VisitInitListExpr(means);
+        for (Stmt* one : means->children()) { TraverseStmt(one); }
+        return true;
+    }
+
+    bool TraverseCoreturnStmt(CoreturnStmt* back) {
+        // What gives nothing is not handed to the promise, and stands beside its call.
+        const bool beside = !back->getPromiseCall() || (back->getOperand() && back->getOperand()->getType()->isVoidType());
+        if (beside) { TraverseStmt(back->getOperand()); }
+        return TraverseStmt(back->getPromiseCall());
+    }
+
+    bool TraverseCoawaitExpr(CoawaitExpr* waits) { return suspends(waits); }
+    bool TraverseCoyieldExpr(CoyieldExpr* waits) { return suspends(waits); }
+
+    bool suspends(CoroutineSuspendExpr* waits) {
+        TraverseStmt(waits->getCommonExpr());
+        for (Expr* one : {waits->getReadyExpr(), waits->getSuspendExpr(), waits->getResumeExpr()}) { TraverseStmt(one); }
+        return true;
     }
 
     bool VisitReturnStmt(ReturnStmt* back) {
@@ -606,9 +636,7 @@ class Reader : public RecursiveASTVisitor<Reader> {
     }
 
     bool VisitInitListExpr(InitListExpr* list) {
-        // As written a value may still have to be converted; only what the list means is made in place. The written form comes first.
-        // Braces that became a call of a constructor have no type and mean nothing themselves.
-        hand(list->isSemanticForm() ? list : list->getSemanticForm());
+        hand(list);
         if (list->isSemanticForm()) {
             bound(list->inits(), nullptr);
             if (list->hasArrayFiller()) {

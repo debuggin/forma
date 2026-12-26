@@ -6,7 +6,8 @@ project(forma_cpp_reader LANGUAGES C CXX)
 # The libraries are found by their names: the archive's own package files ask for libraries it does not have.
 find_path(LLVM_FOLDER include/clang/AST/ASTContext.h REQUIRED)
 file(GLOB libraries "${LLVM_FOLDER}/lib/${CMAKE_STATIC_LIBRARY_PREFIX}clang*${CMAKE_STATIC_LIBRARY_SUFFIX}"
-    "${LLVM_FOLDER}/lib/${CMAKE_STATIC_LIBRARY_PREFIX}LLVM*${CMAKE_STATIC_LIBRARY_SUFFIX}")
+    "${LLVM_FOLDER}/lib/${CMAKE_STATIC_LIBRARY_PREFIX}LLVM*${CMAKE_STATIC_LIBRARY_SUFFIX}"
+    "${LLVM_FOLDER}/lib/${CMAKE_STATIC_LIBRARY_PREFIX}Polly*${CMAKE_STATIC_LIBRARY_SUFFIX}")
 list(FILTER libraries EXCLUDE REGEX "/(lib)?(LLVM-C|clang[^/]*(Main|Remote|Plugin|_rt)[^/]*|clang)\\.(a|lib)$")
 if(NOT libraries)
     message(FATAL_ERROR "no libraries of clang in ${LLVM_FOLDER}/lib")

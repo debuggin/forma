@@ -55,3 +55,36 @@ struct Many2 { Two list[1]; };
 int raw_braces() { Many2 m{{{1, R{2}}}}; return sizeof(m); }
 struct Light { int* held = nullptr; constexpr Light() {} constexpr ~Light() { if (held) { compute(); } } };
 int nothing_to_end() { const Light light{}; return light.held ? 1 : 0; }
+namespace std {
+template <typename R, typename...> struct coroutine_traits { using promise_type = typename R::promise_type; };
+template <typename P = void> struct coroutine_handle {
+    static coroutine_handle from_address(void* a) noexcept { return {a}; }
+    void* address;
+};
+template <> struct coroutine_handle<void> {
+    template <typename P> coroutine_handle(coroutine_handle<P> h) noexcept : address(h.address) {}
+    void* address;
+};
+}
+struct Refused { ~Refused(); };
+struct Answer { Answer(Refused by_value) noexcept; ~Answer(); };
+Refused refuse();
+struct Always { bool await_ready() noexcept; void await_suspend(std::coroutine_handle<>) noexcept; int await_resume() noexcept; ~Always(); };
+struct Later {
+    struct promise_type {
+        Later get_return_object() noexcept;
+        Always initial_suspend() noexcept;
+        Always final_suspend() noexcept;
+        void return_value(Answer) noexcept;
+        void unhandled_exception() noexcept;
+    };
+    ~Later();
+};
+Always always(R by_value);
+Later refuses() { co_return refuse(); }
+Later waits() { co_await always(R{3}); co_return refuse(); }
+struct Lazy { int value = [] { return compute(); }(); };
+int lazy() { Lazy l; return l.value; }
+struct Named { R name; int n; };
+struct Bag { void put(Named&&); };
+void fills(Bag& bag) { auto put = [&](auto& to, int n) { to.put({direct(), n}); }; put(bag, 1); }

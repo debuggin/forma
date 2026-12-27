@@ -65,3 +65,6 @@ nothing offers it; `read`, it is read and not called, on a value nobody knows; `
 A unit is out of date when the hash of a file in its H lines differs, or its command line does, or the reader that read it
 is not the one there is now: its program, the files beside it with the same name before the dot, or its arguments. It is
 read anew as a whole, and its new lines take the place of all its old ones. A new source belongs to the unit whose folder it stands in.
+
+Only a unit with errors also keeps the lines of its last whole reading, until it is whole again. So a reader ends a unit
+with `errors` whenever something it depends on is broken, also in another file: `whole` says that nothing is missing.

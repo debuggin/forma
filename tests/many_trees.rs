@@ -31,6 +31,7 @@ fn main() {
         ("readers_end_with_a_server_that_is_killed", ended),
         ("a_tree_that_is_opened_holds_up_no_other", opened),
         ("all_trees_can_be_opened_at_the_same_time", all_opened),
+        ("what_a_build_changes_is_read_while_the_server_runs", built),
         ("a_question_waits_once_however_many_functions_it_shows", patient),
     ] {
         // As cargo's own tests are told and chosen.
@@ -270,6 +271,58 @@ fn all_opened() {
             }
         });
     }
+}
+
+/// A source comes in, another gets a flag, and one is given up, each as a build writes it into its database.
+fn built() {
+    let world = World::new();
+    let trees = world.trees();
+    let facts = world.all_read(&trees);
+    let database = world.folder.join("stores/compile_commands.json");
+    let change = |edit: &dyn Fn(&mut Vec<serde_json::Value>)| {
+        let mut commands = serde_json::from_slice(&std::fs::read(&database).unwrap()).unwrap();
+        edit(&mut commands);
+        std::fs::write(&database, serde_json::json!(commands).to_string()).unwrap();
+    };
+    let calls = |tree: usize, callers: usize| {
+        let (file, end) = (world.tree(tree).join("a.h"), Instant::now() + Duration::from_secs(15));
+        loop {
+            let told = facts[tree].answer(&file, 1, 2, trees.until()).unwrap_or_default();
+            if told.starts_with(&format!("called by {callers}:")) {
+                return;
+            }
+            assert!(Instant::now() < end, "not {callers} callers in tree {tree}: {told}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let new = world.tree(0).join("new.cpp");
+    std::fs::write(&new, "int one() {\n}\n").unwrap();
+    change(&|all| {
+        let file = new.to_string_lossy().replace('\\', "/");
+        all.push(serde_json::json!({ "directory": ".", "file": file, "command": "cc new.cpp" }));
+    });
+    calls(0, UNITS + 1);
+
+    let read = |unit: &str| {
+        let done = world.folder.join("done").read_dir().unwrap().flatten();
+        done.filter(|one| one.file_name().to_string_lossy().contains(&format!(".{unit}."))).count()
+    };
+    let before = (read("3.cpp"), read("4.cpp"));
+    change(&|all| all[3]["command"] = "cc -DMORE 3.cpp".into());
+    until(|| {
+        facts[0].answer(&world.tree(0).join("a.h"), 1, 2, trees.until());
+        read("3.cpp") > before.0
+    });
+    assert_eq!((read("3.cpp"), read("4.cpp")), (before.0 + 1, before.1), "only the one with another command");
+
+    change(&|all| {
+        all.remove(5);
+    });
+    calls(0, UNITS);
+    calls(1, UNITS - 1);
+    // While the build writes it, the last one counts.
+    std::fs::write(&database, "[{").unwrap();
+    calls(0, UNITS);
 }
 
 fn patient() {

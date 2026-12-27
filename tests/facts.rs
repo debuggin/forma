@@ -1,7 +1,7 @@
 //! What a reader told is kept once, taken back when it is told anew, and answered in full.
 
 use forma::facts::{
-    Facts, Graph,
+    Both, Facts, Graph,
     store::{Store, state},
 };
 use std::path::Path;
@@ -37,7 +37,7 @@ impl Tree {
     fn take(&self, told: &str) -> Graph {
         let mut store = Store::open(&self.store()).unwrap();
         store.take(told.as_bytes()).unwrap();
-        Graph::load(&store, &self.root()).unwrap()
+        Graph::load(&store, &self.root(), &self.root()).unwrap()
     }
 }
 
@@ -96,7 +96,7 @@ fn what_is_told_anew_takes_the_place_of_the_old() {
     assert!(asked(&tree.take(&both("")), "twice").starts_with("called by nothing"));
     let mut store = Store::open(&tree.store()).unwrap();
     store.forget("b.cpp").unwrap();
-    let graph = Graph::load(&store, &tree.root()).unwrap();
+    let graph = Graph::load(&store, &tree.root(), &tree.root()).unwrap();
     assert_eq!(
         (graph.named("user").len(), graph.named("twice").len()),
         (0, 1),
@@ -167,7 +167,7 @@ fn without_a_reader_a_changed_file_is_named() {
     assert_eq!(answer(), "called by nothing the compiler sees\n");
     std::fs::write(tree.root().join("a.cpp"), "other").unwrap();
     assert!(
-        answer().ends_with("not read yet: 1 source whose files or reader have changed (a.cpp)\n"),
+        answer().ends_with("not read yet: 1 source whose files, commands or reader have changed (a.cpp)\n"),
         "{}",
         answer()
     );
@@ -209,8 +209,10 @@ fn a_diff_names_who_depends_on_it_untouched() {
     let graph = tree.take(&told);
     let part =
         |file: &str, line: usize| format!("--- a/{file}\n+++ b/{file}\n@@ -{line} +{line} @@\n-old\n+new\n");
-    let answer =
-        graph.untouched(&(part("a.h", 2) + &part("a.cpp", 3) + &part("a.cpp", 11) + &part("run.lua", 1)));
+    let answer = graph.untouched(
+        &(part("a.h", 2) + &part("a.cpp", 3) + &part("a.cpp", 11) + &part("run.lua", 1)),
+        &Both::default(),
+    );
     assert_eq!(
         answer,
         "changed: 3 functions, types and fields; 3 of them are used where nothing is changed\n\
@@ -298,7 +300,8 @@ fn a_command_is_called_by_its_whole_name() {
         + &line("bat|2", "c.bat", ":two")
         + "E\tbat|1\tbat|2\tnames\tc.bat\t2\t-\nZ\tc.bat\twhole\n";
     let graph = tree.take(&told);
-    let changed = graph.untouched("--- a/a.sh\n+++ b/a.sh\n@@ -1 +1 @@\n-x\n+python a.py\n");
+    let changed =
+        graph.untouched("--- a/a.sh\n+++ b/a.sh\n@@ -1 +1 @@\n-x\n+python a.py\n", &Both::default());
     assert!(
         !changed.contains("not seen"),
         "that it has Python in it does not mean that it is not read: {changed}"

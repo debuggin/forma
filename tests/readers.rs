@@ -185,7 +185,7 @@ fn one_that_cannot_be_read_keeps_no_other_from_being_read() {
         assert!(Instant::now() < end, "{answer}");
         std::thread::sleep(Duration::from_millis(50));
     };
-    assert!(answer.starts_with("called by nothing"), "{answer}");
+    assert!(answer.contains("without that, called by nothing"), "{answer}");
     assert!(answer.contains("bad.lua: the reader of Lua says: it has no end"), "{answer}");
     assert!(!answer.contains("good.lua: the reader"), "{answer}");
 }

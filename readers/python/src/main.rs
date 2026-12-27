@@ -286,12 +286,17 @@ impl All {
     ) -> Result<String> {
         let mut lines = Lines::default();
         let (mut open, mut seen) = (vec![unit.to_string()], BTreeSet::new());
+        // What comes from a broken file is not known here either.
+        let mut is_whole = true;
         while let Some(path) = open.pop() {
             if !seen.insert(path.clone()) {
                 continue;
             }
             match self.source(&path)? {
-                Some(source) => lines.read(&path, &source.bytes),
+                Some(source) => {
+                    lines.read(&path, &source.bytes);
+                    is_whole &= !source.tree.root_node().has_error();
+                }
                 None => lines.say(&["H", &path, ""]),
             }
             open.extend(needs.get(&path).into_iter().flatten().cloned());
@@ -308,7 +313,7 @@ impl All {
             .flatten()
             .with_context(|| format!("{unit} is not there"))?;
         let mut one = One { lines, source: &source, calls: BTreeSet::new(), ours: BTreeSet::new() };
-        let is_whole = !source.tree.root_node().has_error() && !module.failed;
+        is_whole &= !module.failed;
         one.declared();
         for import in &source.imports {
             let first = import.module.split('.').next().unwrap_or_default();

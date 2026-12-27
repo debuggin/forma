@@ -89,8 +89,8 @@ fn a_change_names_the_caller_it_did_not_touch() {
     };
     // The facts are of the edited file, so before the edit it is one that has changed; the reader that would read it is not there.
     let before = ask(json!({ "path": root })).unwrap();
-    assert!(before.starts_with("changed: 0 functions, types and fields; 0 of them"), "{before}");
-    assert!(before.contains("\nnot read as it is now: a.cpp: starting none: "), "{before}");
+    assert!(before.starts_with("not read as it is now: a.cpp: starting none: "), "{before}");
+    assert!(before.contains("\nwithout that, changed: 0 functions, types and fields; 0 of them"), "{before}");
     std::fs::write(root.join("a.cpp"), edited).unwrap();
     assert_eq!(
         ask(json!({ "path": root.join("a.cpp") })).unwrap(),

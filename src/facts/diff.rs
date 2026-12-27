@@ -1,7 +1,9 @@
 //! What a change has touched and who depends on it without being touched: where an overlooked place would be.
 
-use super::graph::{Graph, Kind, Why};
-use std::collections::{BTreeMap, BTreeSet};
+use super::answer::{innermost, word};
+use super::graph::{Graph, Kind, Lines, Why};
+use super::states::Told;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -20,6 +22,42 @@ pub(super) struct Change {
     pub taken: Vec<String>,
     /// There is no file of this name any more.
     pub is_gone: bool,
+    /// The last old line of each part, and how many more lines there are up to it since the change.
+    parts: Vec<(usize, isize)>,
+}
+
+impl Change {
+    /// Where an old line that is still there stands now.
+    fn now(&self, line: usize) -> usize {
+        let part = self.parts.iter().rev().find(|(end, _)| *end < line);
+        part.map_or(line, |(_, more)| line.saturating_add_signed(*more))
+    }
+}
+
+/// The changed files before and after the change, by their path.
+#[derive(Default)]
+pub struct Both {
+    /// The SHA-256 of each.
+    pub was: HashMap<String, String>,
+    pub now: HashMap<String, String>,
+    /// The names of the functions and types a change is in, by the text alone.
+    pub names: HashMap<String, BTreeSet<String>>,
+}
+
+/// In which state of a file a fact on it was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum State {
+    Now,
+    Was,
+    /// Neither: as it was for a while between.
+    Between,
+}
+
+/// What a change has changed of what is known, each with the state it is known in.
+#[derive(Default)]
+pub(super) struct Changed {
+    pub functions: BTreeMap<u32, State>,
+    pub things: BTreeMap<u32, State>,
 }
 
 /// What a diff in git's form has changed, by file.
@@ -51,8 +89,14 @@ pub(super) fn changes(diff: &str) -> BTreeMap<String, Change> {
                 (line, new) = side(sides.next().and_then(|side| side.strip_prefix('+')));
                 // A part that only takes away names the line before.
                 line += usize::from(new == 0);
-                if let (true, Some(file)) = (is_put_in, &file) {
-                    files.entry(file.clone()).or_default().after.insert(after);
+                if let Some(file) = &file {
+                    let change = files.entry(file.clone()).or_default();
+                    if is_put_in {
+                        change.after.insert(after);
+                    }
+                    let so_far = change.parts.last().map_or(0, |(_, more)| *more);
+                    let end = if is_put_in { after } else { was + old - 1 };
+                    change.parts.push((end, so_far + new as isize - old as isize));
                 }
             }
             continue;
@@ -94,92 +138,242 @@ fn side(text: Option<&str>) -> (usize, usize) {
 }
 
 impl Graph {
-    /// Which functions, types and fields this diff has changed that are used where it has changed nothing.
-    pub fn untouched(&self, diff: &str) -> String {
-        let changed: BTreeMap<String, BTreeSet<usize>> = changes(diff)
-            .into_iter()
-            .filter(|(_, change)| !change.is_gone)
-            .map(|(file, change)| (file, change.new))
-            .collect();
-        let mut functions = BTreeSet::new();
-        let mut things = BTreeSet::new();
-        for (file, lines) in &changed {
-            let lines: Vec<usize> = lines.iter().copied().collect();
-            functions.extend(self.functions_at(Path::new(file), &lines).into_iter().flatten());
-            things.extend(self.things_at(Path::new(file), &lines));
+    /// In which state of its file a fact was read.
+    fn state(&self, file: u32, told: Told, both: &Both) -> State {
+        let path = &self.files[file as usize];
+        let Some(read) = self.states.state(file, told) else { return State::Now };
+        match (both.now.get(path), both.was.get(path)) {
+            (Some(now), _) if now == read => State::Now,
+            (_, Some(was)) if was == read => State::Was,
+            (None, None) => State::Now,
+            _ => State::Between,
         }
-        let touched = |file: u32, line: u32| {
-            changed.get(&self.files[file as usize]).is_some_and(|lines| lines.contains(&(line as usize)))
+    }
+
+    /// The changed files that are known only as they were for a while between. There only names can tell what was changed.
+    pub(super) fn between(&self, changes: &BTreeMap<String, Change>, both: &Both) -> Vec<String> {
+        let is_between = |path: &&String| {
+            let Some(file) = self.number(Path::new(path)) else { return false };
+            let functions = self.in_file.get(&file).into_iter().flatten();
+            let things = self.things_in.get(&file).into_iter().flatten();
+            let mut told = functions
+                .map(|id| self.functions[*id as usize].told)
+                .chain(things.map(|id| self.things[id].told));
+            told.any(|told| self.state(file, told, both) == State::Between)
         };
+        changes.keys().filter(is_between).cloned().collect()
+    }
+
+    /// What these changes are in. A function or type that is known only from before is looked for by the old lines: it may
+    /// be gone, have another signature, or stand in what no longer compiles.
+    pub(super) fn changed(&self, changes: &BTreeMap<String, Change>, both: &Both) -> Changed {
+        let mut changed = Changed::default();
+        for (path, change) in changes {
+            let Some(file) = self.number(Path::new(path)) else { continue };
+            for state in [State::Now, State::Was, State::Between] {
+                let is_named = |name: &str| both.names.get(path).is_some_and(|names| names.contains(name));
+                let language = self.language(file);
+                let declared = self.declared.get(&file).into_iter().flatten().copied();
+                let here: Vec<Lines> = self
+                    .written(file)
+                    .chain(declared)
+                    .filter(|one| self.state(file, one.told, both) == state)
+                    .collect();
+                let around = |lines: &BTreeSet<usize>| -> Vec<&Lines> {
+                    lines.iter().filter_map(|line| innermost(&here, *line)).collect()
+                };
+                let found = match state {
+                    State::Now => around(&change.new),
+                    State::Was => {
+                        // Lines that came in between two others are in what holds both.
+                        let between = change.after.iter().filter_map(|after| {
+                            innermost(&here, *after).filter(|one| one.last as usize > *after)
+                        });
+                        around(&change.old).into_iter().chain(between).collect()
+                    }
+                    State::Between => here
+                        .iter()
+                        .filter(|one| is_named(word(language, &self.functions[one.function as usize].name)))
+                        .collect(),
+                };
+                for one in found {
+                    // As it is now counts more than as it was.
+                    changed.functions.entry(one.function).or_insert(state);
+                }
+                let things = self.things_in.get(&file).into_iter().flatten().copied();
+                let things = things.filter(|id| {
+                    let it = &self.things[id];
+                    self.state(file, it.told, both) == state
+                        && match state {
+                            State::Now => change.new.contains(&(it.line as usize)),
+                            State::Was => change.old.contains(&(it.line as usize)),
+                            State::Between => is_named(word(language, &it.name)),
+                        }
+                });
+                changed.things.extend(things.map(|id| (id, state)));
+            }
+        }
+        changed
+    }
+
+    /// Which functions, types and fields a diff in git's form has changed that are used where it has changed nothing.
+    pub fn untouched(&self, diff: &str, both: &Both) -> String {
+        let changes = changes(diff);
+        self.untouched_by(&changes, &self.changed(&changes, both), both)
+    }
+
+    pub(super) fn untouched_by(
+        &self,
+        changes: &BTreeMap<String, Change>,
+        changed: &Changed,
+        both: &Both,
+    ) -> String {
+        // Where a use stands now, unless the change is in its line.
+        let place = |source: u32, file: u32, line: u32, told: Told| {
+            let Some(change) = changes.get(&self.files[file as usize]) else {
+                return Some((source, file, line));
+            };
+            let at = line as usize;
+            match self.state(file, told, both) {
+                State::Now => (!change.new.contains(&at)).then_some((source, file, line)),
+                State::Was => (!change.old.contains(&at)).then_some((source, file, change.now(at) as u32)),
+                State::Between => Some((source, file, line)),
+            }
+        };
+        // Who uses what is as it was may not fit any more, also when something else was changed there.
+        let is_changed =
+            |source: u32, state: State| state == State::Now && changed.functions.contains_key(&source);
         let mut out = String::new();
         let mut open = 0;
-        for function in &functions {
+        let mut told: HashSet<(u32, u32)> = HashSet::new();
+        for (function, state) in &changed.functions {
             let mut callers = self.callers(*function).to_vec();
             for base in self.over(*function) {
                 callers.extend(self.callers(base).iter().filter(|edge| edge.kind == Kind::Virtual));
             }
-            let places = callers
+            let places: BTreeSet<(u32, u32, u32)> = callers
                 .iter()
-                .filter(|edge| !functions.contains(&edge.source) && !touched(edge.file, edge.line));
-            let places = places
-                .filter(|edge| edge.source != *function)
-                .map(|edge| (edge.source, edge.file, edge.line));
-            open += usize::from(self.tell(&mut out, &self.short(*function), "called", places.collect()));
+                .filter(|edge| edge.source != *function && !is_changed(edge.source, *state))
+                .filter_map(|edge| place(edge.source, edge.file, edge.line, edge.told))
+                .collect();
+            told.extend(places.iter().map(|(_, file, line)| (*file, *line)));
+            open += usize::from(self.tell(&mut out, &self.short(*function), *state, "called", places));
         }
-        for thing in &things {
-            let uses = self.uses_of(*thing).iter();
-            let places = uses.filter(|one| !functions.contains(&one.source) && !touched(one.file, one.line));
+        for (thing, state) in &changed.things {
+            let uses = self.uses_of(*thing).iter().filter(|one| !is_changed(one.source, *state));
+            let places = uses.filter_map(|one| place(one.source, one.file, one.line, one.told)).collect();
             let name = super::answer::last_two(&self.things[thing].name);
-            open += usize::from(self.tell(
-                &mut out,
-                name,
-                "used",
-                places.map(|one| (one.source, one.file, one.line)).collect(),
-            ));
+            open += usize::from(self.tell(&mut out, name, *state, "used", places));
         }
-        let unknown: BTreeSet<&str> =
-            changed.keys().map(String::as_str).filter(|file| !self.tells_of(file)).collect();
-        if !unknown.is_empty() {
-            let first: Vec<&str> = unknown.iter().take(PLACES).copied().collect();
-            let more = if unknown.len() > PLACES {
-                format!(" and {} more", unknown.len() - PLACES)
-            } else {
-                String::new()
+        out += &self.with_errors(changes, changed, &told);
+        let there = changes.iter().filter(|(_, change)| !change.is_gone).map(|(file, _)| file.as_str());
+        let mut silent: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for file in there {
+            if let Some(why) = self.silent(file) {
+                silent.entry(why).or_default().push(file);
+            }
+        }
+        for (why, files) in silent {
+            let more = match files.len().saturating_sub(PLACES) {
+                0 => String::new(),
+                more => format!(" and {more} more"),
             };
-            writeln!(out, "not seen: changed, and no compiler has told of them: {}{more}", first.join(", "))
-                .unwrap();
+            let first: Vec<&str> = files.into_iter().take(PLACES).collect();
+            writeln!(out, "{why}: {}{more}", first.join(", ")).unwrap();
         }
-        let all = functions.len() + things.len();
+        // The same one can be known as it was and as it is.
+        let functions = changed.functions.keys().map(|id| {
+            let it = &self.functions[*id as usize];
+            (self.language(it.file), it.name.as_str())
+        });
+        let things = changed.things.keys().map(|id| (self.things[id].file, self.things[id].name.as_str()));
+        let all = functions.collect::<BTreeSet<_>>().len() + things.collect::<BTreeSet<_>>().len();
         format!(
             "changed: {all} functions, types and fields; {open} of them are used where nothing is changed\n{out}"
         )
     }
 
-    /// The names under which functions are exported that a diff has changed.
-    pub(super) fn exports_in(&self, diff: &str) -> BTreeSet<&str> {
-        let functions = changes(diff).into_iter().flat_map(|(file, change)| {
-            let lines: Vec<usize> = change.new.into_iter().collect();
-            self.functions_at(Path::new(&file), &lines)
-        });
-        functions.flatten().filter_map(|function| self.exported(function)).collect()
+    /// Where the names of what was changed stand in files that no compiler has ever read without an error.
+    fn with_errors(
+        &self,
+        changes: &BTreeMap<String, Change>,
+        changed: &Changed,
+        told: &HashSet<(u32, u32)>,
+    ) -> String {
+        let names: HashSet<&str> = changed
+            .functions
+            .keys()
+            .map(|id| {
+                let it = &self.functions[*id as usize];
+                word(self.language(it.file), &it.name)
+            })
+            .collect();
+        let mut places = Vec::new();
+        for unseen in &self.unseen {
+            if unseen.why != Why::Errors || self.states.is_kept(unseen.file) {
+                continue;
+            }
+            let Some(language) = self.language(unseen.file) else { continue };
+            let path = &self.files[unseen.file as usize];
+            for (line, text) in (1..).zip(unseen.text.lines()) {
+                let is_touched =
+                    || changes.get(path).is_some_and(|change| change.new.contains(&(line as usize)));
+                let code = text.split(language.comment()).next().unwrap_or_default();
+                let mut words = code.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+                if let Some(name) = words.find(|word| names.contains(word))
+                    && !told.contains(&(unseen.file, line))
+                    && !is_touched()
+                {
+                    places.push(format!("{path}:{line} {name}"));
+                }
+            }
+        }
+        if places.is_empty() {
+            return String::new();
+        }
+        places.sort();
+        let more = places.len().saturating_sub(2 * PLACES);
+        places.truncate(2 * PLACES);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        format!(
+            "not settled: the same names stand in files read only with errors: {}{more}\n",
+            places.join(", ")
+        )
     }
 
-    /// Whether a unit has read this file without an error.
-    fn tells_of(&self, file: &str) -> bool {
-        let known = self.files.iter().position(|known| known == file).map(|at| at as u32);
-        known.is_some_and(|file| {
-            self.reads.contains_key(&file)
-                && !self
-                    .unseen
-                    .iter()
-                    .any(|one| one.file == file && matches!(one.why, Why::NoReader | Why::Errors))
-        })
+    /// The names under which changed functions are exported.
+    pub(super) fn exports_in(&self, changed: &Changed) -> BTreeSet<&str> {
+        changed.functions.keys().filter_map(|function| self.exported(*function)).collect()
     }
 
-    fn tell(&self, out: &mut String, name: &str, how: &str, places: BTreeSet<(u32, u32, u32)>) -> bool {
+    /// Why no unit has read a changed file without an error.
+    fn silent(&self, file: &str) -> Option<&'static str> {
+        const NOBODY: Option<&str> = Some("not seen: changed, and no compiler has told of them");
+        let Some(file) = self.files.iter().position(|known| known == file) else { return NOBODY };
+        let file = file as u32;
+        let mut here = self.unseen.iter().filter(|one| one.file == file).map(|one| one.why);
+        if here.clone().any(|why| why == Why::Errors) {
+            return Some("with errors for the compiler as it is now, so what is new there is not known");
+        }
+        if !self.reads.contains_key(&file) || here.any(|why| why == Why::NoReader) { NOBODY } else { None }
+    }
+
+    fn tell(
+        &self,
+        out: &mut String,
+        name: &str,
+        state: State,
+        how: &str,
+        places: BTreeSet<(u32, u32, u32)>,
+    ) -> bool {
         if places.is_empty() {
             return false;
         }
+        let name = match state {
+            State::Now => name.to_string(),
+            State::Was => format!("{name}, as it was before the change,"),
+            State::Between => format!("{name}, as it was when it was last read,"),
+        };
         let (ours, others): (Vec<_>, Vec<_>) =
             places.into_iter().partition(|(source, ..)| self.of_others(*source).is_none());
         let others: BTreeSet<&str> =

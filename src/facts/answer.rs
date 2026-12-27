@@ -1,7 +1,8 @@
 //! Puts into few lines what a graph says of one function.
 
-use super::graph::{Edge, Function, Graph, Kind, NONE, Open, Use, Way, Why};
+use super::graph::{Edge, Function, Graph, Kind, Lines as Rows, NONE, Open, Use, Way, Why};
 use super::language::Language;
+use super::states::Told;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -25,43 +26,83 @@ struct Calls {
     how: BTreeSet<&'static str>,
 }
 
+/// Lines of a file as it is now.
+pub struct Lines {
+    pub first: usize,
+    pub last: usize,
+    /// The SHA-256 of the file. Without it the facts are taken to be on this state.
+    pub state: Option<String>,
+    /// What the text itself calls the function or type in them. That is all there is to go by when the file was read only
+    /// in another state, whose lines are others.
+    pub name: Option<String>,
+}
+
+impl Lines {
+    fn are_of(&self, state: Option<&str>) -> bool {
+        self.state.is_none() || state.is_none() || self.state.as_deref() == state
+    }
+}
+
+/// The innermost that a line stands in.
+pub(super) fn innermost(here: &[Rows], line: usize) -> Option<&Rows> {
+    let around = here.iter().filter(|one| (one.first as usize..=one.last as usize).contains(&line));
+    around.min_by_key(|one| one.last - one.first)
+}
+
+/// The one there is, if there are not several.
+fn only(mut found: impl Iterator<Item = u32>) -> Option<u32> {
+    found.next().filter(|_| found.next().is_none())
+}
+
 impl Graph {
     /// The function that is written in these lines of a file and ends with them.
-    pub fn function_at(&self, file: &Path, first: usize, last: usize) -> Option<u32> {
+    pub fn function_at(&self, file: &Path, lines: &Lines) -> Option<u32> {
         let file = self.number(file)?;
         let here = self.in_file.get(&file)?.iter().copied();
-        here.filter(|id| {
+        let here = here.filter(|id| !self.functions[*id as usize].flags.contains(['l', 'i']));
+        let (now, before): (Vec<u32>, Vec<u32>) =
+            here.partition(|id| lines.are_of(self.states.state(file, self.functions[*id as usize].told)));
+        let ends_here = now.into_iter().filter(|id| {
             let it = &self.functions[*id as usize];
-            it.last as usize == last && it.first as usize >= first && !it.flags.contains(['l', 'i'])
+            it.last as usize == lines.last && it.first as usize >= lines.first
+        });
+        let found = ends_here.min_by_key(|id| self.functions[*id as usize].first);
+        found.or_else(|| {
+            only(before.into_iter().filter(|id| {
+                Some(word(self.language(file), &self.functions[*id as usize].name))
+                    == lines.name.as_deref().map(|name| word(self.language(file), name))
+            }))
         })
-        .min_by_key(|id| self.functions[*id as usize].first)
     }
 
     /// The type that is written in these lines of a file.
-    pub fn type_at(&self, file: &Path, first: usize, last: usize) -> Option<u32> {
-        let here = self.things_in.get(&self.number(file)?)?.iter().copied();
-        here.filter(|id| self.things[id].is_type && self.things[id].whole)
-            .find(|id| (first..=last).contains(&(self.things[id].line as usize)))
-    }
-
-    /// The types and fields that are written in one of these lines.
-    pub(super) fn things_at(&self, file: &Path, lines: &[usize]) -> Vec<u32> {
-        let here =
-            self.number(file).and_then(|file| self.things_in.get(&file)).map_or(&[][..], Vec::as_slice);
-        here.iter().copied().filter(|id| lines.contains(&(self.things[id].line as usize))).collect()
+    pub fn type_at(&self, file: &Path, lines: &Lines) -> Option<u32> {
+        let file = self.number(file)?;
+        let here = self.things_in.get(&file)?.iter().copied();
+        let here = here.filter(|id| self.things[id].is_type && self.things[id].whole);
+        let (now, before): (Vec<u32>, Vec<u32>) =
+            here.partition(|id| lines.are_of(self.states.state(file, self.things[id].told)));
+        let mut now = now.into_iter();
+        now.find(|id| (lines.first..=lines.last).contains(&(self.things[id].line as usize))).or_else(|| {
+            only(before.into_iter().filter(|id| {
+                Some(word(None, &self.things[id].name)) == lines.name.as_deref().map(|name| word(None, name))
+            }))
+        })
     }
 
     /// For each line the innermost function with a name that it stands in.
     pub fn functions_at(&self, file: &Path, lines: &[usize]) -> Vec<Option<u32>> {
-        let here = self.number(file).and_then(|file| self.in_file.get(&file)).map_or(&[][..], Vec::as_slice);
-        let inner = |line: usize| {
-            let around = here.iter().copied().filter(|id| {
-                let it = &self.functions[*id as usize];
-                (it.first as usize..=it.last as usize).contains(&line) && !it.flags.contains(['l', 'i'])
-            });
-            around.min_by_key(|id| self.functions[*id as usize].last - self.functions[*id as usize].first)
-        };
-        lines.iter().map(|line| inner(*line)).collect()
+        let here = self.number(file).map(|file| self.written(file).collect::<Vec<_>>()).unwrap_or_default();
+        lines.iter().map(|line| innermost(&here, *line).map(|one| one.function)).collect()
+    }
+
+    /// The lines of the functions with a name that are written in a file.
+    pub(super) fn written(&self, file: u32) -> impl Iterator<Item = Rows> {
+        self.in_file.get(&file).into_iter().flatten().filter_map(|id| {
+            let it = &self.functions[*id as usize];
+            let rows = Rows { function: *id, first: it.first, last: it.last, told: it.told };
+            (!it.flags.contains(['l', 'i'])).then_some(rows)
+        })
     }
 
     /// All functions of this name; the types and namespaces it stands in may be left out from the left.
@@ -193,6 +234,10 @@ impl Graph {
             let which = " (or another program's function of this name)";
             edges.extend(self.callers(*declared).iter().map(|edge| (*edge, which)));
         }
+        for gone in self.before.get(&function).into_iter().flatten() {
+            let which = " (calls one of this name that is not there any more)";
+            edges.extend(self.callers(*gone).iter().map(|edge| (*edge, which)));
+        }
         let mut callers: BTreeMap<Place<'_>, Calls> = BTreeMap::new();
         let mut library = BTreeSet::new();
         for (edge, how) in &edges {
@@ -208,6 +253,7 @@ impl Graph {
                 Kind::Names => self.named_only(function),
                 Kind::Lambda => " (it is written there)",
                 Kind::Virtual if how.is_empty() => " (virtual)",
+                _ if how.is_empty() && edge.told != Told::default() => " (as it last compiled)",
                 _ => how,
             });
         }
@@ -362,6 +408,9 @@ impl Graph {
             }
             for declared in self.perhaps.get(&id).into_iter().flatten() {
                 callers.extend(self.callers(*declared).iter().map(|edge| edge.source));
+            }
+            for gone in self.before.get(&id).into_iter().flatten() {
+                callers.extend(self.callers(*gone).iter().map(|edge| edge.source));
             }
             next.extend(callers.into_iter().filter(|caller| seen.insert(*caller)));
         }
@@ -631,7 +680,7 @@ fn closure(next: &std::collections::HashMap<u32, Vec<u32>>, from: u32) -> BTreeS
 }
 
 /// The bare name, as it is written where it is called.
-fn word(language: Option<Language>, name: &str) -> &str {
+pub(super) fn word(language: Option<Language>, name: &str) -> &str {
     // A command is called by its whole name; a method of PowerShell has its class before it.
     match language {
         Some(Language::Shell | Language::Batch) => return name,

@@ -1,5 +1,5 @@
 //! For trials: facts take STORE FILE... | facts ask STORE ROOT NAME...
-use forma::facts::{Base, Facts, Graph, Language, Places, Reader, Readers, Trees, store::Store};
+use forma::facts::{Base, Both, Facts, Graph, Language, Places, Reader, Readers, Trees, store::Store};
 use std::{fs::File, io::BufReader, path::Path, time::Duration, time::Instant};
 
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -72,11 +72,11 @@ fn main() -> anyhow::Result<()> {
         println!("{units} units in {:.1?}", start.elapsed());
         return Ok(());
     }
-    let graph = Graph::load(&store, Path::new(&words[3]))?;
+    let graph = Graph::load(&store, Path::new(&words[3]), Path::new(&words[3]))?;
     println!("{:?} functions and places, loaded in {:.1?}", graph.size(), start.elapsed());
     if words.get(4).is_some_and(|word| word == "diff") {
         let asked = Instant::now();
-        let answer = graph.untouched(&std::io::read_to_string(std::io::stdin())?);
+        let answer = graph.untouched(&std::io::read_to_string(std::io::stdin())?, &Both::default());
         println!("[{:.2?}]\n{answer}", asked.elapsed());
         return Ok(());
     }

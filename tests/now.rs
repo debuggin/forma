@@ -136,8 +136,8 @@ fn a_file_another_program_holds_is_named_and_not_forgotten() {
     for _ in 0..2 {
         let held = hold(trees.root("tree").join("user.lua"));
         let answer = asked(&facts, &kept);
-        assert!(answer.starts_with(known), "{answer}");
-        assert!(answer.contains("not looked at, for another program holds it: user.lua\n"), "{answer}");
+        let first = "not looked at, for another program holds it: user.lua\nwithout that, ";
+        assert!(answer.starts_with(&format!("{first}{known}")), "{answer}");
         drop(held);
         let answer = asked(&facts, &kept);
         assert!(answer.starts_with(known) && !answer.contains("not "), "{answer}");

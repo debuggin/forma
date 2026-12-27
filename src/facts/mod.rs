@@ -5,6 +5,7 @@
 //! waits for one unit of each changed file, the others are read behind it and named until they are done.
 
 mod answer;
+mod commands;
 mod diff;
 mod files;
 mod graph;
@@ -13,16 +14,21 @@ mod made;
 mod names;
 mod places;
 mod reader;
+mod states;
 pub mod store;
 mod trees;
 
+pub use answer::Lines;
+pub use diff::Both;
 pub use graph::Graph;
 pub use language::{LANGUAGES, Language, Reader};
 pub use places::Places;
 pub use reader::Readers;
 pub use trees::{Base, Trees};
 
+use crate::holders;
 use anyhow::Result;
+use commands::Commands;
 use files::Files;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -34,13 +40,16 @@ use store::Store;
 /// Gives the bytes of files as they were before a change, of those that were there.
 pub type Old<'a> = dyn Fn(&[&String]) -> HashMap<String, Vec<u8>> + 'a;
 
+/// Stands before an answer that rests on less than there is.
+const SO_FAR: &str = "without that, ";
+
 pub struct Facts {
     shared: Arc<Shared>,
     files: Mutex<Files>,
     /// The tree whose build made the files that are not in git.
     built: PathBuf,
-    /// The readers there are, each with the units its compile database names, when it goes by one.
-    readers: Vec<(Reader, Option<Vec<String>>)>,
+    /// The readers there are, each with the commands of the build, when it goes by them.
+    readers: Vec<(Reader, Option<Mutex<Commands>>)>,
     reader: Option<Sender<reader::Order>>,
     names: Option<names::Watch>,
 }
@@ -69,18 +78,28 @@ struct Failed {
 
 impl Facts {
     /// The facts on the tree at `root`, kept in the file `store`. Without readers a changed file is only named.
-    pub fn open(store: &Path, root: &Path, readers: Option<Readers>) -> Result<Self> {
+    pub fn open(store: &Path, root: &Path, mut readers: Option<Readers>) -> Result<Self> {
         let store = Store::open(store)?;
         let root = &Self::real(root);
+        let built = readers.as_ref().map_or(root.clone(), |readers| Self::real(&readers.built));
         let shared = Arc::new(Shared {
             root: root.to_path_buf(),
-            graph: RwLock::new(Arc::new(Graph::load(&store, root)?)),
+            graph: RwLock::new(Arc::new(Graph::load(&store, root, &built)?)),
             unread: Mutex::default(),
             read: Condvar::new(),
         });
-        let built = readers.as_ref().map_or(root.clone(), |readers| Self::real(&readers.built));
-        let all = readers.iter().flat_map(|readers| &readers.all);
-        let all = all.map(|one| Ok((one.clone(), one.listed(root)?))).collect::<Result<_>>()?;
+        let mut all = Vec::new();
+        if let Some(readers) = &mut readers {
+            for reader in &mut readers.all {
+                let copy = readers.folder.join(reader.language.key());
+                let commands = reader.database.replace(copy.clone());
+                let commands = commands.map(|from| Commands::new(&from, &built, root, copy)).transpose()?;
+                if commands.is_none() {
+                    reader.database = None;
+                }
+                all.push((reader.clone(), commands.map(Mutex::new)));
+            }
+        }
         let names = readers.as_ref().and_then(|readers| {
             let (before, places) = (readers.before.as_deref(), readers.places.clone());
             Some(names::Watch::new(readers.names.clone()?, (root, &built), &readers.folder, before, places))
@@ -141,11 +160,17 @@ impl Facts {
             ));
         }
         let graph = self.graph();
-        let function = graph.function_at(file, first, last).map(|function| graph.answer(function));
-        let answer =
-            function.or_else(|| graph.type_at(file, first, last).map(|id| graph.answer_type(id, last)));
+        let state = self.path(file).and_then(|path| self.state(&path));
+        let mut lines = answer::Lines { first, last, state, name: None };
+        if let (Some(language), Ok(text)) = (holders::language(file), std::fs::read(file)) {
+            let all = holders::known(language, &text);
+            let here = all.iter().find(|one| one.first == first && one.last == last);
+            lines.name = here.map(|one| one.name.clone());
+        }
+        let function = graph.function_at(file, &lines).map(|function| graph.answer(function));
+        let answer = function.or_else(|| graph.type_at(file, &lines).map(|id| graph.answer_type(id, last)));
         match (answer, changed) {
-            (Some(answer), Some(changed)) => Some(answer + &changed),
+            (Some(answer), Some(changed)) => Some(changed + SO_FAR + &answer),
             (None, None) => {
                 let why = graph.why_unknown(file, first, last)?;
                 Some(format!("callers and callees are not known: {why}\n"))
@@ -157,13 +182,41 @@ impl Facts {
     /// Which functions, types and fields a diff in git's form has changed that are used where it has changed nothing. The
     /// diff has to lead to the files as they are now; `old` gives files as they were before.
     pub fn untouched(&self, diff: &str, old: &Old, until: Instant) -> String {
-        let changed = self.renew(&|_| true, until);
+        let unread = self.renew(&|_| true, until);
         let graph = self.graph();
-        let mut out = graph.untouched(diff);
-        if let Some(names) = self.known() {
-            out += &names.untouched(&graph, &diff::changes(diff), &graph.exports_in(diff), old);
+        let changes = diff::changes(diff);
+        let before = old(&changes.keys().collect::<Vec<_>>());
+        let now = changes.keys().filter_map(|path| Some((path.clone(), self.state(path)?)));
+        let was = before.iter().map(|(path, text)| (path.clone(), store::state(text)));
+        let mut both = Both { now: now.collect(), was: was.collect(), names: HashMap::new() };
+        for path in graph.between(&changes, &both) {
+            let Some(language) = holders::language(Path::new(&path)) else { continue };
+            let text = std::fs::read(self.shared.root.join(&path)).ok();
+            let sides = [(text.as_ref(), &changes[&path].new), (before.get(&path), &changes[&path].old)];
+            let names = sides.into_iter().filter_map(|(text, lines)| Some((text?, lines)));
+            let names = names.flat_map(|(text, lines)| {
+                let all = holders::known(language, text);
+                let named = |line: &usize| {
+                    let one = holders::at(&all, *line)?;
+                    Some(answer::word(Language::of(Path::new(&path)), &one.name).to_string())
+                };
+                lines.iter().filter_map(named).collect::<Vec<_>>()
+            });
+            both.names.insert(path.clone(), names.collect());
         }
-        out + &changed.unwrap_or_default()
+        let changed = graph.changed(&changes, &both);
+        let mut out = graph.untouched_by(&changes, &changed, &both);
+        if let Some(names) = self.known() {
+            out += &names.untouched(&graph, &changes, &graph.exports_in(&changed), old);
+        }
+        // What is not read yet comes first, so that no number is taken for the last word.
+        unread.map_or(out.clone(), |unread| unread + SO_FAR + &out)
+    }
+
+    /// The SHA-256 of a file as it is now.
+    fn state(&self, path: &str) -> Option<String> {
+        let files = self.files.lock().unwrap_or_else(|broken| broken.into_inner());
+        files.state(path).filter(|state| !state.is_empty()).map(String::from)
     }
 
     /// For each line of a file the name of the innermost function it stands in.
@@ -200,10 +253,21 @@ impl Facts {
                 if let Some(names) = &self.names {
                     names.renew(&files);
                 }
-                let readable = |(reader, listed): &(Reader, Option<Vec<String>>)| {
-                    let language = reader.language;
-                    let units = listed.clone().unwrap_or_else(|| language.units(files.names()));
-                    files::Readable { language, units, reader: reader.identity() }
+                let readable = |(reader, commands): &(Reader, Option<Mutex<Commands>>)| {
+                    let (language, reader) = (reader.language, reader.identity());
+                    let commands = commands.as_ref().map(|commands| {
+                        let mut commands = commands.lock().unwrap_or_else(|broken| broken.into_inner());
+                        commands.units(reader.as_deref().unwrap_or_default())
+                    });
+                    let units = match &commands {
+                        Some(all) => {
+                            let mut units: Vec<String> = all.keys().cloned().collect();
+                            units.sort_unstable();
+                            units
+                        }
+                        None => language.units(files.names()),
+                    };
+                    files::Readable { language, units, reader, commands }
                 };
                 let languages: Vec<files::Readable> = self.readers.iter().map(readable).collect();
                 let mut held = files.held();
@@ -260,7 +324,7 @@ impl Facts {
             let because: BTreeSet<&str> = open.iter().map(|unit| unit.because.as_str()).collect();
             let because: Vec<&str> = because.into_iter().take(4).collect();
             out += &format!(
-                "not read yet: {} whose files or reader have changed ({})\n",
+                "not read yet: {} whose files, commands or reader have changed ({})\n",
                 answer::number(open.len(), "source"),
                 because.join(", ")
             );

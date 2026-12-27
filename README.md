@@ -219,11 +219,14 @@ What is tied by a name is told apart from what the compiler knows. When somethin
 |---|---|
 | `not settled` | A place that could be a use, and no compiler can say |
 | `not seen` | A place that no build takes, or that stands in lines this build leaves out |
-| `not read yet` | A file has changed and is being read; ask again in a moment |
+| `not read yet` | A file has changed and is being read; ask again in a moment. What follows `without that` rests on the rest |
+| `with errors for the compiler` | A changed file doesn't compile now, so what is new in it isn't known |
 | `not read as it is now` | The reader couldn't read it, with the reason, such as a module that doesn't compile |
 
-An edited file is read anew at the next question. Rust has facts only of code that compiles, so when a new signature breaks
-the callers, the compiler names them and `check_change` can't.
+An edited file is read anew at the next question, and so are a new one and a source whose compiler flags have changed. In the
+middle of a change much doesn't compile, and a compiler says little of a call that no longer fits. So what a source told
+when it last compiled is kept until it compiles again: after a new signature `check_change` still names the callers, with
+the words `as it was before the change`.
 
 One server serves one repository in this way, with all its working trees, and the folders of scripts you name. Each working
 tree has its own facts, and what is the same in two is read once.

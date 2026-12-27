@@ -10,17 +10,26 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 /// All files of the languages that are read, by their path from the root.
 #[derive(Default)]
 pub(super) struct Files {
     now: HashMap<String, Stamp>,
-    /// The folders git doesn't ignore, each with the folders in it. To list them is ten times faster than to walk the
-    /// tree by git's rules, so that is done only when a file or folder is there that was not there before.
-    folders: Vec<(PathBuf, BTreeSet<OsString>)>,
+    /// The folders git doesn't ignore, each with what is in it. To list them is ten times faster than to walk the tree by
+    /// git's rules, so that is done only when a file or folder is there that was not there before.
+    folders: Vec<(PathBuf, Inside)>,
     made: Made,
+    /// Files that came in since the first look.
+    new: HashSet<String>,
+}
+
+/// What is in a folder: folders, and files that count, each with whether git takes it in.
+#[derive(Default)]
+struct Inside {
+    folders: BTreeSet<OsString>,
+    files: BTreeMap<OsString, bool>,
 }
 
 /// A file with its size and time.
@@ -61,6 +70,16 @@ pub(super) struct Readable {
     pub language: Language,
     pub units: Vec<String>,
     pub reader: Option<String>,
+    /// For a language whose units a build names: each of them with the identity of the reader and of its commands.
+    pub commands: Option<Arc<HashMap<String, String>>>,
+}
+
+impl Readable {
+    /// What has to have read a unit for it to be known. None when the reader is not there.
+    fn by(&self, unit: &str) -> Option<&str> {
+        let reader = self.reader.as_deref()?;
+        Some(self.commands.as_ref().and_then(|all| all.get(unit)).map_or(reader, String::as_str))
+    }
 }
 
 /// What has changed for a unit: files with their states now.
@@ -124,7 +143,12 @@ impl Files {
             };
             Some((path, Stamp { size, changed, sha256, ignored, held }))
         };
-        self.now = found.into_par_iter().filter_map(look).collect();
+        let now: HashMap<String, Stamp> = found.into_par_iter().filter_map(look).collect();
+        if !self.now.is_empty() {
+            let new = now.iter().filter(|(path, stamp)| !stamp.ignored && !self.now.contains_key(*path));
+            self.new.extend(new.map(|(path, _)| path.clone()));
+        }
+        self.now = now;
     }
 
     /// The files that another program holds, so that nobody can say how they are now.
@@ -157,17 +181,15 @@ impl Files {
         if self.folders.is_empty() {
             return None;
         }
-        let of_one = |(folder, inside): &(PathBuf, BTreeSet<OsString>)| -> Option<Vec<Seen>> {
+        let of_one = |(folder, inside): &(PathBuf, Inside)| -> Option<Vec<Seen>> {
             let mut found = Vec::new();
             // A folder that is gone has no files any more.
             for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
                 let kind = entry.file_type().ok()?;
                 if kind.is_dir() {
-                    inside.contains(&entry.file_name()).then_some(())?;
-                } else if Language::counts(&entry.path()) {
-                    let seen = seen(&entry.path(), root, entry.metadata())?;
-                    self.now.contains_key(&seen.0).then_some(())?;
-                    found.push(seen);
+                    inside.folders.contains(&entry.file_name()).then_some(())?;
+                } else if Language::counts(&entry.path()) && *inside.files.get(&entry.file_name())? {
+                    found.push(seen(&entry.path(), root, entry.metadata())?);
                 }
             }
             Some(found)
@@ -194,14 +216,30 @@ impl Files {
             })
         });
         let folders = folders.into_inner().unwrap_or_else(|broken| broken.into_inner());
+        let files = files.into_inner().unwrap_or_else(|broken| broken.into_inner());
+        let ours: HashSet<&str> = files.iter().map(|(path, ..)| path.as_str()).collect();
         let with_inside = |folder: PathBuf| {
-            let entries = std::fs::read_dir(&folder).into_iter().flatten().flatten();
-            let inside = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
-            let inside = inside.map(|entry| entry.file_name()).collect();
+            let mut inside = Inside::default();
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    inside.folders.insert(entry.file_name());
+                } else if Language::counts(&path) {
+                    let is_ours = below(&path, root).is_some_and(|path| ours.contains(path.as_str()));
+                    inside.files.insert(entry.file_name(), is_ours);
+                }
+            }
             (folder, inside)
         };
         self.folders = folders.into_par_iter().map(with_inside).collect();
-        files.into_inner().unwrap_or_else(|broken| broken.into_inner())
+        // One that came in behind the walk is neither: it stays unknown, so that the next look walks again.
+        for (folder, inside) in &mut self.folders {
+            inside.files.retain(|name, is_ours| {
+                let path = below(&folder.join(name), root);
+                *is_ours || path.is_some_and(|path| self.made.is(root, &path))
+            });
+        }
+        files
     }
 
     /// The paths of the files there are now, without those that git ignores: what a build has made is read with the unit
@@ -217,18 +255,28 @@ impl Files {
 
     /// The units that have to be read anew. One unit of each changed file goes first: the file itself when it is one, or
     /// else the one that reads the fewest files. No answer waits for those that were never read, or by another reader:
-    /// there can be thousands of them.
+    /// there can be thousands of them. Only one whose file came in just now goes first too.
     pub fn stale(&self, graph: &Graph, languages: &[Readable]) -> Vec<Stale> {
         let mut stale: HashMap<&str, Changed> = HashMap::new();
         let known: HashMap<&str, &str> =
             graph.units.iter().map(|unit| (unit.path.as_str(), unit.reader.as_str())).collect();
         for one in languages {
             for unit in &one.units {
-                let is_read = known
-                    .get(unit.as_str())
-                    .is_some_and(|by| one.reader.as_deref().is_none_or(|now| now == *by));
+                let is_read =
+                    known.get(unit.as_str()).is_some_and(|by| one.by(unit).is_none_or(|now| now == *by));
                 if let Some(stamp) = self.now.get(unit).filter(|stamp| !is_read && !stamp.held) {
-                    stale.entry(unit).or_default().files.insert(unit, &stamp.sha256);
+                    let changed = stale.entry(unit).or_default();
+                    changed.files.insert(unit, &stamp.sha256);
+                    // Somebody has just written it, and asks about it before all that the server has not come to yet.
+                    changed.first = self.new.contains(unit);
+                }
+            }
+            // What the build has given up is known no more. A database without a unit says nothing.
+            if let Some(commands) = one.commands.as_ref().filter(|commands| !commands.is_empty()) {
+                for unit in known.keys().filter(|unit| Language::of_unit(unit) == Some(one.language)) {
+                    if !commands.contains_key(*unit) {
+                        stale.entry(unit).or_default().files.insert(unit, "");
+                    }
                 }
             }
         }
@@ -291,10 +339,8 @@ impl Files {
             .into_iter()
             .filter_map(|(unit, changed)| {
                 let language = Language::of_unit(unit)?;
-                let reader = languages
-                    .iter()
-                    .find(|one| one.language == language)
-                    .and_then(|one| one.reader.as_deref());
+                let reader =
+                    languages.iter().find(|one| one.language == language).and_then(|one| one.by(unit));
                 let mut all_changed = reader.unwrap_or_default().to_string();
                 for (file, now) in &changed.files {
                     all_changed += &format!("\n{file}\t{now}");
@@ -326,8 +372,13 @@ impl Files {
 }
 
 fn seen<E>(path: &Path, root: &Path, meta: Result<std::fs::Metadata, E>) -> Option<Seen> {
-    let (path, meta) = (path.strip_prefix(root).ok()?, meta.ok()?);
-    Some((path.to_string_lossy().replace('\\', "/"), meta.len(), meta.modified().ok()))
+    let (path, meta) = (below(path, root)?, meta.ok()?);
+    Some((path, meta.len(), meta.modified().ok()))
+}
+
+/// The path from the root.
+fn below(path: &Path, root: &Path) -> Option<String> {
+    Some(path.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/"))
 }
 
 #[cfg(test)]
@@ -366,6 +417,9 @@ mod tests {
         assert_eq!(names(), [one("src/a.cpp", 5)]);
         put("src/made.h", "");
         assert_eq!(names(), [one("src/a.cpp", 5)], "git ignores it");
+        put("src/b.cpp", "");
+        assert_eq!(names(), [one("src/a.cpp", 5), one("src/b.cpp", 0)]);
+        std::fs::remove_file(root.join("src/b.cpp")).unwrap();
         std::fs::create_dir_all(root.join("src/deep/er")).unwrap();
         put("src/deep/er/c.h", "1");
         assert_eq!(names(), [one("src/a.cpp", 5), one("src/deep/er/c.h", 1)]);
@@ -392,7 +446,7 @@ mod tests {
             store.take(unit(name, "old").as_bytes()).unwrap();
         }
         let mut waits = || {
-            let stale = files.stale(&Graph::load(&store, folder.path()).unwrap(), &[]);
+            let stale = files.stale(&Graph::load(&store, folder.path(), folder.path()).unwrap(), &[]);
             let answer = (stale.len(), stale.iter().filter(|unit| unit.first).count());
             store.take(unit(["c.cpp", "b.cpp", "a.cpp"][3 - stale.len()], "new").as_bytes()).unwrap();
             answer
@@ -413,10 +467,45 @@ mod tests {
         }
         let mut store = super::super::store::Store::open(&folder.path().join(".git/facts.db")).unwrap();
         store.take("H\tgo.mod\t0\nH\tmade/go.mod\t0\nZ\tgo.mod\twhole\n".as_bytes()).unwrap();
-        let read = Graph::load(&store, folder.path()).unwrap();
+        let read = Graph::load(&store, folder.path(), folder.path()).unwrap();
         let mut files = Files::default();
         files.look(folder.path(), folder.path(), &read, &HashMap::new());
         assert!(files.now.contains_key("made/go.mod"));
         assert_eq!(Language::Go.units(files.names()), ["go.mod"]);
+    }
+
+    #[test]
+    fn what_git_ignores_is_no_news_the_next_time() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        for (file, text) in [(".gitignore", "made.h\n"), ("made.h", ""), ("a.cpp", "")] {
+            std::fs::write(root.join(file), text).unwrap();
+        }
+        let mut files = Files::default();
+        assert_eq!(files.walk(root).len(), 1);
+        assert_eq!(files.list(root).map(|found| found.len()), Some(1), "nothing has come in");
+        // As if it had been written behind the walk.
+        files.folders[0].1.files.remove(std::ffi::OsStr::new("a.cpp"));
+        assert!(files.list(root).is_none());
+    }
+
+    #[test]
+    fn a_file_that_has_just_come_in_goes_before_those_nobody_has_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join("old.lua"), "").unwrap();
+        let store = crate::facts::store::Store::open(&root.join("facts.db")).unwrap();
+        let graph = Graph::load(&store, root, root).unwrap();
+        let mut files = Files::default();
+        files.look(root, root, &graph, &HashMap::new());
+        std::fs::write(root.join("new.lua"), "").unwrap();
+        files.look(root, root, &graph, &HashMap::new());
+        let units = Language::Lua.units(files.names());
+        let one = Readable { language: Language::Lua, units, reader: Some("one".into()), commands: None };
+        let stale = files.stale(&graph, &[one]);
+        let first: Vec<(&str, bool)> = stale.iter().map(|one| (one.unit.as_str(), one.first)).collect();
+        assert_eq!(first, [("new.lua", true), ("old.lua", false)]);
     }
 }

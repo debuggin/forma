@@ -5,6 +5,7 @@
 //! the compilers: that somebody has looked at a file for names doesn't mean that its calls are known. No answer waits for
 //! a reading; the last one is used, and what has changed since is said.
 
+use super::answer::Lines;
 use super::answer::{is_test, number, places, some};
 use super::diff::Change;
 use super::files::Files;
@@ -503,7 +504,9 @@ impl Known {
             .map(|entry| names.name(entry).clone())
             .filter(|name| matches!(name.0, Space::Lua | Space::C))
             .collect();
-        let export = graph.function_at(Path::new(file), first, last).and_then(|id| graph.exported(id));
+        let export = graph
+            .function_at(Path::new(file), &Lines { first, last, state: None, name: None })
+            .and_then(|id| graph.exported(id));
         meant.extend(export.map(|name| (Space::C, name.to_string())));
         meant
     }

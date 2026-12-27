@@ -132,6 +132,37 @@ fn macos() {
     check("arm64-apple-macosx14.0.0");
 }
 
+/// Some sources are compiled into two programs, each time in another way.
+#[test]
+#[ignore = "needs the C++ reader, named by FORMA_CPP"]
+fn a_source_with_two_commands_is_one_unit_with_what_both_compile() {
+    let folder = tempfile::tempdir().unwrap();
+    let source = "void one();\nvoid two();\nvoid all() {\n#ifdef ONE\n    one();\n#else\n    two();\n#endif\n#ifdef NEVER\n    one();\n#endif\n}\n";
+    std::fs::write(folder.path().join("a.cpp"), source).unwrap();
+    let mut run = reader(folder.path(), folder.path(), "a.cpp", "x86_64-pc-windows-msvc");
+    let database = folder.path().join("compile_commands.json");
+    let mut commands: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(&database).unwrap()).unwrap();
+    commands.push(commands[0].clone());
+    commands[1]["command"] = commands[1]["command"].as_str().unwrap().replace(" -c ", " -DONE -c ").into();
+    std::fs::write(&database, serde_json::json!(commands).to_string()).unwrap();
+    std::fs::write(folder.path().join("list"), "a.cpp\n").unwrap();
+    run = {
+        let mut words: Vec<std::ffi::OsString> = run.get_args().take(3).map(Into::into).collect();
+        words.extend(["these".into(), folder.path().join("list").into()]);
+        let mut again = Command::new(run.get_program());
+        again.args(words);
+        again
+    };
+    assert!(run.output().unwrap().status.success());
+    let told = std::fs::read_to_string(folder.path().join("told.tsv")).unwrap();
+    let calls: Vec<&str> = told.lines().filter(|line| line.starts_with("E\t")).collect();
+    assert_eq!(calls.len(), 2, "{told}");
+    let left_out: Vec<&str> = told.lines().filter(|line| line.starts_with("S\t")).collect();
+    assert_eq!(left_out, ["S\ta.cpp\t9\t11"], "what neither compiles");
+    assert_eq!(told.lines().filter(|line| line.starts_with("Z\t")).count(), 1);
+}
+
 /// Windows refuses to write a file that a program has mapped into its memory.
 #[test]
 #[ignore = "needs the C++ reader, named by FORMA_CPP"]

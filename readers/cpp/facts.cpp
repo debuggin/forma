@@ -894,6 +894,27 @@ class Consumer : public ASTConsumer {
     llvm::StringSet<>& lines_;
 };
 
+/// What was told of one source, for each of its commands: it can be compiled into several programs, each time in another way.
+static std::vector<llvm::StringSet<>> told;
+static bool is_whole = true;
+
+/// Writes it as one unit. Left out are only the lines that no command compiles.
+static void write_unit(const std::string& file) {
+    if (told.empty()) { return; }
+    llvm::StringSet<> all;
+    for (const auto& lines : told) {
+        for (const auto& line : lines) {
+            const llvm::StringRef text = line.getKey();
+            const auto has = [&](const llvm::StringSet<>& others) { return others.contains(text); };
+            if (!text.starts_with("S\t") || llvm::all_of(told, has)) { all.insert(text); }
+        }
+    }
+    for (const auto& line : all) { *out << line.getKey() << '\n'; }
+    *out << "Z\t" << ours(file) << '\t' << (is_whole ? "whole" : "errors") << '\n';
+    told.clear();
+    is_whole = true;
+}
+
 class Action : public ASTFrontendAction {
   public:
     std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance& compiler, llvm::StringRef) override {
@@ -902,9 +923,8 @@ class Action : public ASTFrontendAction {
         return std::make_unique<Consumer>(lines_);
     }
     void EndSourceFileAction() override {
-        for (const auto& line : lines_) { *out << line.getKey() << '\n'; }
-        const DiagnosticsEngine& said = getCompilerInstance().getDiagnostics();
-        *out << "Z\t" << ours(getCurrentFile()) << '\t' << (said.hasErrorOccurred() ? "errors" : "whole") << '\n';
+        told.push_back(std::move(lines_));
+        is_whole &= !getCompilerInstance().getDiagnostics().hasErrorOccurred();
     }
 
   private:
@@ -997,6 +1017,7 @@ int main(int count, char** words) {
     for (const std::string& file : units) {
         const auto start = std::chrono::steady_clock::now();
         const int code = run(file, *tooling::newFrontendActionFactory<Action>());
+        write_unit(file);
         bad += code != 0;
         if (against && code == 0) {
             GeneratedFactory generated;

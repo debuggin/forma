@@ -18,9 +18,6 @@ use std::time::{Duration, Instant};
 /// While many units are read, what is new comes into the answers this often.
 const SHOWN: Duration = Duration::from_secs(30);
 
-/// The file a compile database is in.
-pub(super) const DATABASE: &str = "compile_commands.json";
-
 pub(super) type Order = Vec<Stale>;
 
 /// The readers of the languages of one tree.
@@ -55,26 +52,6 @@ struct Open {
 impl Open {
     fn is_urgent(&self) -> bool {
         self.unit.first || self.ours.as_ref().is_some_and(Ours::is_urgent)
-    }
-}
-
-impl Reader {
-    /// The units its compile database names. None when it has no database.
-    pub(super) fn listed(&self, root: &Path) -> Result<Option<Vec<String>>> {
-        let Some(database) = &self.database else { return Ok(None) };
-        let path = database.join(DATABASE);
-        let text = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-        let commands: Vec<serde_json::Value> = serde_json::from_slice(&text)?;
-        let root = root.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_string() + "/";
-        let files = commands.iter().filter_map(|command| command["file"].as_str());
-        let mut units: Vec<String> = files
-            .map(|file| file.replace('\\', "/"))
-            .filter(|file| file.get(..root.len()).is_some_and(|start| start.eq_ignore_ascii_case(&root)))
-            .map(|file| file[root.len()..].to_string())
-            .collect();
-        units.sort();
-        units.dedup();
-        Ok(Some(units))
     }
 }
 
@@ -174,7 +151,7 @@ impl Readers {
             }
             shown = Instant::now();
             let read = std::mem::take(&mut read);
-            match Graph::load(&store, &shared.root) {
+            match Graph::load(&store, &shared.root, &self.built) {
                 Ok(graph) => {
                     *shared.graph.write().unwrap_or_else(|broken| broken.into_inner()) = Arc::new(graph);
                     let mut unread = lock(shared);

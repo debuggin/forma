@@ -1,6 +1,9 @@
 //! Keeps on disk what the readers wrote. Every unit tells again what stands in the headers it reads, so the facts of one
 //! function in one file are a piece, an equal piece is kept once, and the units that told it are its holders. When a
 //! unit is read anew it lets go of its old pieces, and a piece nobody holds is gone.
+//!
+//! In a unit that no longer compiles much is not told any more, above all the calls that no longer fit. So such a unit
+//! also keeps its last whole reading, until it is whole again.
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -10,17 +13,21 @@ use std::io::BufRead;
 use std::path::Path;
 
 /// Raised when the tables change. The facts can be read anew at any time, so an older store is made afresh.
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 
 const TABLES: &str = "
 CREATE TABLE units(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, whole INTEGER NOT NULL, reader TEXT NOT NULL) STRICT;
 CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE) STRICT;
 CREATE TABLE reads(unit INTEGER NOT NULL, file INTEGER NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY(unit, file)) STRICT, WITHOUT ROWID;
 CREATE INDEX reads_of_file ON reads(file);
+CREATE TABLE kept_reads(unit INTEGER NOT NULL, file INTEGER NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY(unit, file)) STRICT, WITHOUT ROWID;
 CREATE TABLE functions(id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE) STRICT;
-CREATE TABLE pieces(id INTEGER PRIMARY KEY, hash BLOB NOT NULL UNIQUE) STRICT;
+CREATE TABLE pieces(id INTEGER PRIMARY KEY, hash BLOB NOT NULL UNIQUE, file INTEGER) STRICT;
+CREATE INDEX pieces_of_file ON pieces(file);
 CREATE TABLE holds(unit INTEGER NOT NULL, piece INTEGER NOT NULL, PRIMARY KEY(unit, piece)) STRICT, WITHOUT ROWID;
 CREATE INDEX holds_of_piece ON holds(piece);
+CREATE TABLE kept_holds(unit INTEGER NOT NULL, piece INTEGER NOT NULL, PRIMARY KEY(unit, piece)) STRICT, WITHOUT ROWID;
+CREATE INDEX kept_holds_of_piece ON kept_holds(piece);
 CREATE TABLE definitions(piece INTEGER NOT NULL, function INTEGER NOT NULL, file INTEGER NOT NULL, first INTEGER NOT NULL,
     last INTEGER NOT NULL, flags TEXT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL) STRICT;
 CREATE INDEX definitions_of_piece ON definitions(piece);
@@ -165,7 +172,8 @@ impl Store {
     /// A source that is gone takes with it what only it told.
     pub fn forget(&mut self, unit: &str) -> Result<()> {
         let tx = self.conn.transaction()?;
-        Unit::default().keep(&tx, &mut Names::default(), unit, "", false)?;
+        // As whole it keeps nothing of what was before.
+        Unit::default().keep(&tx, &mut Names::default(), unit, "", true)?;
         tx.execute("DELETE FROM units WHERE path = ?1", [unit])?;
         Ok(tx.commit()?)
     }
@@ -212,13 +220,29 @@ fn number(
 
 impl Unit {
     fn keep(self, tx: &Transaction, names: &mut Names, path: &str, reader: &str, whole: bool) -> Result<()> {
+        let was_whole: Option<bool> = tx
+            .prepare_cached("SELECT whole FROM units WHERE path = ?1")?
+            .query_row([path], |row| row.get(0))
+            .optional()?;
         let unit: i64 = tx
             .prepare_cached("INSERT INTO units(path, whole, reader) VALUES (?1, ?2, ?3) ON CONFLICT(path) DO UPDATE SET whole = ?2, reader = ?3 RETURNING id")?
             .query_row(params![path, whole, reader], |row| row.get(0))?;
         let mut before: Vec<i64> = tx
-            .prepare_cached("SELECT piece FROM holds WHERE unit = ?1")?
+            .prepare_cached(
+                "SELECT piece FROM holds WHERE unit = ?1 UNION SELECT piece FROM kept_holds WHERE unit = ?1",
+            )?
             .query_map([unit], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
+        let keeps_last = !whole && was_whole == Some(true);
+        for (table, last) in [("holds", "kept_holds"), ("reads", "kept_reads")] {
+            if whole || keeps_last {
+                tx.prepare_cached(&format!("DELETE FROM {last} WHERE unit = ?1"))?.execute([unit])?;
+            }
+            if keeps_last {
+                tx.prepare_cached(&format!("INSERT INTO {last} SELECT * FROM {table} WHERE unit = ?1"))?
+                    .execute([unit])?;
+            }
+        }
         tx.prepare_cached("DELETE FROM holds WHERE unit = ?1")?.execute([unit])?;
         tx.prepare_cached("DELETE FROM reads WHERE unit = ?1")?.execute([unit])?;
         for (file, sha256) in self.reads {
@@ -226,7 +250,7 @@ impl Unit {
             tx.prepare_cached("INSERT OR IGNORE INTO reads(unit, file, sha256) VALUES (?1, ?2, ?3)")?
                 .execute(params![unit, file, sha256])?;
         }
-        for mut lines in self.pieces.into_values() {
+        for ((_, file), mut lines) in self.pieces {
             lines.sort_unstable();
             let mut hash = Sha256::new();
             for line in &lines {
@@ -241,9 +265,10 @@ impl Unit {
             let piece = match known {
                 Some(piece) => piece,
                 None => {
+                    let file = (!file.is_empty()).then(|| names.file(tx, &file)).transpose()?;
                     let piece = tx
-                        .prepare_cached("INSERT INTO pieces(hash) VALUES (?1)")?
-                        .insert([hash.as_slice()])?;
+                        .prepare_cached("INSERT INTO pieces(hash, file) VALUES (?1, ?2)")?
+                        .insert(params![hash.as_slice(), file])?;
                     for line in &lines {
                         write(tx, names, piece, line)?;
                     }
@@ -254,7 +279,9 @@ impl Unit {
         }
         before.retain(|piece| {
             let held = tx
-                .prepare_cached("SELECT 1 FROM holds WHERE piece = ?1")
+                .prepare_cached(
+                    "SELECT 1 FROM holds WHERE piece = ?1 UNION ALL SELECT 1 FROM kept_holds WHERE piece = ?1",
+                )
                 .and_then(|mut find| find.exists([piece]));
             !matches!(held, Ok(true))
         });

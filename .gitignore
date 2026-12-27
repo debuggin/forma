@@ -15,15 +15,3 @@
 # OS
 .DS_Store
 Thumbs.db
-
-# Project-specific
-.symgraph/
-
-# Claude Code - personal/local files
-.claude/settings.local.json
-.claude/projects/
-
-# Build artifacts
-*.mcpb
-dist/
-bundle*/

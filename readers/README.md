@@ -64,6 +64,5 @@ code: every call the compiler writes must be told, and none that it does not wri
 | C++ | `cargo test --test cpp -- --ignored`, with `FORMA_CPP` |
 | C# | `cargo test --test csharp -- --ignored`, with `FORMA_CSHARP`, and `dotnet` in the PATH |
 | Go | `go test` in `readers/go` |
-| Rust, Lua | `cargo test --workspace` |
 | Python | `cargo test -p forma-python -- --ignored`, with `FORMA_PYREFLY`, and Python in the PATH: there the code runs |
 | Rust, Lua, names | `cargo test --workspace` |

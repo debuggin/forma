@@ -513,6 +513,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "forma-python"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "forma-lines",
+ "serde_json",
+ "tempfile",
+ "tree-sitter",
+ "tree-sitter-python",
+]
+
+[[package]]
 name = "forma-rust"
 version = "0.1.0"
 dependencies = [

@@ -11,6 +11,7 @@ reader is named in the answer as not known; the others go on.
 | `csharp` | C# | a `.csproj` | Roslyn | the .NET SDK | the same SDK, and `forma-csharp commands` after a restore |
 | `rust` | Rust | the outermost `Cargo.toml` | rustc, through cargo | Rust | the same Rust, and the dependencies on the disk |
 | `lua` | Lua | a file | its syntax | Rust | nothing |
+| `python` | Python | a file | Pyrefly 1.5.3 | Rust | Pyrefly |
 
 `lines` is the part that the readers written in Rust share.
 
@@ -24,7 +25,8 @@ for the others; a language that isn't in it is not read:
   "go": { "program": "/opt/forma/forma-go", "environment": { "PATH": "/opt/go/bin:/usr/bin" } },
   "csharp": { "program": "/opt/forma/forma-csharp", "commands": "/var/forma/csharp", "arguments": ["--others", "third_party"] },
   "rust": { "program": "/opt/forma/forma-rust", "arguments": ["--all-features"] },
-  "lua": { "program": "/opt/forma/forma-lua", "arguments": ["scripts/lib,scripts:scripts/jobs"] }
+  "lua": { "program": "/opt/forma/forma-lua", "arguments": ["scripts/lib,scripts:scripts/jobs"] },
+  "python": { "program": "/opt/forma/forma-python", "arguments": ["--pyrefly", "/opt/forma/pyrefly"] }
 }
 ```
 
@@ -32,6 +34,9 @@ for the others; a language that isn't in it is not read:
 reader's own, and its README tells them. `environment` is added to what the server's own has.
 
 No reader fetches anything from the network.
+
+`FORMA_FOLDERS` names more folders, parted as those of PATH are, whose Lua and Python is read too: a repository of its own,
+a folder in no repository, or one that git ignores in the tree that was built. Each has facts of its own.
 
 ## How the server calls one
 
@@ -55,3 +60,4 @@ code: every call the compiler writes must be told, and none that it does not wri
 | C# | `cargo test --test csharp -- --ignored`, with `FORMA_CSHARP`, and `dotnet` in the PATH |
 | Go | `go test` in `readers/go` |
 | Rust, Lua | `cargo test --workspace` |
+| Python | `cargo test -p forma-python -- --ignored`, with `FORMA_PYREFLY`, and Python in the PATH: there the code runs |

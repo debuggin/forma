@@ -16,3 +16,6 @@ Khan) and tree-sitter-toml-ng 0.7.0 (https://github.com/tree-sitter-grammars/tre
 Built in with one change: tree-sitter-lua 0.5.0 by Munif Tanjim (MIT), in grammars/lua. A quoted text that begins with --[[
 was taken for a comment; now the scanner is told when a quoted text stands open (grammar.js, src/scanner.c; src/parser.c was
 generated anew with tree-sitter 0.27.2). The nodes of the tree are the same.
+
+Started beside it, unchanged, and not part of it: Pyrefly 1.5.3 by Meta Platforms (https://github.com/facebook/pyrefly; MIT),
+which readers/python asks who calls whom in Python.

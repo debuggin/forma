@@ -21,7 +21,7 @@ What is not known is written too:
 
 | Line | Fields | Meaning |
 |---|---|---|
-| P | from, file, line, type | A call through a pointer, a callable or an interface: what runs is not settled. The functions with an `I` of the same type can |
+| P | from, file, line, type | A call through a pointer, a callable or an interface: what runs is not settled. The functions with an `I` of the same type can. In Python there is one type for all, `a value` |
 | U | from, file, line, name | A call the compiler, or the language, does not settle |
 | S | file, first, last | Lines this build leaves out. A source in the unit's folder that no build takes has all its lines here, and an H |
 | X | from, file, line, name | A call of something that is not ours. For checks; never shown |
@@ -31,12 +31,12 @@ What is not known is written too:
 ## Ids
 
 An id is compared and never taken apart or shown. It is `<language>|<the compiler's own full name>`, with `cpp`, `go`, `cs`,
-`rust` or `lua`. Where that name can stand for several functions, `@@<file>:<line>` or `@@<file>` follows.
+`rust`, `lua` or `py`. Where that name can stand for several functions, `@@<file>:<line>` or `@@<file>` follows.
 
 - C++: clang's USR and the place of the first declaration.
 - C#: the documentation id and the file, not the assembly: a file is often compiled into several programs and is one
   function in all of them. Of a type in several parts it is the file of ours with the shortest path.
-- Go: package and name, with the receiver. Rust: crate, path and name. Lua: file and name.
+- Go: package and name, with the receiver. Rust: crate, path and name. Lua and Python: file and name.
 - An instance of a generic has the id of the function as it is written.
 - A lambda has an id of its own, and calls inside it count for the function around it.
 - Every id that an E, O or R names is declared by an F or N of some unit.

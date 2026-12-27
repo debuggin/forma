@@ -119,59 +119,58 @@ by hand for a single project, put this into a file named `.mcp.json` in the proj
 
 ## Why Forma exists
 
-We have a lot of AI coding agents working on our code, and they all find their way around it with grep. So an agent
-changes a function, the build is green, the tests are green, and it reports a job well done. A week later one of us is
-digging through some caller at the other end of the codebase, trying to work out why it broke when nobody had touched
-it. Grep did nothing wrong, which is the irritating part. It tells you where a name appears, and nobody had asked it
-who depends on the code behind it.
+I have a lot of AI coding agents working on my code, and they all find their way around it with grep. So an agent
+changes a function, the build is green, the tests are green, and it reports a job well done. A week later I'm looking
+at something broken at the other end of the codebase, in a caller that nobody had touched, and another agent has to be
+sent in to fix it. Grep did nothing wrong, which is the irritating part. It tells you where a name appears, and the
+agent never asked who depends on the code behind it.
 
-After enough rounds of this we went through the repository's history to see how bad it was, and found 58 fixes for
-something an earlier change had missed. In 13 of them, nothing in the code would have warned you, and you simply had to
-know a colleague who knew. Another 12, by our count, were tied together only by a shared name, like an SQL column. The
-other 33 were plain calls and types, the kind of connection a computer is supposed to be good at.
+After enough rounds of this I wanted to know how bad it was, so I had the agents go through the repository's history.
+They came back with 58 fixes for something an earlier change had missed. In 13 of them, nothing in the code would have
+warned anybody, and you simply had to know a colleague who knew. Another 12, by their count, were tied together only by
+a shared name, like an SQL column. The other 33 were plain calls and types, the kind of connection a computer is
+supposed to be good at.
 
-What made the 33 hard to take was that we already owned the cure. We had a graph of the entire codebase, showing
-exactly what calls what, and we could not get the agents to use it. You can offer an agent whatever you like, and it
-will thank you and run grep. The graph had also fallen nearly two weeks behind the code by then, so any agent that did
-consult it was getting a history lesson.
+What made the 33 hard to take was that I already had the cure. There was a graph of the entire codebase, showing what
+calls what, and I could not get the agents to use it. You can offer an agent whatever you like, and it will thank you
+and run grep. The graph had also fallen nearly two weeks behind the code by then, so any agent that did consult it was
+getting a history lesson.
 
-A sensible team might have asked why nobody was using the graph. We went shopping for a more accurate one that nobody
-would use either. We found a promising candidate and gave it 60 calls to functions that share their name with some
-other function, and it got 41 of them wrong. Faced with a call to `price` and several functions named `price`, it just
-picked one. Even then we didn't take the hint. We sat down and wrote a careful report on how accurate the graph was and
-how it could be made more so, and gave it to the owner of the codebase, the person we were building all this for. Back
-came one line: "how can a graph be wrong, it's fact".
+A sensible team might have asked why nobody was using the graph. My agents and I went shopping for a more accurate one
+that nobody would use either. We found a promising candidate, and the agents tested it on 60 calls to functions that
+share their name with some other function. It got 41 of them wrong. Faced with a call to `price` and several functions
+named `price`, it just picked one. What landed on my desk after that was a careful report on how accurate the graph
+was, with suggestions for making it more so. I wrote back one line: "how can a graph be wrong, it's fact".
 
-We'd have loved to argue, but there was nothing to argue with. The compiler knows which `price` a call means, every
-single time, because knowing that is its job. If your graph disagrees with the compiler, what you have is a graph of
-words that happen to be in the code. We had put real work into measuring how often a fact was true, and then written up
-the results.
+I still don't see what else there was to say. The compiler knows which `price` a call means, every single time, because
+knowing that is its job. If your graph disagrees with the compiler, what you have is a graph of words that happen to be
+in the code. My agents had put real work into measuring how often a fact was true, and then written up the results.
 
-So the report was dead, and we did what we should have done in the first place, which was to ask the compiler. Forma
-has a small program for each language, which we call a reader, and its whole job is to ask the compiler, or a type
-checker in the case of Python, which function each call refers to. Lua and shell have neither, so there the reader goes
-by the syntax and admits it when it can't tell. Another reader follows shared names, such as those SQL columns.
+That was the end of the report, and we did what we should have done in the first place, which was to ask the compiler.
+Forma has a small program for each language, which we call a reader, and its whole job is to ask the compiler, or a
+type checker in the case of Python, which function each call refers to. Lua and shell have neither, so there the reader
+goes by the syntax and admits it when it can't tell. Another reader follows shared names, such as those SQL columns.
 
-Now the graph was right, and then it tried to kill the machine. Each of our agents works in its own git worktree, and
-we had been responsible adults and put a limit on how many readers could run at once. What we hadn't noticed was that
-every worktree got a limit of its own. One night a server had 184 readers going and the machine ran out of memory. We
-killed the server, and the readers carried on without it. There is now one limit for the whole server, identical files
-are read only once, and when the server dies it takes its readers with it, which we had assumed it was doing all along.
+Now the graph was right, and then it tried to kill my machine. Each agent works in its own git worktree, and we had
+been responsible adults and put a limit on how many readers could run at once. What we hadn't noticed was that every
+worktree got a limit of its own. One night a server had 184 readers going and the machine ran out of memory. We killed
+the server, and the readers carried on without it. There is now one limit for the whole server, identical files are
+read only once, and when the server dies it takes its readers with it, which is rather the point of killing one.
 
-That still left the problem we'd been avoiding since the beginning, which was that we could build the most truthful
-graph in the world and the agents would thank us and run grep. Fine, then: grep it is. Forma's search is called `grep`,
-takes the same arguments, and returns the same matches as ripgrep, and when a search comes down to a few functions, it
-slips their callers in underneath. We gave Claude 268 small coding tasks, left its built-in search where it was, and
-never mentioned Forma. In 267 of them, its first search went to Forma. We'd love to claim it saw the quality, but our
-best guess is that it saw the word grep.
+That still left the problem we'd been avoiding since the beginning, which was that I could own the most truthful graph
+in the world and the agents would thank me and run grep. Fine, then: grep it is. Forma's search is called `grep`, takes
+the same arguments, and returns the same matches as ripgrep, and when a search comes down to a few functions, it slips
+their callers in underneath. We gave Claude 268 small coding tasks, left its built-in search where it was, and never
+mentioned Forma. In 267 of them, its first search went to Forma. I'd love to claim it saw the quality, but my best
+guess is that it saw the word grep.
 
-After all that, you'd hope we could tell you it works. We can tell you that we replayed seven of the old misses, and
+After all that, you'd hope I could tell you it works. I can tell you that I had seven of the old misses replayed, and
 that Forma found everything for both of the broken calls and for three of the five shared names. The other two had no
-shared name in them at all, because we had counted them wrong ourselves. What we can't tell you is whether agents make
+shared name in them at all, because my agents had counted them wrong. What I can't tell you is whether agents make
 fewer mistakes with it. Our first comparison, with an early version and only some of our test tasks, showed no gain at
 all, and the full one is still to come. For now, when an agent searches for the function it's about to change, the
-caller that one of us would have been digging through a week later is sitting right there in the results, with its file
-and line number. It can still ignore it, but at least now it has to do it on purpose.
+caller I would have been hearing about a week later is sitting right there in the results, with its file and line
+number. It can still ignore it, but at least now it has to do it on purpose.
 
 ## Tools
 

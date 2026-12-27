@@ -88,13 +88,15 @@ impl Files {
                 then.insert(path, state);
             }
         }
-        for path in then.keys().filter(|path| !there.contains(**path)) {
-            let meta = match std::fs::metadata(root.join(path)) {
+        let hidden: Vec<&str> = then.keys().copied().filter(|path| !there.contains(*path)).collect();
+        let metas: Vec<_> = hidden.par_iter().map(|path| std::fs::metadata(root.join(path))).collect();
+        for (path, meta) in hidden.into_iter().zip(metas) {
+            let meta = match meta {
                 Err(_) if built != root && self.made.is(built, path) => std::fs::metadata(built.join(path)),
                 meta => meta,
             };
             if let Ok(meta) = meta {
-                found.push(((*path).to_string(), meta.len(), meta.modified().ok()));
+                found.push((path.to_string(), meta.len(), meta.modified().ok()));
             }
         }
         let look = |(path, size, changed): Seen| {

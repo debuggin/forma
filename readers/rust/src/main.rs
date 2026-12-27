@@ -836,12 +836,6 @@ fn in_place(words: &[String]) -> Result<i32> {
     let sort = if given.iter().any(|word| word == "--test") { "-test" } else { "" };
     let to = PathBuf::from(std::env::var(UNITS)?)
         .join(format!("{name}-{}{sort}.tsv", &sha256(main.as_bytes())[..8]));
-    if code != 0 {
-        let mut lines = Lines::default();
-        lines.read(&main, &std::fs::read(source)?);
-        hand_over(&to, &lines.end(&main, false))?;
-        return Ok(code);
-    }
     let mut same: Vec<&String> = vec![];
     let mut rest = given.iter().peekable();
     while let Some(word) = rest.next() {
@@ -855,6 +849,18 @@ fn in_place(words: &[String]) -> Result<i32> {
         } else {
             same.push(word);
         }
+    }
+    // Without the last step, in which other programs have a part, the source alone decides.
+    let is_right = || {
+        let mut run = Command::new(compiler);
+        run.args(&same).args(lints).arg(format!("--emit=metadata={}", to.with_extension("rmeta").display()));
+        run.stdout(Stdio::null()).stderr(Stdio::null()).status().map(|ended| ended.success())
+    };
+    if code != 0 && !is_right()? {
+        let mut lines = Lines::default();
+        lines.read(&main, &std::fs::read(source)?);
+        hand_over(&to, &lines.end(&main, false))?;
+        return Ok(code);
     }
     let print = |tree: &str| {
         let mut run = Command::new(compiler);
@@ -1006,6 +1012,15 @@ fn read(asked: &Asked, unit: &str) -> Result<String> {
     if !wrapper.exists() {
         std::fs::copy(&own, &wrapper)?;
     }
+    // Cargo compiles again what had errors. When it doesn't come to that, they say nothing of now.
+    let told = || -> Result<Vec<(PathBuf, String)>> {
+        let files = std::fs::read_dir(&units)?.map(|file| Ok(file?.path())).collect::<Result<Vec<_>>>()?;
+        let files = files.into_iter().filter(|file| file.extension().is_some_and(|end| end == "tsv"));
+        files.map(|file| Ok((file.clone(), std::fs::read_to_string(file)?))).collect()
+    };
+    for (file, _) in told()?.iter().filter(|(_, lines)| lines.ends_with("\terrors\n")) {
+        std::fs::remove_file(file)?;
+    }
     let mut check = Command::new(&cargo);
     check.args(["check", "--workspace", "--all-targets", "--offline", "--locked", "--quiet"]);
     check.arg("--manifest-path").arg(&manifest).args(&elsewhere).args(&asked.own).current_dir(folder);
@@ -1014,19 +1029,13 @@ fn read(asked: &Asked, unit: &str) -> Result<String> {
         check.env("CARGO_TARGET_DIR", place.join("target"));
     }
     check.env("RUSTC_WORKSPACE_WRAPPER", &wrapper);
-    let told = check.env(ROOT, &asked.root).env(BUILT, &asked.built).env(UNITS, &units).output();
-    let told = told.with_context(|| format!("starting {cargo}"))?;
-    let mut all = vec![];
-    for file in std::fs::read_dir(&units)? {
-        let file = file?.path();
-        if file.extension().is_some_and(|end| end == "tsv") {
-            all.push(std::fs::read_to_string(&file)?);
-        }
-    }
+    let ended = check.env(ROOT, &asked.root).env(BUILT, &asked.built).env(UNITS, &units).output();
+    let ended = ended.with_context(|| format!("starting {cargo}"))?;
+    let mut all: Vec<String> = told()?.into_iter().map(|(_, lines)| lines).collect();
     // Code of ours that doesn't compile has its lines, with errors. When there are none, cargo stopped before it came to
     // our code, and what lies there is from an earlier time.
-    if !told.status.success() && !all.iter().any(|told| told.ends_with("\terrors\n")) {
-        bail!("{}", first_error(&told.stderr));
+    if !ended.status.success() && !all.iter().any(|told| told.ends_with("\terrors\n")) {
+        bail!("{}", first_error(&ended.stderr));
     }
     // A target that is gone leaves its lines behind; its main file is the name of its last line.
     all.retain(|told| {

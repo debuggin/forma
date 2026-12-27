@@ -141,6 +141,15 @@ fn code_that_does_not_compile_is_told_with_errors_and_a_missing_crate_is_a_failu
     std::fs::write(root.join("src/lib.rs"), "fn a() { b() }\n").unwrap();
     let told = read(&root, folder.path()).unwrap();
     assert_eq!(told.last().unwrap()[1..], ["Cargo.toml", "errors"]);
+
+    // The source is right, and a program that is no part of it fails. What the reading before said is no answer to that.
+    std::fs::write(root.join("build.rs"), "fn main() {}\n").unwrap();
+    std::fs::create_dir(root.join(".cargo")).unwrap();
+    std::fs::write(root.join(".cargo/config.toml"), "[build]\nrustflags = [\"-Clinker=nowhere\"]\n").unwrap();
+    let error = read(&root, folder.path()).unwrap_err();
+    assert!(error.starts_with("error: ") && error.contains("nowhere"), "{error}");
+    std::fs::remove_file(root.join("build.rs")).unwrap();
+    std::fs::remove_file(root.join(".cargo/config.toml")).unwrap();
     std::fs::write(root.join("Cargo.toml"), manifest.to_string() + "[dependencies]\nnowhere = \"1\"\n")
         .unwrap();
     let error = read(&root, folder.path()).unwrap_err();

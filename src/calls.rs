@@ -1,7 +1,7 @@
 //! Who calls a function and what it calls, as the compilers know it. This is the one place where it comes into an
 //! answer.
 
-use crate::facts::Trees;
+use crate::facts::Projects;
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -11,13 +11,16 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 /// Set once at the start, when facts are kept.
-pub static TREES: OnceLock<Trees> = OnceLock::new();
+pub static TREES: OnceLock<Projects> = OnceLock::new();
 
 /// The lines on the callers and callees of the function that stands in these lines of a file, or nothing when no
 /// compiler has told of it. `until` is when the question stops to wait for what has changed.
 pub fn calls(file: &Path, first: usize, last: usize, until: Instant) -> Option<String> {
-    match TREES.get()?.of(file) {
-        Ok(facts) => facts?.answer(file, first, last, until),
+    let projects = TREES.get()?;
+    match projects.of(file) {
+        Ok(Some(facts)) => facts.answer(file, first, last, until),
+        Ok(None) if projects.broken.is_empty() => None,
+        Ok(None) => Some(format!("callers and callees are not known: {}\n", projects.broken.join("; "))),
         Err(error) => Some(format!("callers and callees are not known: {error:#}")),
     }
 }
@@ -29,14 +32,17 @@ pub fn tied(file: &Path, lines: &[usize], until: Instant) -> Option<String> {
 
 /// Until when a question that begins now waits for what has changed.
 pub fn until() -> Instant {
-    TREES.get().map_or_else(Instant::now, Trees::until)
+    TREES.get().map_or_else(Instant::now, Projects::until)
 }
 
 /// What was changed in the tree this path is in since a commit, and is used where nothing was changed.
 pub fn check(path: &Path, since: &str) -> Result<String> {
     let until = until();
-    let facts = TREES.get().context("no facts are kept here")?.of(path)?;
-    let facts = facts.with_context(|| format!("{} is in no tree that facts are kept of", path.display()))?;
+    let projects = TREES.get().context("no facts are kept here")?;
+    let facts = projects.of(path)?.with_context(|| {
+        let broken: String = projects.broken.iter().map(|one| format!("; {one}")).collect();
+        format!("{} is in no tree that facts are kept of{broken}", path.display())
+    })?;
     if since.starts_with('-') {
         bail!("'{since}' is no commit");
     }

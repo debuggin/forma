@@ -1,7 +1,7 @@
 //! What is read again when a reader, or what it could not read, has changed. A copy of this program plays the reader: it
 //! tells what stands in the file beside it, and fails while the source says that it is broken.
 
-use forma::facts::{Base, Facts, Language, Places, Reader, Readers, Trees, store::state};
+use forma::facts::{Base, Facts, Language, Places, Projects, Reader, Readers, Trees, store::state};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -34,7 +34,8 @@ fn main() {
     one_that_cannot_be_read_keeps_no_other_from_being_read();
     after_a_replacement_only_the_base_is_read();
     named_folders_have_facts_of_their_own();
-    println!("test result: ok. 5 passed; 0 failed; 0 ignored");
+    each_project_answers_for_itself();
+    println!("test result: ok. 6 passed; 0 failed; 0 ignored");
 }
 
 struct Tree {
@@ -203,7 +204,7 @@ fn after_a_replacement_only_the_base_is_read() {
             folder: folder.clone(),
             readers: vec![tree.reader()],
             names: None,
-            at_once: 1,
+            places: Places::new(1),
             folders: Vec::new(),
             patience: PATIENCE,
         };
@@ -234,7 +235,8 @@ fn named_folders_have_facts_of_their_own() {
     let folder = tree.store.with_file_name("stores");
     let folders = vec![hidden.clone(), far.clone()];
     let (root, readers) = (tree.root.clone(), vec![reader]);
-    let base = Base { root, folder, readers, names: None, at_once: 1, folders, patience: PATIENCE };
+    let base =
+        Base { root, folder, readers, names: None, places: Places::new(1), folders, patience: PATIENCE };
     let trees = Trees::new(base).unwrap();
     let end = Instant::now() + Duration::from_secs(10);
     for folder in [&hidden, &far] {
@@ -256,4 +258,45 @@ fn named_folders_have_facts_of_their_own() {
     assert!(same(trees.of(&nested.join("a.go")).unwrap().unwrap().root(), &nested));
     assert!(same(trees.of(&hidden.join("deep")).unwrap().unwrap().root(), &hidden));
     assert!(trees.of(tree.program.parent().unwrap()).unwrap().is_none(), "nobody has named it");
+}
+
+/// Two projects with the same file, each told of other callers, and one that lies in the folder of the first.
+fn each_project_answers_for_itself() {
+    let (one, two) = (Tree::new(SOURCE), Tree::new(SOURCE));
+    one.tells(&(WORK.to_string() + USER));
+    two.tells(WORK);
+    let places = Places::new(4);
+    let inside = Tree::new(SOURCE);
+    inside.tells(WORK);
+    let within = one.root.join("within");
+    std::fs::rename(&inside.root, &within).unwrap();
+    let open = |tree: &Tree, root: &Path| {
+        Trees::new(Base {
+            root: root.to_path_buf(),
+            folder: tree.store.with_file_name("stores"),
+            readers: vec![tree.reader()],
+            names: None,
+            places: places.clone(),
+            folders: Vec::new(),
+            patience: PATIENCE,
+        })
+        .unwrap()
+    };
+    let open = vec![open(&one, &one.root), open(&two, &two.root), open(&inside, &within)];
+    let projects = Projects { open, ..Projects::default() };
+    let asked =
+        [(&one.root, "called by 1"), (&two.root, "called by nothing"), (&within, "called by nothing")];
+    std::thread::scope(|scope| {
+        for (root, says) in asked {
+            let facts = projects.of(&root.join("a.go")).unwrap().unwrap();
+            assert_eq!(facts.root(), Facts::root(&projects.of(root).unwrap().unwrap()));
+            scope.spawn(move || until(&facts, root, says));
+        }
+    });
+    for (root, says) in asked {
+        let facts = projects.of(&root.join("a.go")).unwrap().unwrap();
+        let answer = facts.answer(&root.join("a.go"), 2, 2, Instant::now() + PATIENCE).unwrap();
+        assert!(answer.contains(says), "{answer}");
+    }
+    assert!(projects.of(two.root.parent().unwrap()).unwrap().is_none(), "it is in no project");
 }

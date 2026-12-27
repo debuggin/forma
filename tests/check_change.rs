@@ -2,7 +2,7 @@
 
 use forma::calls::TREES;
 use forma::facts::{
-    Base, Language, Reader, Trees,
+    Base, Language, Places, Projects, Reader, Trees,
     store::{Store, state},
 };
 use forma::tools::{call, tools};
@@ -76,12 +76,12 @@ fn a_change_names_the_caller_it_did_not_touch() {
             environment: Vec::new(),
         }],
         names: None,
-        at_once: 1,
+        places: Places::new(1),
         folders: folders.clone(),
         patience: Duration::from_secs(20),
     };
     assert!(!tools().iter().any(|tool| tool.name == "check_change"), "without facts there is no such tool");
-    assert!(TREES.set(Trees::new(base).unwrap()).is_ok());
+    assert!(TREES.set(Projects { open: vec![Trees::new(base).unwrap()], ..Projects::default() }).is_ok());
 
     let ask = |args: serde_json::Value| {
         call("check_change", args.as_object().unwrap(), &AtomicBool::new(false))

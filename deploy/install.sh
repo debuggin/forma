@@ -1,16 +1,17 @@
 #!/bin/sh
 # Puts Forma into every agent on this machine, with its hook: each account of Claude Code, Codex and
 # Antigravity, on Windows, Linux and macOS.
-#   export FORMA_CREDENTIALS=<folder> FORMA_PROGRAM=<the program forma>
 #   sh install.sh [show]      says what would change, and changes nothing
 #   sh install.sh put         changes it, then makes each agent call the server
 #   sh install.sh out         takes it out again
 #   sh install.sh ask         only makes each agent call
-# The folder is the one that run.sh takes. A server whose entries go when this one comes is named after the first word:
+# FORMA_CREDENTIALS names the folder that run.sh takes, ~/.forma when it is not set, and FORMA_PROGRAM the program, which
+# lies there when it is not set. A server whose entries go when this one comes is named after the first word:
 # sh install.sh put <its name>. Run it where the agents run.
 # The program that does it is agents.py beside this file, which knows no server by itself.
 set -eu
-: "${FORMA_CREDENTIALS:?name the folder with token.txt}" "${FORMA_PROGRAM:?name the program forma}"
+FORMA_CREDENTIALS=${FORMA_CREDENTIALS:-$HOME/.forma}
+FORMA_PROGRAM=${FORMA_PROGRAM:-$FORMA_CREDENTIALS/forma}
 # A folder as every program knows it: the shell of Git on Windows has a form of its own.
 whole() {
   (cd "$1" && { pwd -W 2>/dev/null || pwd; })

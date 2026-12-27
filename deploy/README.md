@@ -7,16 +7,26 @@ or newer. Nobody has tried them on macOS yet.
 
 | Script | What it does |
 |---|---|
-| `build.sh FOLDER` | Builds the server and the readers into a program folder |
-| `run.sh PROGRAM [anew]` | Starts the server unless it is already running, and installs anything new that `build.sh` has built |
+| `build.sh [FOLDER]` | Builds the server and the readers into a program folder |
+| `run.sh [PROGRAM] [anew]` | Starts the server unless it is already running, and installs anything new that `build.sh` has built |
 | `install.sh show\|put\|out\|ask` | Registers the server with every agent on this machine, together with its hook, or removes them |
 
 The other files here are used by these three scripts.
 
-| Environment variable | Used by | What it points to |
-|---|---|---|
-| `FORMA_CREDENTIALS` | `run.sh`, `install.sh` | The folder containing `token.txt` and `forma.env`; keep it outside any repository |
-| `FORMA_PROGRAM` | `install.sh` | The `forma` program in the program folder |
+Unless you say otherwise, Forma lives in `.forma` in your home directory, on every system:
+
+| In `~/.forma` | What it is |
+|---|---|
+| `token.txt` | The secret that every request has to carry. You provide it |
+| `projects` | A file for each project whose code Forma should know. You write them |
+| `forma.env` | Other settings, optional |
+| `forma`, `forma-rust` and so on | The programs that `build.sh` built |
+| `stores` | What the readers have found. It can always be regenerated |
+| `forma.log`, `forma.pid`, `forma.lock` | Written while the server runs |
+
+To keep it elsewhere, set `FORMA_CREDENTIALS` to another folder outside any repository, whenever you use `run.sh` or
+`install.sh`. If the programs are to lie in a folder of their own, give that folder to `build.sh`, the program in it to
+`run.sh`, and set `FORMA_PROGRAM` to that program for `install.sh`.
 
 Run everything on the system where the agents and the code are. If your agents run on Windows, that means Windows, even
 if Docker and much else runs in WSL.
@@ -24,10 +34,10 @@ if Docker and much else runs in WSL.
 ## Build
 
 ```sh
-sh build.sh <the folder of programs>
+sh build.sh
 ```
 
-The program folder must be outside the clone. Windows can't replace a program while it is running, so newly built
+Windows can't replace a program while it is running, so newly built
 programs wait in a subfolder named `new` until `run.sh` installs them. Each reader is built only if its compiler is in
 the PATH; for every reader that is skipped, a line of output says what is missing. The server works without it, and its
 answers say what it doesn't know.
@@ -44,54 +54,60 @@ The build tools also honour their own environment variables, such as `CMAKE_GENE
 
 ## Settings
 
-The folder in `FORMA_CREDENTIALS` holds two files that you provide. `token.txt` contains the secret that every request
-has to carry. `forma.env` contains all other settings, one per line, and is optional:
+Each project has a file of its own in `~/.forma/projects`, such as `harbour.json`:
 
+```json
+{
+  "built": "/home/me/harbour",
+  "folders": ["/home/me/scripts"],
+  "readers": {
+    "cpp": { "program": "/home/me/.forma/forma-cpp", "commands": "/home/me/harbour/build" },
+    "lua": { "program": "/home/me/.forma/forma-lua" }
+  }
+}
 ```
-FORMA_BUILT=/home/me/harbour
-FORMA_STORES=/home/me/forma-settings/stores
-FORMA_READERS=/home/me/forma-settings/readers.json
-FORMA_CPP=/home/me/forma-programs/forma-cpp
-FORMA_COMMANDS=${FORMA_BUILT}/build
-```
-
-Paths must be absolute, on Windows in the form `C:/Users/me/harbour`; `~` is not expanded. `${NAME}` refers to a value
-set on an earlier line.
 
 | Name | Meaning |
 |---|---|
-| `FORMA_LISTEN` | The address to listen on; defaults to `127.0.0.1:8771` |
-| `FORMA_BUILT` | The repository whose code Forma should know, given as the working tree in which you build it. All other worktrees of that repository are covered as well. Without this setting, the server only searches and knows no callers |
-| `FORMA_STORES` | A folder for what the readers have found. Required with `FORMA_BUILT`; its contents can always be regenerated |
-| `FORMA_READERS` | The file that lists the readers; its format is described in [readers/README.md](../readers/README.md#setting-them-up) |
-| `FORMA_CPP`, `FORMA_COMMANDS` | The C and C++ reader, and the folder containing the build's `compile_commands.json`; set both or neither |
-| `FORMA_FOLDERS` | Additional folders whose Lua, Python and shell, PowerShell and batch scripts should be read, separated by `:`, or by `;` on Windows |
+| `built` | The repository, given as the working tree in which you build it. All other worktrees of that repository are covered as well |
+| `readers` | The program for each language; [readers/README.md](../readers/README.md#setting-them-up) describes them |
+| `folders` | Optional: additional folders whose Lua, Python and shell, PowerShell and batch scripts should be read |
+
+Paths must be absolute, on Windows in the form `C:/Users/me/harbour`; `~` is not expanded.
+
+Projects know nothing of each other. The path in a query decides which project answers, and the answer contains nothing
+from the others. Only the number of readers that run at once is shared, so that several projects together don't use more
+of the machine than one. If a project can't be opened, for example because its folder is gone, `run.sh` and the answers
+in that project say so, and the others work as usual.
+
+`forma.env` contains one setting per line, such as `FORMA_LISTEN=127.0.0.1:8780`, the address to listen on, which
+defaults to `127.0.0.1:8771`. Anything else you put there goes into the environment of the server and its readers.
+`${NAME}` refers to a value set on an earlier line.
 
 The server keeps what it knows about a worktree in memory, from the first query about it until the worktree is deleted
 or the server stops. For a large C++ codebase that is about 0.35 GB per worktree; twenty of them took 7.5 GB.
 
 The build's `compile_commands.json` applies to all worktrees, and changes to it are picked up at the next query. A new
-C++ source file in a second worktree is therefore known only once the build of the tree in `FORMA_BUILT` lists it.
+C++ source file in a second worktree is therefore known only once the build of the tree in `built` lists it.
 
 For C#, the reader has to be told once how the projects are built. Do this after restoring them:
 
 ```sh
-<the folder of programs>/forma-csharp/forma-csharp commands <the working tree> <a folder>
+~/.forma/forma-csharp/forma-csharp commands <the working tree> <a folder>
 ```
 
-The last argument is the folder given as `commands` in `readers.json`. Run the command again whenever the way the
+The last argument is the folder given as `commands` in the project's file. Run the command again whenever the way the
 projects are built has changed.
 
-After changing any setting, restart the server with `sh run.sh <the folder of programs>/forma anew`. This also applies
-when you point `FORMA_BUILT` at another working tree, and whatever is identical in both isn't read a second time. If you
-want to change the address, do so before running `install.sh put`, or run `put` again afterwards, because the agents
-store the address in their own settings.
+After adding a project or changing any setting, restart the server with `sh run.sh anew`. When you point `built` at
+another working tree, whatever is identical in both isn't read a second time. If you want to change the address, do so
+before running `install.sh put`, or run `put` again afterwards, because the agents store the address in their own
+settings.
 
 ## Start
 
 ```sh
-export FORMA_CREDENTIALS=<the folder with token.txt>
-sh run.sh <the folder of programs>/forma
+sh run.sh
 ```
 
 If the script prints nothing, the server is up and answering. It has no window, runs at normal priority, and keeps
@@ -99,8 +115,8 @@ running after the shell that started it closes. Two files then appear next to th
 output, and `forma.pid`, with its process ID. To stop the server, end that process; its readers end with it:
 
 ```sh
-kill "$(cat "$FORMA_CREDENTIALS/forma.pid")"                       # Linux
-taskkill //F //PID "$(cat "$FORMA_CREDENTIALS/forma.pid")"         # Windows, in the shell of Git, whose kill doesn't know it
+kill "$(cat ~/.forma/forma.pid)"                  # Linux
+taskkill //F //PID "$(cat ~/.forma/forma.pid)"    # Windows, in the shell of Git, whose kill doesn't know it
 ```
 
 To install a new version, run `build.sh` and then `run.sh`. The running server finishes the requests it has already
@@ -111,7 +127,6 @@ folder named `failed`.
 ## Put it into the agents
 
 ```sh
-export FORMA_CREDENTIALS=<the folder with token.txt> FORMA_PROGRAM=<the folder of programs>/forma
 sh install.sh            # says what would change in which file, and changes nothing
 sh install.sh put        # changes it, then has each agent call the server and says which was answered
 sh install.sh ask        # only has each agent call
@@ -139,8 +154,8 @@ entries; `out` does not bring them back.
 
 Each agent also gets a hook, `hooks/forma_start.py`. Nothing starts Forma when the machine boots, so the hook starts
 the server at the beginning of a session if it isn't running yet. If the server can't start, the agent is told so, along
-with the reason, and the session continues. The hook stores the absolute paths of this clone and of the program folder,
-so run `put` again if you move either of them. Codex runs a new or changed hook only after you have looked at it there
+with the reason, and the session continues. The hook stores the absolute paths of this clone and of `~/.forma`, so run
+`put` again if you move either of them. Codex runs a new or changed hook only after you have looked at it there
 with `/hooks`.
 
 ### The first session after a reboot

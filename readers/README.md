@@ -21,11 +21,12 @@ written in Rust.
 
 ## Setting them up
 
-The C++ reader and the folder of its compilation database are set with `FORMA_CPP` and `FORMA_COMMANDS`. All other
-readers are listed in the file that `FORMA_READERS` points to. A language that isn't listed there is not read:
+Each project lists its readers in its file in `~/.forma/projects`, under `readers`; [deploy/README.md](../deploy/README.md#settings)
+describes the rest of that file. A language that isn't listed is not read. This is what can stand there:
 
 ```json
 {
+  "cpp": { "program": "/opt/forma/forma-cpp", "commands": "/home/me/harbour/build" },
   "go": { "program": "/opt/forma/forma-go", "environment": { "PATH": "/opt/go/bin:/usr/bin" } },
   "csharp": { "program": "/opt/forma/forma-csharp", "commands": "/var/forma/csharp", "arguments": ["--others", "third_party"] },
   "rust": { "program": "/opt/forma/forma-rust", "arguments": ["--all-features"] },
@@ -39,20 +40,20 @@ readers are listed in the file that `FORMA_READERS` points to. A language that i
 ```
 
 - `program` is required.
-- `commands` applies only to C# and is the folder containing its `compile_commands.json`.
+- `commands` applies only to C++ and C#, which need it, and is the folder containing their `compile_commands.json`.
 - `arguments` are passed on to the reader; each reader's README describes the ones it accepts.
 - `environment` is added to the environment of the server.
 - `file` applies only to `names` and is the path of its names file within the working tree. If git ignores that file,
-  the copy in the tree named by `FORMA_BUILT` applies to all worktrees.
+  the copy in the tree named by `built` applies to all worktrees.
 
 Answers never wait for the `names` reader. They use its last results and say what has changed since, while a new run
 proceeds in the background.
 
 No reader fetches anything from the network.
 
-`FORMA_FOLDERS` lists additional folders, separated by `:`, or by `;` on Windows, whose Lua, Python and shell,
-PowerShell and batch scripts are read too. Such a folder can be a separate repository, a folder outside any repository,
-or one that git ignores in the tree named by `FORMA_BUILT`. Each has its own set of facts.
+`folders` in the project's file lists additional folders whose Lua, Python and shell, PowerShell and batch scripts are
+read too. Such a folder can be a separate repository, a folder outside any repository,
+or one that git ignores in the tree named by `built`. Each has its own set of facts.
 
 ## How the server calls one
 

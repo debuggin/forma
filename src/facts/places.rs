@@ -49,6 +49,11 @@ impl Places {
         Self { all: all.max(1), taken: Arc::default(), readings: Arc::default() }
     }
 
+    /// The same places for another project. What is being read stays apart, for two of them can call a unit the same.
+    pub(super) fn apart(&self) -> Self {
+        Self { readings: Arc::default(), ..self.clone() }
+    }
+
     /// A place, if one is free. What nobody waits for leaves a quarter of them to the others.
     pub(super) fn take(&self, first: bool) -> Option<Place> {
         let most = if first { self.all } else { self.all - self.all / 4 };

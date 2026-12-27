@@ -54,44 +54,42 @@ On Windows, run all of these commands in Git Bash:
 ```sh
 git clone https://github.com/debuggin/forma.git && cd forma
 
-sh deploy/build.sh ~/forma-programs                     # takes several minutes
-
-export FORMA_CREDENTIALS=~/forma-settings               # outside any repository
-mkdir "$FORMA_CREDENTIALS"
-openssl rand -hex 32 > "$FORMA_CREDENTIALS/token.txt"
-sh deploy/run.sh ~/forma-programs/forma
+sh deploy/build.sh                             # takes several minutes
+openssl rand -hex 32 > ~/.forma/token.txt
+sh deploy/run.sh
 ```
+
+Everything ends up in `.forma` in your home directory, on every system: the programs, the token, your settings and what
+Forma knows about your code. If you want it elsewhere, [deploy/README.md](deploy/README.md) says how.
 
 `run.sh` starts the server in the background and returns as soon as it is up. If it prints nothing, it worked; otherwise
 it tells you what went wrong, and the server's own output is in `forma.log`, next to the token. The server keeps running
-when you close the shell. In a new shell, set `FORMA_CREDENTIALS` again before you use these scripts.
+when you close the shell.
 
 The server listens on `http://127.0.0.1:8771/mcp`. If that port is taken, create a file named `forma.env` next to the
 token with a line such as `FORMA_LISTEN=127.0.0.1:8780`, and start it again. Keep the token safe, because anyone who has
 it can read every file the server can read.
 
-### Add your repository
+### Add your projects
 
-At this point, `grep` and `ast_grep` already work on any folder. To get callers as well, tell Forma which repository to
-analyse, where to store the results, and which program to use for each language. These programs are called readers, and
-`build.sh` has already built the one for Rust. For `harbour`, add these lines to `forma.env`, next to the token; if the
-file isn't there yet, create it:
-
-```
-FORMA_BUILT=/home/me/harbour
-FORMA_STORES=/home/me/forma-settings/stores
-FORMA_READERS=/home/me/forma-settings/readers.json
-```
-
-Paths must be absolute; on Windows they look like `C:/Users/me/harbour`. Forma creates the `stores` folder itself, but
-you have to write `readers.json`:
+At this point, `grep` and `ast_grep` already work on any folder. To get callers as well, give each project a file in
+`~/.forma/projects`. The name of the file is up to you. For `harbour`, `~/.forma/projects/harbour.json` looks like this:
 
 ```json
-{ "rust": { "program": "/home/me/forma-programs/forma-rust" } }
+{
+  "built": "/home/me/harbour",
+  "readers": { "rust": { "program": "/home/me/.forma/forma-rust" } }
+}
 ```
 
-A Rust repository needs a `Cargo.lock`, and `cargo` must be in the PATH of the shell that starts the server.
-[readers/README.md](readers/README.md) covers the other languages.
+`built` is the repository, and `readers` says which program analyses which language. These programs are called readers,
+and `build.sh` has already built the one for Rust. Paths must be absolute; on Windows they look like
+`C:/Users/me/harbour`. A Rust repository needs a `Cargo.lock`, and `cargo` must be in the PATH of the shell that starts
+the server. [readers/README.md](readers/README.md) covers the other languages.
+
+You can add as many projects as you like, and each gets an index of its own. The path an agent searches decides which
+one answers, so an agent working in one project can look something up in another by naming its path, and otherwise never
+hears of it.
 
 ### Connect your agents
 
@@ -101,8 +99,7 @@ the server if it isn't running. It then starts each one once, on the account you
 send a small request to check the connection:
 
 ```sh
-sh deploy/run.sh ~/forma-programs/forma anew
-export FORMA_PROGRAM=~/forma-programs/forma
+sh deploy/run.sh anew
 sh deploy/install.sh put          # to preview the changes, use show instead of put
 ```
 
@@ -178,7 +175,7 @@ number. It can still ignore it, but at least now it has to do it on purpose.
 |---|---|
 | `grep` | Searches all text files for a regular expression, with the same hits as `rg --engine auto` in ripgrep 16.0.0 |
 | `ast_grep` | Searches the files of one language for a syntax pattern, with the same hits as `ast-grep run` 0.51.3, except that `.h` files also count as C++ |
-| `check_change` | Lists changed functions, types and fields that are still used by code the edit didn't touch. Available only when `FORMA_BUILT` is set |
+| `check_change` | Lists changed functions, types and fields that are still used by code the edit didn't touch. Available only when there is a project in `~/.forma/projects` |
 
 Agents get the full list of arguments from the server through MCP. Two things may surprise you: paths must be absolute,
 because the server can't know which folder an agent is working in, and `check_change` can compare with any commit, not

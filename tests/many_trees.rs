@@ -2,7 +2,7 @@
 //! of them when the server is killed. This program is its own reader and its own server, so it runs on every system.
 
 use forma::calls::TREES as TREES_KEPT;
-use forma::facts::{Base, Facts, Language, Reader, Trees, store::state};
+use forma::facts::{Base, Facts, Language, Places, Projects, Reader, Trees, store::state};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
@@ -144,7 +144,7 @@ impl World {
                 environment: Vec::new(),
             }],
             names: None,
-            at_once: AT_ONCE,
+            places: Places::new(AT_ONCE),
             folders: Vec::new(),
             patience: PATIENCE,
         })
@@ -327,8 +327,8 @@ fn built() {
 
 fn patient() {
     let world = World::new();
-    assert!(TREES_KEPT.set(world.trees()).is_ok());
-    world.all_read(TREES_KEPT.get().unwrap());
+    assert!(TREES_KEPT.set(Projects { open: vec![world.trees()], ..Projects::default() }).is_ok());
+    world.all_read(&TREES_KEPT.get().unwrap().open[0]);
     std::fs::write(world.folder.join("slow"), "").unwrap();
     let header = "int base() {\n}\n\nint more() {\n}\n\nint last() {\n}\n";
     std::fs::write(world.tree(0).join("a.h"), header).unwrap();

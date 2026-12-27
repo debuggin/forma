@@ -17,8 +17,8 @@ pub struct Base {
     pub readers: Vec<Reader>,
     /// The one that reads names, with the file of the tree that says what the project's interfaces are called.
     pub names: Option<(Reader, String)>,
-    /// So many readers at once, for all trees together.
-    pub at_once: usize,
+    /// How many readers run at once, for all trees of all projects together.
+    pub places: Places,
     /// Folders beside it whose code needs no build, as scripts: in git or not, and also where git ignores them.
     pub folders: Vec<PathBuf>,
     /// A question waits this long at most for what has changed.
@@ -47,6 +47,26 @@ impl Home {
     }
 }
 
+/// The projects of a server. Each has facts of its own, and the path that is asked about decides which one answers.
+#[derive(Default)]
+pub struct Projects {
+    pub open: Vec<Trees>,
+    /// Those that could not be opened, each with why. They are named where nothing is known, and hold up no other.
+    pub broken: Vec<String>,
+}
+
+impl Projects {
+    /// The facts on the tree or named folder a file is in. None when it is in no project.
+    pub fn of(&self, file: &Path) -> Result<Option<Arc<Facts>>> {
+        self.open.iter().find_map(|trees| trees.of(file).transpose()).transpose()
+    }
+
+    /// Until when a question that begins now waits for what has changed. It is the same for all of them.
+    pub fn until(&self) -> Instant {
+        self.open.first().map_or_else(Instant::now, Trees::until)
+    }
+}
+
 pub struct Trees {
     base: Base,
     /// The tree that was built comes first.
@@ -72,7 +92,7 @@ impl Trees {
             let own = base.folder.join(name(&root));
             homes.push(Home::new(root, repository, &own, STORE)?);
         }
-        let places = Places::new(base.at_once);
+        let places = base.places.apart();
         Ok(Self { base, homes, places, open: Mutex::default() })
     }
 

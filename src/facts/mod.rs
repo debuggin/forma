@@ -24,7 +24,7 @@ pub use graph::Graph;
 pub use language::{LANGUAGES, Language, Reader};
 pub use places::Places;
 pub use reader::Readers;
-pub use trees::{Base, Trees};
+pub use trees::{Base, Projects, Trees};
 
 use crate::holders;
 use anyhow::Result;

@@ -2,8 +2,8 @@
 
   python forma_start.py PROGRAM FOLDER [session [antigravity]|anew]
 
-FOLDER holds token.txt and, when something is to be set, forma.env with lines NAME=value. It gets forma.log, forma.pid and
-forma.lock. The settings lie in the file and not in the environment, so that the server is the same whoever starts it.
+FOLDER holds token.txt, projects with a file for each project whose code is to be known and, when something else is to be
+set, forma.env with lines NAME=value. It gets stores, forma.log, forma.pid and forma.lock. The settings lie in the file and not in the environment, so that the server is the same whoever starts it.
 
 run.sh runs this. When there is a folder `new` beside the program, as build.py makes it, or with the word anew, the running
 server first answers what it was asked and ends, what is new takes its place, and the server starts again. When the new one
@@ -51,7 +51,8 @@ def path_of_compilers(path):
 def settings(folder):
     """The environment of the server: what forma.env says goes before what is set already. ${NAME} in a value is one that
     a line above has set."""
-    found = {"FORMA_LISTEN": "127.0.0.1:8771"} | dict(os.environ)
+    found = {"FORMA_LISTEN": "127.0.0.1:8771"}
+    found |= {"FORMA_PROJECTS": str(folder / "projects"), "FORMA_STORES": str(folder / "stores")} | dict(os.environ)
     file = folder / "forma.env"
     if file.exists():
         for line in file.read_text("utf-8").splitlines():
@@ -163,6 +164,9 @@ def start(program, folder, env, url):
         return answers(url)
 
     wait_until(answers_now, f"no answer at {url} after {PATIENCE} seconds")
+    for line in log.read_bytes()[begun:].decode("utf-8", "replace").splitlines():
+        if "could not be opened" in line:
+            print(f"run: {line[line.index('the project in') :]}", file=sys.stderr)
 
 
 def stop(program, folder, url):

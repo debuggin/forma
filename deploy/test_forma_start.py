@@ -38,10 +38,10 @@ class Settings(unittest.TestCase):
         self.assertEqual([Path(one).name for one in found.split(os.pathsep)], ["tools", "compiler"])
 
     def test_the_file_goes_before_the_environment(self):
-        (self.folder / "forma.env").write_text("# of mine\nFORMA_BUILT=/a\nFORMA_COMMANDS=${FORMA_BUILT}/b\n", "utf-8")
-        with mock.patch.dict(os.environ, FORMA_BUILT="/other"):
+        (self.folder / "forma.env").write_text("# of mine\nFORMA_PROJECTS=/a\nFORMA_STORES=${FORMA_PROJECTS}/b\n", "utf-8")
+        with mock.patch.dict(os.environ, FORMA_PROJECTS="/other"):
             found = forma_start.settings(self.folder)
-        self.assertEqual((found["FORMA_BUILT"], found["FORMA_COMMANDS"]), ("/a", "/a/b"))
+        self.assertEqual((found["FORMA_PROJECTS"], found["FORMA_STORES"]), ("/a", "/a/b"))
         self.assertEqual((found["FORMA_TOKEN"], found["FORMA_LISTEN"]), ("secret", "127.0.0.1:8771"))
 
 

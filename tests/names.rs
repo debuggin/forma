@@ -3,7 +3,7 @@
 
 use forma::calls::TREES;
 use forma::facts::{
-    Base, Language, Reader, Trees,
+    Base, Language, Places, Projects, Reader, Trees,
     store::{Store, state},
 };
 use forma::tools::call;
@@ -41,7 +41,7 @@ fn main() {
     }
     let tree = Tree::new();
     tree.tells(&tree.root, HOST, "ring");
-    assert!(TREES.set(tree.trees()).is_ok());
+    assert!(TREES.set(Projects { open: vec![tree.trees()], ..Projects::default() }).is_ok());
     nobody_waits_for_the_first_reading(&tree);
     a_function_is_told_with_who_uses_it_by_name(&tree);
     a_function_is_told_with_what_it_uses_by_name(&tree);
@@ -136,7 +136,7 @@ impl Tree {
             folder: stores,
             readers: Vec::new(),
             names,
-            at_once: 1,
+            places: Places::new(1),
             folders: Vec::new(),
             patience: PATIENCE,
         })

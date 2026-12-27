@@ -54,8 +54,8 @@ own.
 <folder>] [arguments]`. The C++ reader has a form of its own.
 
 - `--root` is the working tree that is asked about. What only a build makes and git leaves out is taken from `--built`.
-- It writes to `--out` only when all units are read. When it can't, it ends with another code than 0 and says why in one
-  line on stderr; that line comes into the answer.
+- It writes to `--out` what it could read. When something is missing from it, it ends with another code than 0 and says on
+  stderr `<unit>: <why>` for each unit that it couldn't read; that comes into the answer.
 - It names every file whose change could change what it tells, also one that it looked for and did not find, and every
   source in its unit's folder that no build takes.
 
@@ -70,4 +70,4 @@ code: every call the compiler writes must be told, and none that it does not wri
 | C# | `cargo test --test csharp -- --ignored`, with `FORMA_CSHARP`, and `dotnet` in the PATH |
 | Go | `go test` in `readers/go` |
 | Python | `cargo test -p forma-python -- --ignored`, with `FORMA_PYREFLY`, and Python in the PATH: there the code runs |
-| Rust, Lua, names | `cargo test --workspace` |
+| Rust, Lua, shell, names | `cargo test --workspace` |

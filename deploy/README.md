@@ -65,6 +65,12 @@ Paths are whole, on Windows like `C:/Users/me/harbour`; `~` means nothing here. 
 | `FORMA_CPP`, `FORMA_COMMANDS` | The reader of C and C++, and the folder with the build's `compile_commands.json`; both or neither |
 | `FORMA_FOLDERS` | More folders whose Lua, Python and scripts are read, parted with `:`, on Windows with `;` |
 
+The server keeps what it knows of a working tree in memory from the first question about it until that tree is deleted or the
+server ends. With a large C++ code base that is about 0.35 GB for each tree, so twenty of them took 7.5 GB.
+
+The build's `compile_commands.json` counts for all working trees, and a change of it is seen at the next question. A new C++
+source in a second working tree is therefore known once the build of the tree in `FORMA_BUILT` lists it.
+
 For C# the reader has to be told once how the projects are built, after they were restored:
 
 ```sh

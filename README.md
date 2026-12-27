@@ -219,14 +219,18 @@ What is tied by a name is told apart from what the compiler knows. When somethin
 |---|---|
 | `not settled` | A place that could be a use, and no compiler can say |
 | `not seen` | A place that no build takes, or that stands in lines this build leaves out |
-| `not read yet` | A file has changed and is being read; ask again in a moment. What follows `without that` rests on the rest |
+| `not read yet` | A file has changed and is being read; ask again in a moment |
+| `not looked at` | Another program holds the file, so what was last known of it counts until it is free |
+| `not read as it is now` | The reader couldn't read this part and says why, such as a missing `Cargo.lock`. The other parts are read |
 | `with errors for the compiler` | A changed file doesn't compile now, so what is new in it isn't known |
-| `not read as it is now` | The reader couldn't read it, with the reason, such as a module that doesn't compile |
 
-An edited file is read anew at the next question, and so are a new one and a source whose compiler flags have changed. In the
-middle of a change much doesn't compile, and a compiler says little of a call that no longer fits. So what a source told
-when it last compiled is kept until it compiles again: after a new signature `check_change` still names the callers, with
-the words `as it was before the change`. The same goes for a function that you have deleted, alone or with its file.
+What is known all the same comes after `without that,`.
+
+An edited file is read anew at the next question, and so is a new one, or one whose compiler flags have changed. In the
+middle of a change much doesn't compile, and a compiler says little of a call that no longer fits. So Forma keeps what it
+knew when the code last compiled. Give `price` one more parameter, or delete it, alone or with its file, and `check_change`
+still names who calls it, and says that this is `as it was`, before the change or when it was last read. Only code that has
+not compiled since Forma first saw it has nothing to go back to.
 
 One server serves one repository in this way, with all its working trees, and the folders of scripts you name. Each working
 tree has its own facts, and what is the same in two is read once.
@@ -240,8 +244,9 @@ in the answer as not known, and the others go on.
 ## Build and test
 
 `cargo test --workspace --locked` runs all tests that need nothing but Rust, a C compiler and Git;
-[readers/README.md](readers/README.md#tests) has those that need another compiler. `cargo clippy --workspace --all-targets
---locked -- -D warnings` and `cargo fmt --check` have to be clean.
+[readers/README.md](readers/README.md#tests) has those that need another compiler, and `python deploy/test_forma_start.py`
+tests how the server is started. `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo fmt --check`
+have to be clean.
 
 ## Origin and licence
 

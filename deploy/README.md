@@ -126,12 +126,15 @@ agent is logged in with. All agents share one token, since Forma only reads.
 The server and its token are written into each agent's own settings: `.claude.json` and `settings.json` for Claude Code,
 `~/.codex/config.toml` for Codex and `~/.gemini/config/mcp_config.json` for Antigravity. Everything else in these files
 is left as it was, and if the script doesn't recognise the structure of a file, it leaves that file alone and says why.
-Before changing a file for the first time it saves a copy as `<file>.before-forma`, which `out` deletes once the file is
-back to its original content.
+
+Before changing a file for the first time it saves a copy as `<file>.before-forma`. `out` takes the entries out of the
+file and then deletes the copy, even if the file has been changed by others in the meantime. If other servers were
+installed with the same installer, their copies may contain Forma's entries as well; the script updates or removes those
+too, so no old token stays behind in a copy.
 
 Run `put` again whenever the token changes, and restart sessions that are already running so that they pick up the
 change. If this server replaces another MCP server, `sh install.sh put <name of that server>` also removes that server's
-entries.
+entries; `out` does not bring them back.
 
 Claude Code also gets a hook, `hooks/forma_start.py`. Nothing starts Forma when the machine boots, so the hook starts
 the server at the beginning of a session if it isn't running yet. If the server can't start, the agent is told so, along

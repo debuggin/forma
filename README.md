@@ -32,11 +32,12 @@ openssl rand -hex 32 > "$FORMA_CREDENTIALS/token.txt"
 sh deploy/run.sh ~/forma-programs/forma
 ```
 
-It listens on `http://127.0.0.1:8771/mcp`, and the two searches work already, on any folder. Whoever has the token can read
-every file that the server can, so look after it.
+It listens on `http://127.0.0.1:8771/mcp`, and the two searches work already, on any folder. If something else has that port,
+put a line like `FORMA_LISTEN=127.0.0.1:8780` into a file `forma.env` beside the token before the first start. Whoever has
+the token can read every file that the server can, so look after it.
 
 Who calls whom needs a word about your code: which repository it is, and which compilers to ask. For a repository `harbour`
-in Rust that is a file `forma.env` beside the token, with whole paths, on Windows like `C:/Users/me/harbour`:
+in Rust that is in the same `forma.env`, with whole paths, on Windows like `C:/Users/me/harbour`:
 
 ```
 FORMA_BUILT=/home/me/harbour
@@ -50,6 +51,7 @@ and the file `readers.json` that it names:
 { "rust": { "program": "/home/me/forma-programs/forma-rust" } }
 ```
 
+Rust needs a `Cargo.lock` in the repository, and `cargo` in the PATH of the shell that starts the server.
 [readers/README.md](readers/README.md) has the other languages. Then start the server anew with that, and put it into Claude
 Code, Codex and Antigravity:
 
@@ -57,6 +59,15 @@ Code, Codex and Antigravity:
 sh deploy/run.sh ~/forma-programs/forma anew
 export FORMA_PROGRAM=~/forma-programs/forma
 sh deploy/install.sh put          # show in place of put only says what it would change
+```
+
+At the end `put` starts each of these agents once, with a small request on the account it is logged in with, to see that it
+gets an answer. Any other client brings the token with every request, as `Authorization: Bearer <token>`. To set up Claude
+Code by hand, for one project, write this into the file `.mcp.json` in its folder:
+
+```json
+{ "mcpServers": { "forma": { "type": "http", "url": "http://127.0.0.1:8771/mcp",
+    "headers": { "Authorization": "Bearer <token>" } } } }
 ```
 
 There is nothing to tell the agents. They search as they always do. Say one of them is to lower what a child pays for the
@@ -75,8 +86,9 @@ called by 2:
 a change reaches 3 functions: src 3
 ```
 
-The other one is for freight, and none of its callers stand here. When the new price is in, `check_change` says what nobody
-has looked at:
+The other `price` is for freight. It comes in the same answer, with its own caller below it, and the two are never mixed up.
+When the new price is in, `check_change` compares the files with the last commit, or with the one named in `since`, and says
+what nobody has looked at:
 
 ```
 changed: 1 functions, types and fields; 1 of them are used where nothing is changed
@@ -100,10 +112,10 @@ Now, we did have a tool that knew who uses what. It had a graph of the whole cod
 grep. They have always grepped, and you can put something better beside it for as long as you like. It was also thirteen days
 behind the code, so they had a point.
 
-We did the obvious thing and looked for a better graph. We found one that read code well. Then we drew sixty of its
-calls to names that more than one function has, and forty-one of them led to the wrong function. It went like this:
-here is a call of `price`, there are three functions called `price`, so one of them gets it. We wrote it all up properly,
-what was right how often, where it was good enough, and what could be better. The answer was one line.
+We did the obvious thing and looked for a better graph. We found one that read code well. Then we checked sixty
+of its calls, all to names that more than one function has, and forty-one led to the wrong function. It went like this: here
+is a call of `price`, there are three functions called `price`, so one of them gets it. We wrote it all up properly, what
+was right how often, where it was good enough, and what could be better. The answer was one line.
 
 > how can a graph be wrong, it's fact
 
@@ -117,15 +129,13 @@ So Forma has no opinion about your code. For each language a small program of it
 writes down what that one has settled. Where nobody can settle it, as in much of Lua, that is what it says, and equal names
 prove nothing.
 
-You'd think a compiler is hard to misquote. We managed it in twelve different ways in C++ alone. When a function returned a
-value, we had that value destroyed inside the function, and it's destroyed by whoever gets it. You can draw samples and read
-them, which we did, and still not know. So we had clang write out each call it really makes, and held our list against that:
-three hundred thousand calls between our functions, and two were missing. Both belong to the clearing up when a call breaks
-off halfway. We know them by name now.
+You'd think a compiler is hard to misquote, but we managed it in twelve different ways in C++ alone, until we had clang write
+out every call it really makes and held our list against that: three hundred thousand calls between our functions, and two
+were missing.
 
 The other mistake was being too honest. At first every answer ended with all that Forma couldn't be sure of, like the small
-print on a loan. "Why doesn't it say nothing extra?" Quite. Now it speaks up only where the unsettled place could really be
-the one you asked about.
+print on a loan. Then the person it was all for read one of them, and asked us: "Why doesn't it say nothing extra?" Quite.
+Now it speaks up only where the unsettled place could really be the one you asked about.
 
 ### Go where they already are
 
@@ -133,8 +143,8 @@ Nobody was going to ask a graph, so the graph went into grep. The tool is called
 grep, and finds what ripgrep finds. We put thousands of searches that agents had really made through both, until not one line
 was different. You ask where a word stands, and you're told on the way what it costs to touch it.
 
-Nobody has to be told to use it. In 266 of 267 runs the first search Claude made went to Forma, and in every job that changed
-code it called `check_change`.
+Nobody has to be told to use it. We gave Claude 267 small jobs in code, and not one of them mentioned Forma. In 266 its first
+search went there, and in every job that changed code it called `check_change`.
 
 For a while we could also say that it was faster than the real one. That was a lovely number. Then we saw that the two
 hadn't been running on the same processor cores, and on the same ones they are about level. That will do. Nobody ever broke a
@@ -142,20 +152,22 @@ caller by finding it a few milliseconds late.
 
 ### Twenty copies of a good limit
 
-Our agents each work in a copy of the code of their own, twenty of them on a busy evening, and each copy has its own facts.
-Reading them takes memory, so there was a limit on how many readers may run at once, and it worked. It worked for each copy.
-Around midnight one server had 184 readers going, and the machine had less than a tenth of a gigabyte left. Ending the
-server didn't help either. The readers hadn't been told, and carried on.
+Our agents each work in a copy of the code of their own, twenty of them on a busy evening. There was a limit on how many
+readers may run at once, and it worked. It worked for each copy. Around midnight one server had 184 readers going, and the
+machine had less than a tenth of a gigabyte left. We ended the server, and the readers, whom nobody had told, carried on.
 
-There is one limit now, for the whole server. A file that is the same in twenty copies is read once, and when the server
-goes, its readers go with it.
+Now there is one limit for the whole server, a file that is the same in twenty copies is read once, and when the server goes,
+its readers go with it.
 
 ### What it can't do
 
-It ties together what the compiler ties and what goes by a registered name, and nothing else. We took seven of our old
-repairs that hung on such a name and played the change again as it was made. In five, `check_change` names every place that
-had been forgotten. In the other two there is no name to go by: an image that lacks a new header, and a script that sends one
-folder and not the new one beside it.
+It ties together what the compiler ties and what goes by a registered name, and nothing else. A registered name is one that
+one side makes known and the other side asks for: a function that a program offers to its scripts, a table, a setting, a file
+in a list.
+
+We took seven of our old repairs that hung on such a name and played the change again as it was made. In five,
+`check_change` names every place that had been forgotten. In the other two there is no name to go by: an image that lacks a
+new header, and a script that sends one folder and not the new one beside it.
 
 And whether agents break less with it, we can't tell you yet. We are trying it on our own old mistakes, and when there is a
 number that holds, it will stand here, whichever way it went. What we can say is that the forgotten place stands in the

@@ -44,8 +44,9 @@ No answer waits for the names. The last reading is used, what has changed since 
 
 No reader fetches anything from the network.
 
-`FORMA_FOLDERS` names more folders, parted as those of PATH are, whose Lua, Python and scripts are read too: a repository of its own,
-a folder in no repository, or one that git ignores in the tree that was built. Each has facts of its own.
+`FORMA_FOLDERS` names more folders, parted with `:`, on Windows with `;`, whose Lua, Python and scripts are read too: a
+repository of its own, a folder in no repository, or one that git ignores in the tree that was built. Each has facts of its
+own.
 
 ## How the server calls one
 

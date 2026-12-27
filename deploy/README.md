@@ -63,7 +63,7 @@ Paths are whole, on Windows like `C:/Users/me/harbour`; `~` means nothing here. 
 | `FORMA_STORES` | A folder for what the readers have found. It belongs to `FORMA_BUILT`, is needed with it, and can be made again |
 | `FORMA_READERS` | The file that names the readers; [readers/README.md](../readers/README.md#setting-them-up) has its form |
 | `FORMA_CPP`, `FORMA_COMMANDS` | The reader of C and C++, and the folder with the build's `compile_commands.json`; both or neither |
-| `FORMA_FOLDERS` | More folders whose Lua, Python and scripts are read, parted as those of `PATH` are |
+| `FORMA_FOLDERS` | More folders whose Lua, Python and scripts are read, parted with `:`, on Windows with `;` |
 
 For C# the reader has to be told once how the projects are built, after they were restored:
 
@@ -87,7 +87,12 @@ sh run.sh <the folder of programs>/forma
 
 When it says nothing, the server answers. It has no window, runs at normal priority, and goes on when the shell that started
 it ends. Beside the token lie then `forma.log`, with what the server says, and `forma.pid`, with the number of its process.
-To end it, end that process; its readers go with it on Windows and Linux.
+To end it, end that process, and its readers go with it:
+
+```sh
+kill "$(cat "$FORMA_CREDENTIALS/forma.pid")"                       # Linux
+taskkill //F //PID "$(cat "$FORMA_CREDENTIALS/forma.pid")"         # Windows, in the shell of Git, whose kill doesn't know it
+```
 
 For another version, say `build.sh` and then `run.sh`. The running server answers what it was asked and ends, the new one
 takes its place, and the programs from before go into the folder `old`. When the new one doesn't start, `run.sh` says why,
@@ -107,8 +112,8 @@ Start the server first, so that the agents have somebody to ask. The program beh
 [Pensum](https://github.com/debuggin/pensum), so a clone of Pensum has to lie beside this one, as `../pensum` seen from the
 root of the repository. Without it `install.sh` stops and names the path. Nothing else of Pensum is needed.
 [Pensum's page](https://github.com/debuggin/pensum/blob/main/deploy/README.md#put-it-into-the-agents) says which agents it
-finds, which files it changes, and how it takes the place of another server. All agents get the same token, since Forma only
-reads.
+finds, which files it changes, and how it takes the place of another server. `put` and `ask` start each agent once, with a
+small request on the account it is logged in with. All agents get the same token, since Forma only reads.
 
 Claude Code also gets a hook, `hooks/forma_start.py`. It starts the server when a session begins and none is there, because
 nothing starts Forma with the machine. When the server can't start, the agent is told so with the cause, and the session goes

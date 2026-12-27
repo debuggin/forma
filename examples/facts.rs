@@ -1,6 +1,8 @@
 //! For trials: facts take STORE FILE... | facts ask STORE ROOT NAME...
 use forma::facts::{Base, Facts, Graph, Language, Places, Reader, Readers, Trees, store::Store};
-use std::{fs::File, io::BufReader, path::Path, time::Instant};
+use std::{fs::File, io::BufReader, path::Path, time::Duration, time::Instant};
+
+const PATIENCE: Duration = Duration::from_secs(20);
 
 fn cpp(program: &str, database: &str) -> Reader {
     Reader {
@@ -24,6 +26,7 @@ fn main() -> anyhow::Result<()> {
             names: None,
             at_once: words[6].parse()?,
             folders: Vec::new(),
+            patience: PATIENCE,
         };
         let trees = Trees::new(base)?;
         for line in std::io::stdin().lines() {
@@ -32,8 +35,8 @@ fn main() -> anyhow::Result<()> {
             let start = Instant::now();
             let file = Path::new(asked[0]);
             let facts = trees.of(file)?;
-            let answer = facts
-                .and_then(|facts| facts.answer(file, asked[1].parse().unwrap(), asked[2].parse().unwrap()));
+            let (first, last) = (asked[1].parse()?, asked[2].parse()?);
+            let answer = facts.and_then(|facts| facts.answer(file, first, last, trees.until()));
             println!("[{:.1?}]\n{}\n.", start.elapsed(), answer.unwrap_or("nothing".into()));
         }
         return Ok(());
@@ -54,7 +57,8 @@ fn main() -> anyhow::Result<()> {
             let line = line?;
             let asked: Vec<&str> = line.split(' ').collect();
             let start = Instant::now();
-            let answer = facts.answer(Path::new(asked[0]), asked[1].parse()?, asked[2].parse()?);
+            let answer =
+                facts.answer(Path::new(asked[0]), asked[1].parse()?, asked[2].parse()?, start + PATIENCE);
             println!("[{:.1?}]\n{}\n.", start.elapsed(), answer.unwrap_or("nothing".into()));
         }
         return Ok(());

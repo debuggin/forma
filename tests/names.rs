@@ -14,6 +14,8 @@ use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+const PATIENCE: Duration = Duration::from_secs(20);
+
 const HOST: &str = "int ring() {\n    return 1;\n}\nint hum() {\n    return 2;\n}\nvoid start() {\n    \
                     set(\"ring\", ring);\n    exec(\"UPDATE bells SET rung = 1\");\n}\n";
 const SQL: &str = "CREATE TABLE bells (\n    rung INTEGER\n);\n";
@@ -136,6 +138,7 @@ impl Tree {
             names,
             at_once: 1,
             folders: Vec::new(),
+            patience: PATIENCE,
         })
         .unwrap()
     }

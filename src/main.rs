@@ -21,6 +21,7 @@ use rmcp::{ErrorData, RoleServer, ServerHandler};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tracing::{Level, info};
@@ -43,6 +44,9 @@ const COMMANDS_VAR: &str = "FORMA_COMMANDS";
 const READERS_VAR: &str = "FORMA_READERS";
 /// Folders beside the tree that was built, with scripts that need no build, parted as those of PATH are.
 const FOLDERS_VAR: &str = "FORMA_FOLDERS";
+
+/// An agent waits this long at most for what has changed; its own program gives up after a minute.
+const PATIENCE: Duration = Duration::from_secs(20);
 
 /// The facts these settings ask for.
 fn trees() -> Result<Option<Trees>> {
@@ -70,7 +74,8 @@ fn trees() -> Result<Option<Trees>> {
     let at_once = std::thread::available_parallelism().map_or(4, usize::from).div_ceil(2);
     let folders = std::env::var_os(FOLDERS_VAR).unwrap_or_default();
     let folders = std::env::split_paths(&folders).filter(|folder| !folder.as_os_str().is_empty()).collect();
-    Trees::new(Base { root: root.into(), folder, readers, names, at_once, folders }).map(Some)
+    let root = root.into();
+    Trees::new(Base { root, folder, readers, names, at_once, folders, patience: PATIENCE }).map(Some)
 }
 
 /// The readers of the languages, and the one for names with its file.

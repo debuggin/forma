@@ -8,26 +8,33 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::time::Instant;
 
 /// Set once at the start, when facts are kept.
 pub static TREES: OnceLock<Trees> = OnceLock::new();
 
 /// The lines on the callers and callees of the function that stands in these lines of a file, or nothing when no
-/// compiler has told of it.
-pub fn calls(file: &Path, first: usize, last: usize) -> Option<String> {
+/// compiler has told of it. `until` is when the question stops to wait for what has changed.
+pub fn calls(file: &Path, first: usize, last: usize, until: Instant) -> Option<String> {
     match TREES.get()?.of(file) {
-        Ok(facts) => facts?.answer(file, first, last),
+        Ok(facts) => facts?.answer(file, first, last, until),
         Err(error) => Some(format!("callers and callees are not known: {error:#}")),
     }
 }
 
 /// Who uses what is made in these lines of a file and known by a name, as a table or a setting.
-pub fn tied(file: &Path, lines: &[usize]) -> Option<String> {
-    TREES.get()?.of(file).ok()??.answer_lines(file, lines)
+pub fn tied(file: &Path, lines: &[usize], until: Instant) -> Option<String> {
+    TREES.get()?.of(file).ok()??.answer_lines(file, lines, until)
+}
+
+/// Until when a question that begins now waits for what has changed.
+pub fn until() -> Instant {
+    TREES.get().map_or_else(Instant::now, Trees::until)
 }
 
 /// What was changed in the tree this path is in since a commit, and is used where nothing was changed.
 pub fn check(path: &Path, since: &str) -> Result<String> {
+    let until = until();
     let facts = TREES.get().context("no facts are kept here")?.of(path)?;
     let facts = facts.with_context(|| format!("{} is in no tree that facts are kept of", path.display()))?;
     if since.starts_with('-') {
@@ -42,7 +49,7 @@ pub fn check(path: &Path, since: &str) -> Result<String> {
         bail!("{} is left out by git, which keeps nothing to compare it with", root.display());
     }
     let old = |files: &[&String]| contents(root, since, files).unwrap_or_default();
-    Ok(facts.untouched(&String::from_utf8_lossy(&told), &old))
+    Ok(facts.untouched(&String::from_utf8_lossy(&told), &old, until))
 }
 
 /// Files as they were at a commit; one that was not there is left out.

@@ -88,3 +88,6 @@ int lazy() { Lazy l; return l.value; }
 struct Named { R name; int n; };
 struct Bag { void put(Named&&); };
 void fills(Bag& bag) { auto put = [&](auto& to, int n) { to.put({direct(), n}); }; put(bag, 1); }
+
+// Bytes that are no text.
+const char* no_text() { return "\xff\xfe"; }

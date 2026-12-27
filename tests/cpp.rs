@@ -79,28 +79,27 @@ fn differences(told: &str) -> (Pairs, Pairs, usize) {
     (extra, missing, generated.len())
 }
 
+/// The reader on one file in a folder, told of all it holds against the generated code.
+fn reader(folder: &Path, root: &Path, file: &str, target: &str) -> Command {
+    let program = std::env::var("FORMA_CPP").expect("FORMA_CPP names the C++ reader, built from readers/cpp");
+    let root = root.to_string_lossy().replace('\\', "/");
+    let command = serde_json::json!([{
+        "directory": folder,
+        "file": format!("{root}/{file}"),
+        "command": format!("clang++ --target={target} -std=c++23 -fno-exceptions -fconstexpr-steps=100000000 -c \"{root}/{file}\""),
+    }]);
+    std::fs::write(folder.join("compile_commands.json"), command.to_string()).unwrap();
+    let mut run = Command::new(program);
+    run.arg(folder).arg(root + "/").arg(folder.join("told.tsv")).args(["0", "1", "", "against"]);
+    run
+}
+
 fn read(target: &str) -> String {
-    let reader = std::env::var("FORMA_CPP").expect("FORMA_CPP names the C++ reader, built from readers/cpp");
     let cases = Path::new(env!("CARGO_MANIFEST_DIR")).join("readers/cpp/cases");
     let folder = tempfile::tempdir().unwrap();
-    let file = cases.join("calls.cpp").to_string_lossy().replace('\\', "/");
-    let command = serde_json::json!([{
-        "directory": folder.path(),
-        "file": file,
-        "command": format!("clang++ --target={target} -std=c++23 -fno-exceptions -c \"{file}\""),
-    }]);
-    std::fs::write(folder.path().join("compile_commands.json"), command.to_string()).unwrap();
-    let out = folder.path().join("told.tsv");
-    let root = cases.to_string_lossy().replace('\\', "/") + "/";
-    let run = Command::new(reader)
-        .arg(folder.path())
-        .arg(root)
-        .arg(&out)
-        .args(["0", "1", "", "against"])
-        .output()
-        .unwrap();
+    let run = reader(folder.path(), &cases, "calls.cpp", target).output().unwrap();
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
-    let told = std::fs::read_to_string(out).unwrap();
+    let told = std::fs::read_to_string(folder.path().join("told.tsv")).unwrap();
     assert!(told.contains("Z\tcalls.cpp\twhole\n"), "{}", String::from_utf8_lossy(&run.stderr));
     told
 }
@@ -131,4 +130,34 @@ fn linux() {
 #[ignore = "needs the C++ reader, named by FORMA_CPP"]
 fn macos() {
     check("arm64-apple-macosx14.0.0");
+}
+
+/// Windows refuses to write a file that a program has mapped into its memory.
+#[test]
+#[ignore = "needs the C++ reader, named by FORMA_CPP"]
+fn a_file_can_be_saved_while_it_is_read() {
+    let folder = tempfile::tempdir().unwrap();
+    let header = folder.path().join("a.h");
+    let text = |functions: usize| -> String {
+        (0..functions).map(|i| format!("inline int f{i}(int v) {{ return v + {i}; }}\n")).collect()
+    };
+    std::fs::write(&header, text(3000)).unwrap();
+    // Worked out while it is read, so that this takes a while.
+    let source = "#include \"a.h\"\nconstexpr int slow() { int s = 0; for (int i = 0; i < 1000000; ++i) s += i % 7; return s; }\n\
+                  static_assert(slow() > 0);\nint main() { return f1(1); }\n";
+    std::fs::write(folder.path().join("a.cpp"), source).unwrap();
+    let mut run = reader(folder.path(), folder.path(), "a.cpp", "x86_64-pc-windows-msvc").spawn().unwrap();
+    let (mut saved, mut refused) = (0, Vec::new());
+    let ended = loop {
+        if let Some(ended) = run.try_wait().unwrap() {
+            break ended;
+        }
+        match std::fs::write(&header, text(if saved % 2 == 0 { 1000 } else { 3000 })) {
+            Ok(()) => saved += 1,
+            Err(error) => refused.push(error),
+        }
+    };
+    assert!(refused.is_empty(), "{} of {} saves: {}", refused.len(), refused.len() + saved, refused[0]);
+    assert!(saved > 10, "the reader was done after {saved} saves");
+    assert!(ended.code().is_some_and(|code| (0..=1).contains(&code)), "the reader ended with {ended}");
 }

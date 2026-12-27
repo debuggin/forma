@@ -9,6 +9,7 @@ use forma::tools::{call, tools};
 use serde_json::json;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 #[test]
 fn a_change_names_the_caller_it_did_not_touch() {
@@ -77,6 +78,7 @@ fn a_change_names_the_caller_it_did_not_touch() {
         names: None,
         at_once: 1,
         folders: folders.clone(),
+        patience: Duration::from_secs(20),
     };
     assert!(!tools().iter().any(|tool| tool.name == "check_change"), "without facts there is no such tool");
     assert!(TREES.set(Trees::new(base).unwrap()).is_ok());

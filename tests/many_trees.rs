@@ -1,15 +1,18 @@
 //! Many agents in as many working trees: how many readers run at once, how often one content is read, and what is left
 //! of them when the server is killed. This program is its own reader and its own server, so it runs on every system.
 
+use forma::calls::TREES as TREES_KEPT;
 use forma::facts::{Base, Facts, Language, Reader, Trees, store::state};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
 const TREES: usize = 6;
 const UNITS: usize = 10;
 const AT_ONCE: usize = 4;
+const PATIENCE: Duration = Duration::from_secs(1);
 
 fn main() {
     let words: Vec<String> = std::env::args().collect();
@@ -26,6 +29,9 @@ fn main() {
         ("readers_are_counted_for_all_trees_together", counted as fn()),
         ("one_content_is_read_once", once),
         ("readers_end_with_a_server_that_is_killed", ended),
+        ("a_tree_that_is_opened_holds_up_no_other", opened),
+        ("all_trees_can_be_opened_at_the_same_time", all_opened),
+        ("a_question_waits_once_however_many_functions_it_shows", patient),
     ] {
         // As cargo's own tests are told and chosen.
         let chosen = words.get(1).filter(|word| !word.starts_with('-'));
@@ -139,6 +145,7 @@ impl World {
             names: None,
             at_once: AT_ONCE,
             folders: Vec::new(),
+            patience: PATIENCE,
         })
         .unwrap()
     }
@@ -149,7 +156,9 @@ impl World {
             let file = self.tree(tree).join("a.h");
             let facts = trees.of(&file).unwrap().unwrap();
             until(|| {
-                facts.answer(&file, 1, 2).is_some_and(|told| told.starts_with(&format!("called by {UNITS}:")))
+                facts
+                    .answer(&file, 1, 2, trees.until())
+                    .is_some_and(|told| told.starts_with(&format!("called by {UNITS}:")))
             });
             facts
         });
@@ -157,7 +166,7 @@ impl World {
     }
 
     /// Changes the header in every tree and asks in all of them at the same time. Returns the most readers seen.
-    fn change_all(&self, facts: &[Arc<Facts>], text: &dyn Fn(usize) -> String) -> usize {
+    fn change_all(&self, trees: &Trees, facts: &[Arc<Facts>], text: &dyn Fn(usize) -> String) -> usize {
         for tree in 0..TREES {
             std::fs::write(self.tree(tree).join("a.h"), text(tree)).unwrap();
         }
@@ -172,7 +181,9 @@ impl World {
                     scope.spawn(move || {
                         start.wait();
                         until(|| {
-                            facts.answer(&file, 1, 2).is_some_and(|told| !told.contains("not read yet"))
+                            facts
+                                .answer(&file, 1, 2, trees.until())
+                                .is_some_and(|told| !told.contains("not read yet"))
                         });
                     })
                 })
@@ -205,7 +216,7 @@ fn counted() {
     let world = World::new();
     let trees = world.trees();
     let facts = world.all_read(&trees);
-    let most = world.change_all(&facts, &|tree| format!("int base() {{ // {tree}\n}}\n"));
+    let most = world.change_all(&trees, &facts, &|tree| format!("int base() {{ // {tree}\n}}\n"));
     assert!(most <= AT_ONCE, "{most} readers ran at once, {AT_ONCE} may");
     assert_eq!(world.read("int base() { // 3\n}\n"), UNITS);
 }
@@ -215,16 +226,75 @@ fn once() {
     let trees = world.trees();
     let facts = world.all_read(&trees);
     let same = "int base() { // the same everywhere\n}\n";
-    world.change_all(&facts, &|_| same.to_string());
+    world.change_all(&trees, &facts, &|_| same.to_string());
     let read = world.read(same);
     assert_eq!(read, UNITS, "{UNITS} units in {TREES} trees with the same content were read {read} times");
+}
+
+/// Another program holds the store of one tree, so that opening this tree takes long.
+fn opened() {
+    let world = World::new();
+    world.all_read(&world.trees());
+    let trees = world.trees();
+    let held =
+        world.folder.join("stores").read_dir().unwrap().flatten().map(|one| one.path().join("facts.db"));
+    let held =
+        held.into_iter().find(|store| store.to_string_lossy().contains("tree1") && store.exists()).unwrap();
+    let holder = rusqlite::Connection::open(held).unwrap();
+    // The thread that kept it until now ends on its own.
+    until(|| holder.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE").is_ok());
+    std::thread::scope(|scope| {
+        let slow = scope.spawn(|| trees.of(&world.tree(1).join("a.h")).map(|_| ()));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!slow.is_finished(), "the store that is held was opened: {:?}", slow.join());
+        let start = Instant::now();
+        assert!(trees.of(&world.tree(2).join("a.h")).unwrap().is_some());
+        let (took, over) = (start.elapsed(), slow.is_finished());
+        assert!(!over, "another tree was opened only after this one, in {took:.1?}");
+        holder.execute_batch("COMMIT").unwrap();
+    });
+}
+
+fn all_opened() {
+    for _ in 0..5 {
+        let world = World::new();
+        let trees = world.trees();
+        let start = Barrier::new(TREES);
+        std::thread::scope(|scope| {
+            for tree in 0..TREES {
+                let (file, start, trees) = (world.tree(tree).join("a.h"), &start, &trees);
+                scope.spawn(move || {
+                    start.wait();
+                    trees.of(&file).map(|_| ()).unwrap();
+                });
+            }
+        });
+    }
+}
+
+fn patient() {
+    let world = World::new();
+    assert!(TREES_KEPT.set(world.trees()).is_ok());
+    world.all_read(TREES_KEPT.get().unwrap());
+    std::fs::write(world.folder.join("slow"), "").unwrap();
+    let header = "int base() {\n}\n\nint more() {\n}\n\nint last() {\n}\n";
+    std::fs::write(world.tree(0).join("a.h"), header).unwrap();
+    let args = serde_json::json!({ "pattern": "^int", "path": [world.tree(0).join("a.h")] });
+    let start = Instant::now();
+    let told = forma::tools::call("grep", args.as_object().unwrap(), &AtomicBool::new(false)).unwrap();
+    let took = start.elapsed();
+    assert_eq!(told.matches("not read yet").count(), 3, "{told}");
+    assert!(
+        took >= PATIENCE && took < 2 * PATIENCE,
+        "it took {took:.1?}, and a question may wait {PATIENCE:.1?}"
+    );
 }
 
 fn serve(folder: &Path) {
     let world = World { folder: folder.to_path_buf(), _kept: None };
     let trees = world.trees();
     let file = world.tree(0).join("a.h");
-    trees.of(&file).unwrap().unwrap().answer(&file, 1, 2);
+    trees.of(&file).unwrap().unwrap().answer(&file, 1, 2, trees.until());
     std::thread::sleep(Duration::from_secs(60));
 }
 

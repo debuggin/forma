@@ -7,7 +7,8 @@ use super::{Facts, Language, Places, Reader, Readers};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// The tree that was built, by whose compile databases all others are read, and the folder the facts are kept in.
 pub struct Base {
@@ -20,12 +21,30 @@ pub struct Base {
     pub at_once: usize,
     /// Folders beside it whose code needs no build, as scripts: in git or not, and also where git ignores them.
     pub folders: Vec<PathBuf>,
+    /// A question waits this long at most for what has changed.
+    pub patience: Duration,
 }
+
+/// The file with the facts, in the folder of its tree.
+const STORE: &str = "facts.db";
 
 /// A folder that is named in the settings. Other working trees of its repository, if it is in one, begin with its facts.
 struct Home {
     root: PathBuf,
     repository: Option<PathBuf>,
+    store: PathBuf,
+    /// Nobody can open a store in the moment in which another makes it, or is the last to close it. So this one is made
+    /// before anybody asks, and stays open.
+    _open: Mutex<Store>,
+}
+
+impl Home {
+    fn new(root: PathBuf, repository: Option<PathBuf>, folder: &Path, store: &str) -> Result<Self> {
+        std::fs::create_dir_all(folder)?;
+        let store = folder.join(store);
+        let open = Mutex::new(Store::open(&store)?);
+        Ok(Self { root, repository, store, _open: open })
+    }
 }
 
 pub struct Trees {
@@ -33,25 +52,33 @@ pub struct Trees {
     /// The tree that was built comes first.
     homes: Vec<Home>,
     places: Places,
-    open: Mutex<HashMap<PathBuf, Arc<Facts>>>,
+    open: Mutex<HashMap<PathBuf, Arc<Tree>>>,
 }
+
+/// The facts on one tree, once somebody has asked for them. Whoever opens them holds up only those that ask for the same.
+type Tree = Mutex<Option<Arc<Facts>>>;
 
 impl Trees {
     pub fn new(mut base: Base) -> Result<Self> {
         base.root = plain(&base.root.canonicalize()?);
-        std::fs::create_dir_all(&base.folder)?;
         let own =
             repository(&base.root).with_context(|| format!("{} is no git tree", base.root.display()))?;
-        let mut homes = vec![Home { root: base.root.clone(), repository: Some(own) }];
+        let mut homes = vec![Home::new(base.root.clone(), Some(own), &base.folder, "base.db")?];
         for folder in &base.folders {
             let root = folder.canonicalize().with_context(|| folder.display().to_string())?;
             let root = plain(&root);
             // What only lies in a repository, and is not its root, has no other working trees.
             let repository = root.join(".git").exists().then(|| repository(&root)).flatten();
-            homes.push(Home { root, repository });
+            let own = base.folder.join(name(&root));
+            homes.push(Home::new(root, repository, &own, STORE)?);
         }
         let places = Places::new(base.at_once);
         Ok(Self { base, homes, places, open: Mutex::default() })
+    }
+
+    /// Until when a question that begins now waits for what has changed.
+    pub fn until(&self) -> Instant {
+        Instant::now() + self.base.patience
     }
 
     /// The facts on the tree or named folder a file is in. None when it is in none of them.
@@ -66,40 +93,34 @@ impl Trees {
             nearest.filter(|home| tree.is_none_or(|tree| tree == home.root || !tree.starts_with(&home.root)));
         let root = nearest.map(|home| home.root.as_path()).or(tree);
         let Some(root) = root.map(Path::to_path_buf) else { return Ok(None) };
-        let mut open = self.open.lock().unwrap_or_else(|broken| broken.into_inner());
-        if let Some(facts) = open.get(&root) {
-            return Ok(Some(facts.clone()));
-        }
         let home = nearest.or_else(|| {
             let own = repository(&root)?;
             self.homes.iter().find(|home| home.repository.as_ref() == Some(&own))
         });
         let Some(home) = home else { return Ok(None) };
-        let facts = Arc::new(self.begin(home, &root)?);
-        // A tree that is gone takes its facts with it.
-        let is_gone = |root: &PathBuf| {
-            !root.exists() || !self.homes.iter().any(|home| home.root == *root) && !root.join(".git").exists()
+        let is_there = |root: &PathBuf| {
+            root.exists() && (self.homes.iter().any(|home| home.root == *root) || root.join(".git").exists())
         };
-        let gone: Vec<PathBuf> = open.keys().filter(|root| is_gone(root)).cloned().collect();
-        for root in gone {
-            open.remove(&root);
+        let tree = {
+            let mut open = lock(&self.open);
+            // A tree that is gone takes its facts with it.
+            open.retain(|root, _| is_there(root));
+            open.entry(root.clone()).or_default().clone()
+        };
+        let mut facts = lock(&tree);
+        if facts.is_none() {
+            *facts = Some(Arc::new(self.begin(home, &root)?));
         }
-        open.insert(root, facts.clone());
-        Ok(Some(facts))
+        Ok(facts.clone())
     }
 
     fn begin(&self, home: &Home, root: &Path) -> Result<Facts> {
         let is_built = home.root == self.base.root;
         let is_base = root == home.root;
-        let named = |root: &Path| {
-            let name = root.to_string_lossy().replace(|c: char| !c.is_alphanumeric(), "_");
-            self.base.folder.join(name)
-        };
-        let folder = if is_built && is_base { self.base.folder.join("base") } else { named(root) };
+        let folder = if is_built && is_base { "base".to_string() } else { name(root) };
+        let folder = self.base.folder.join(folder);
         std::fs::create_dir_all(&folder)?;
-        let base =
-            if is_built { self.base.folder.join("base.db") } else { named(&home.root).join("facts.db") };
-        let store = if is_base { base.clone() } else { folder.join("facts.db") };
+        let store = if is_base { home.store.clone() } else { folder.join(STORE) };
         if !is_base {
             // Also one that is older than the base: when a reader has been replaced, only the base has to be read again.
             let now: Vec<(Language, Option<String>)> =
@@ -108,17 +129,15 @@ impl Trees {
                 let language = Language::of_unit(unit);
                 now.iter().any(|(one, now)| Some(*one) == language && now.as_deref() == Some(reader))
             };
-            if let Some(folder) = base.parent() {
-                std::fs::create_dir_all(folder)?;
-            }
-            if !store.exists() || Store::count(&store, is_now)? < Store::count(&base, is_now)? {
-                Store::open(&base)?.copy(&store)?;
+            if !store.exists() || Store::count(&store, is_now)? < Store::count(&home.store, is_now)? {
+                Store::open(&home.store)?.copy(&store)?;
             }
         }
         let mut readers = self.base.readers.clone();
         // Only one tree was built.
         readers.retain(|reader| is_built || reader.language.needs_no_build());
-        for reader in readers.iter_mut().filter(|_| !is_base) {
+        // The base tree has copies too: a build has to be able to write its own while readers have one open.
+        for reader in &mut readers {
             let Some(database) = &reader.database else { continue };
             let text = std::fs::read_to_string(database.join(DATABASE))
                 .with_context(|| format!("reading {} in {}", DATABASE, database.display()))?;
@@ -132,6 +151,15 @@ impl Trees {
         let before = (!is_base).then(|| self.base.folder.join("base"));
         Facts::open(&store, root, Some(Readers { all: readers, names, before, folder, built, places }))
     }
+}
+
+/// What the folder of a tree is called.
+fn name(root: &Path) -> String {
+    root.to_string_lossy().replace(|c: char| !c.is_alphanumeric(), "_")
+}
+
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
 /// The compile database of one tree for another. What a build makes is ignored by git and stays where it was made.

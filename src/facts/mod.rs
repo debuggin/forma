@@ -28,14 +28,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use store::Store;
 
 /// Gives the bytes of files as they were before a change, of those that were there.
 pub type Old<'a> = dyn Fn(&[&String]) -> HashMap<String, Vec<u8>> + 'a;
-
-/// An agent waits this long at most for what has changed.
-const PATIENCE: Duration = Duration::from_secs(20);
 
 pub struct Facts {
     shared: Arc<Shared>,
@@ -102,9 +99,11 @@ impl Facts {
     /// Of the function written in these lines of a file: who calls it, what it calls, how far a change reaches and what
     /// of that is not known. Of a type: who builds and names it, and where its fields are written and read. Nothing
     /// when no compiler has told of either there, but for why it could not. After that what is tied to it by name.
-    pub fn answer(&self, file: &Path, first: usize, last: usize) -> Option<String> {
+    /// What has changed is waited for `until` then at most, which is one time for the whole of a question, however many
+    /// functions it is about.
+    pub fn answer(&self, file: &Path, first: usize, last: usize, until: Instant) -> Option<String> {
         let file = Self::real(file);
-        let mut out = self.by_calls(&file, first, last).unwrap_or_default();
+        let mut out = self.by_calls(&file, first, last, until).unwrap_or_default();
         if let (Some(names), Some(path)) = (self.known(), self.path(&file)) {
             out += &names.answer(&self.graph(), &path, first, last);
         }
@@ -112,8 +111,8 @@ impl Facts {
     }
 
     /// Who uses what is made in these lines and known by a name, as a table or a setting.
-    pub fn answer_lines(&self, file: &Path, lines: &[usize]) -> Option<String> {
-        self.renew(&|_| false);
+    pub fn answer_lines(&self, file: &Path, lines: &[usize], until: Instant) -> Option<String> {
+        self.renew(&|_| false, until);
         let out = self.known()?.answer_lines(&self.graph(), &self.path(&Self::real(file))?, lines);
         (!out.is_empty()).then_some(out)
     }
@@ -132,8 +131,8 @@ impl Facts {
         file.canonicalize().map_or_else(|_| file.to_path_buf(), |real| trees::plain(&real))
     }
 
-    fn by_calls(&self, file: &Path, first: usize, last: usize) -> Option<String> {
-        let changed = self.renew(&|one| Some(one) == Language::of(file));
+    fn by_calls(&self, file: &Path, first: usize, last: usize, until: Instant) -> Option<String> {
+        let changed = self.renew(&|one| Some(one) == Language::of(file), until);
         let language = Language::of(file)?;
         if self.reader.is_some() && !self.readers.iter().any(|(known, _)| known.language == language) {
             return Some(format!(
@@ -157,8 +156,8 @@ impl Facts {
 
     /// Which functions, types and fields a diff in git's form has changed that are used where it has changed nothing. The
     /// diff has to lead to the files as they are now; `old` gives files as they were before.
-    pub fn untouched(&self, diff: &str, old: &Old) -> String {
-        let changed = self.renew(&|_| true);
+    pub fn untouched(&self, diff: &str, old: &Old, until: Instant) -> String {
+        let changed = self.renew(&|_| true, until);
         let graph = self.graph();
         let mut out = graph.untouched(diff);
         if let Some(names) = self.known() {
@@ -168,9 +167,9 @@ impl Facts {
     }
 
     /// For each line of a file the name of the innermost function it stands in.
-    pub fn functions_at(&self, file: &Path, lines: &[usize]) -> Vec<Option<String>> {
+    pub fn functions_at(&self, file: &Path, lines: &[usize], until: Instant) -> Vec<Option<String>> {
         let file = Self::real(file);
-        self.renew(&|language| Some(language) == Language::of(&file));
+        self.renew(&|language| Some(language) == Language::of(&file), until);
         let graph = self.graph();
         graph
             .functions_at(&file, lines)
@@ -190,7 +189,7 @@ impl Facts {
 
     /// Has read anew what has changed, and says what of it is not read yet in the languages that are asked for. Only for
     /// these an answer waits.
-    fn renew(&self, asked: &dyn Fn(Language) -> bool) -> Option<String> {
+    fn renew(&self, asked: &dyn Fn(Language) -> bool, until: Instant) -> Option<String> {
         let shared = &self.shared;
         let (stale, held, mut unread) = loop {
             let graph = self.graph();
@@ -239,7 +238,6 @@ impl Facts {
                 // The thread ends only with this value.
                 let _ = reader.send(order);
             }
-            let until = Instant::now() + PATIENCE;
             let first = |unread: &Unread| {
                 let mut wanted = stale.iter().filter(|unit| unit.first && asked(unit.language));
                 wanted.any(|unit| unread.waiting.contains(&unit.unit))

@@ -5,6 +5,7 @@ use forma::facts::{
     store::{Store, state},
 };
 use std::path::Path;
+use std::time::Instant;
 
 /// A tree with a header and the sources that see it, and what a reader tells of them.
 struct Tree {
@@ -162,7 +163,7 @@ fn without_a_reader_a_changed_file_is_named() {
     let tree = Tree::new(&[("a.cpp", "one")]);
     tree.take(&(tree.state("a.cpp") + &function("work", "a.cpp", 1, 1, "d") + "Z\ta.cpp\twhole\n"));
     let facts = Facts::open(&tree.store(), &tree.root(), None).unwrap();
-    let answer = || facts.answer(&tree.root().join("a.cpp"), 1, 1).unwrap();
+    let answer = || facts.answer(&tree.root().join("a.cpp"), 1, 1, Instant::now()).unwrap();
     assert_eq!(answer(), "called by nothing the compiler sees\n");
     std::fs::write(tree.root().join("a.cpp"), "other").unwrap();
     assert!(
@@ -185,7 +186,7 @@ fn a_type_with_its_builders_and_fields() {
     tree.take(&told);
     let facts = Facts::open(&tree.store(), &tree.root(), None).unwrap();
     assert_eq!(
-        facts.answer(&tree.root().join("a.h"), 1, 4).unwrap(),
+        facts.answer(&tree.root().join("a.h"), 1, 4, Instant::now()).unwrap(),
         "built in 1 function:\n a.cpp:2 space::make\nnamed in 1 function:\n a.cpp:2 space::make\n \
          size: written at a.cpp:2; read at 1 place\n depth: written nowhere; read at 0 places\n"
     );

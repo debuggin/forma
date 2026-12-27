@@ -36,9 +36,11 @@
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
+#include "llvm/Support/ConvertUTF.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/SHA256.h"
+#include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
 #include <chrono>
@@ -63,6 +65,31 @@ static std::string ours(llvm::StringRef path) {
 }
 
 namespace {
+
+/// Gives the bytes of a file, never the file mapped into memory: Windows lets nobody save a file that is mapped, and a file that
+/// changes while it is mapped changes under the compiler.
+class Copied : public llvm::vfs::File {
+  public:
+    explicit Copied(std::unique_ptr<llvm::vfs::File> file) : file_(std::move(file)) {}
+    llvm::ErrorOr<llvm::vfs::Status> status() override { return file_->status(); }
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> getBuffer(const llvm::Twine& name, int64_t, bool ends_with_null, bool) override {
+        return file_->getBuffer(name, -1, ends_with_null, true);
+    }
+    std::error_code close() override { return file_->close(); }
+
+  private:
+    std::unique_ptr<llvm::vfs::File> file_;
+};
+
+class CopiedFiles : public llvm::vfs::ProxyFileSystem {
+  public:
+    CopiedFiles() : ProxyFileSystem(llvm::vfs::getRealFileSystem()) {}
+    llvm::ErrorOr<std::unique_ptr<llvm::vfs::File>> openFileForRead(const llvm::Twine& path) override {
+        auto file = ProxyFileSystem::openFileForRead(path);
+        if (!file) { return file; }
+        return std::make_unique<Copied>(std::move(*file));
+    }
+};
 
 class Reader : public RecursiveASTVisitor<Reader> {
   public:
@@ -411,7 +438,15 @@ class Reader : public RecursiveASTVisitor<Reader> {
 
     static std::string one_line(llvm::StringRef text) {
         std::string line;
-        for (const char c : text) {
+        const auto* end = text.bytes_end();
+        for (const auto* at = text.bytes_begin(); at != end; ++at) {
+            if (const unsigned long more = llvm::getUTF8SequenceSize(at, end); more != 1) { // not ASCII; 0: no text at all
+                if (more == 0) { line += "\\x" + llvm::utohexstr(*at, true, 2); continue; }
+                line.append(reinterpret_cast<const char*>(at), more);
+                at += more - 1;
+                continue;
+            }
+            const char c = static_cast<char>(*at);
             if (c == '\\') { line += "\\\\"; }
             else if (c == '\t') { line += "\\t"; }
             else if (c == '\n') { line += "\\n"; }
@@ -955,15 +990,17 @@ int main(int count, char** words) {
         }
     }
     int bad = 0;
+    const auto run = [&adjusted](const std::string& file, tooling::ToolAction& action) {
+        tooling::ClangTool tool(*adjusted, {file}, std::make_shared<PCHContainerOperations>(), llvm::makeIntrusiveRefCnt<CopiedFiles>());
+        return tool.run(&action);
+    };
     for (const std::string& file : units) {
         const auto start = std::chrono::steady_clock::now();
-        tooling::ClangTool tool(*adjusted, {file});
-        tool.setPrintErrorMessage(true);
-        const int code = tool.run(tooling::newFrontendActionFactory<Action>().get());
+        const int code = run(file, *tooling::newFrontendActionFactory<Action>());
         bad += code != 0;
         if (against && code == 0) {
             GeneratedFactory generated;
-            tooling::ClangTool(*adjusted, {file}).run(&generated);
+            run(file, generated);
         }
         const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
         *out << "T\t" << ours(file) << '\t' << took << '\t' << code << '\n';

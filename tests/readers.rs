@@ -7,6 +7,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+const PATIENCE: Duration = Duration::from_secs(20);
+
 const SOURCE: &str = "package a\nfunc work() {}\nfunc user() { work() }\n";
 
 fn main() {
@@ -116,7 +118,7 @@ impl Tree {
 fn until(facts: &Facts, root: &Path, text: &str) -> String {
     let end = Instant::now() + Duration::from_secs(10);
     loop {
-        let answer = facts.answer(&root.join("a.go"), 2, 2).unwrap_or_default();
+        let answer = facts.answer(&root.join("a.go"), 2, 2, Instant::now() + PATIENCE).unwrap_or_default();
         if answer.contains(text) {
             return answer;
         }
@@ -146,7 +148,7 @@ fn a_replaced_reader_reads_again() {
     drop(facts);
     // One that is the same reads nothing again.
     let facts = tree.open();
-    let answer = facts.answer(&tree.root.join("a.go"), 2, 2).unwrap();
+    let answer = facts.answer(&tree.root.join("a.go"), 2, 2, Instant::now() + PATIENCE).unwrap();
     assert!(answer.contains("called by nothing") && !answer.contains("not read"), "{answer}");
 }
 
@@ -175,7 +177,8 @@ fn one_that_cannot_be_read_keeps_no_other_from_being_read() {
     let facts = tree.open_with(Reader { language: Language::Lua, ..tree.reader() });
     let end = Instant::now() + Duration::from_secs(10);
     let answer = loop {
-        let answer = facts.answer(&tree.root.join("good.lua"), 1, 2).unwrap_or_default();
+        let answer =
+            facts.answer(&tree.root.join("good.lua"), 1, 2, Instant::now() + PATIENCE).unwrap_or_default();
         if answer.contains("called by") && !answer.contains("not read yet") {
             break answer;
         }
@@ -202,6 +205,7 @@ fn after_a_replacement_only_the_base_is_read() {
             names: None,
             at_once: 1,
             folders: Vec::new(),
+            patience: PATIENCE,
         };
         let trees = Trees::new(base).unwrap();
         for root in [&tree.root, &other] {
@@ -229,17 +233,21 @@ fn named_folders_have_facts_of_their_own() {
     let reader = Reader { language: Language::Lua, ..tree.reader() };
     let folder = tree.store.with_file_name("stores");
     let folders = vec![hidden.clone(), far.clone()];
-    let base =
-        Base { root: tree.root.clone(), folder, readers: vec![reader], names: None, at_once: 1, folders };
+    let (root, readers) = (tree.root.clone(), vec![reader]);
+    let base = Base { root, folder, readers, names: None, at_once: 1, folders, patience: PATIENCE };
     let trees = Trees::new(base).unwrap();
     let end = Instant::now() + Duration::from_secs(10);
     for folder in [&hidden, &far] {
         let facts = trees.of(&folder.join("deep/a.lua")).unwrap().unwrap();
         while !facts
-            .answer(&folder.join("deep/a.lua"), 1, 1)
+            .answer(&folder.join("deep/a.lua"), 1, 1, Instant::now() + PATIENCE)
             .is_some_and(|text| text.contains("called by nothing"))
         {
-            assert!(Instant::now() < end, "{:?}", facts.answer(&folder.join("deep/a.lua"), 1, 1));
+            assert!(
+                Instant::now() < end,
+                "{:?}",
+                facts.answer(&folder.join("deep/a.lua"), 1, 1, Instant::now() + PATIENCE)
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     }

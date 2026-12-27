@@ -1,7 +1,7 @@
 //! Makes the answer: the hits as lines, each under its file and its function. A function that has them all, or few
 //! that have, comes whole.
 
-use crate::calls::{calls, tied};
+use crate::calls::{calls, tied, until};
 use crate::find::{Counted, Counts, Finder, Found, Place};
 use crate::holders::{Holder, at, known, language};
 use anyhow::{Result, bail};
@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 /// So many characters are shown as lines; what is beyond is counted for each file. An agent's program cuts off or puts
 /// away an answer that is much longer.
@@ -114,15 +115,16 @@ impl Question {
         let whole = whole(&shown, all);
         // Of a few hits it is worth to know who uses what is made there.
         let few = all && shown.iter().map(|file| file.found.hits).sum::<usize>() <= FEW;
+        let until = until();
         // What finds no room any more, with its hits.
         let mut rest: Vec<Counted> = Vec::new();
         for (file, counted) in shown.iter().zip(files.iter()) {
             let left = if room == 0 || out.len() >= LONGEST {
                 file.found.hits
             } else {
-                let left = file.write(out, &whole, &mut room);
+                let left = file.write(out, &whole, &mut room, until);
                 if few {
-                    file.tied(out, &whole);
+                    file.tied(out, &whole, until);
                 }
                 left
             };
@@ -172,19 +174,19 @@ fn whole(files: &[Shown], all: bool) -> Vec<(usize, Holder)> {
 
 impl Shown {
     /// Who uses by name what is made in the lines with hits, for those that no whole function has told of.
-    fn tied(&self, out: &mut String, whole: &[(usize, Holder)]) {
+    fn tied(&self, out: &mut String, whole: &[(usize, Holder)], until: Instant) {
         let hits = self.found.lines.iter().filter(|line| line.hit).map(|line| line.number);
         let told = |line: &usize| {
             at(&self.holders, *line).is_some_and(|holder| whole.iter().any(|(_, whole)| whole == holder))
         };
         let lines: Vec<usize> = hits.filter(|line| !told(line)).collect();
-        if let Some(tied) = (!lines.is_empty()).then(|| tied(&self.file, &lines)).flatten() {
+        if let Some(tied) = (!lines.is_empty()).then(|| tied(&self.file, &lines, until)).flatten() {
             writeln!(out, "{}", tied.trim_end()).unwrap();
         }
     }
 
     /// Writes the file with its hits and returns how many of them found no room.
-    fn write(&self, out: &mut String, whole: &[(usize, Holder)], room: &mut usize) -> usize {
+    fn write(&self, out: &mut String, whole: &[(usize, Holder)], room: &mut usize, until: Instant) -> usize {
         writeln!(out, "{}", self.path).unwrap();
         if self.found.binary {
             writeln!(out, " no text, but it has a hit").unwrap();
@@ -224,7 +226,7 @@ impl Shown {
                     let at = hit.map_or(0, |l| l.at);
                     writeln!(out, "{number}{sign}{}", cut(text[number - 1], at)).unwrap();
                 }
-                if let Some(calls) = calls(&self.file, holder.first, holder.last) {
+                if let Some(calls) = calls(&self.file, holder.first, holder.last, until) {
                     writeln!(out, "{}", calls.trim_end()).unwrap();
                 }
                 done = holder.last;

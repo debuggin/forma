@@ -37,6 +37,15 @@ k.GenerateConsoleCtrlEvent(0, 0)
 time.sleep(0.2)"""
 
 
+def path_of_compilers(path):
+    """The PATH without the folder of a Unix shell on Windows: its link.exe, which links files, would be taken for the
+    linker."""
+    folders = path.split(os.pathsep)
+    return os.pathsep.join(
+        one for one in folders if not all((Path(one) / name).is_file() for name in ("link.exe", "ls.exe"))
+    )
+
+
 def settings(folder):
     """The environment of the server: what forma.env says goes before what is set already. ${NAME} in a value is one that
     a line above has set."""
@@ -48,6 +57,8 @@ def settings(folder):
             if is_one and not line.startswith("#"):
                 value = re.sub(r"\$\{(\w+)\}", lambda one: found[one[1]], value.strip())
                 found[name.strip()] = value
+    # The readers start compilers.
+    found["PATH"] = path_of_compilers(found.get("PATH", ""))
     return found | {"FORMA_TOKEN": (folder / "token.txt").read_text("utf-8").strip()}
 
 

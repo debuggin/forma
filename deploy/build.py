@@ -14,6 +14,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
+from forma_start import path_of_compilers
+
 CLONE = Path(__file__).resolve().parent.parent
 MADE = CLONE / "target" / "deploy"
 EXE = ".exe" if os.name == "nt" else ""
@@ -82,17 +86,8 @@ def lacks(name, compiler, instead):
     return ""
 
 
-def path_of_compilers():
-    """The PATH without the folder of a Unix shell on Windows: its link.exe, which links files, would be taken for the
-    linker."""
-    folders = os.environ["PATH"].split(os.pathsep)
-    return os.pathsep.join(
-        one for one in folders if not all((Path(one) / name).is_file() for name in ("link.exe", "ls.exe"))
-    )
-
-
 def main():
-    os.environ["PATH"] = path_of_compilers()
+    os.environ["PATH"] = path_of_compilers(os.environ["PATH"])
     folder = Path(sys.argv[1]).resolve()
     new = folder / "new"
     new.mkdir(parents=True, exist_ok=True)

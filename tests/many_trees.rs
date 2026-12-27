@@ -1,8 +1,7 @@
 //! Many agents in as many working trees: how many readers run at once, how often one content is read, and what is left
 //! of them when the server is killed. This program is its own reader and its own server, so it runs on every system.
 
-use forma::facts::{Base, Facts, Trees};
-use sha2::{Digest, Sha256};
+use forma::facts::{Base, Facts, Trees, store::state};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Barrier};
@@ -51,9 +50,9 @@ fn read(words: &[String]) {
             std::thread::sleep(Duration::from_millis(50));
         }
         for file in ["a.h", unit] {
-            told += &format!("H\t{file}\t{:x}\n", Sha256::digest(std::fs::read(root.join(file)).unwrap()));
+            told += &format!("H\t{file}\t{}\n", state(std::fs::read(root.join(file)).unwrap()));
         }
-        let state = format!("{:x}", Sha256::digest(std::fs::read(root.join("a.h")).unwrap()));
+        let state = state(std::fs::read(root.join("a.h")).unwrap());
         std::fs::write(world.join("done").join(format!("{}.{unit}.{own}", &state[..8])), "").unwrap();
         told += "F\tcpp|base\ta.h\t1\t2\td\tbase\tint ()\n";
         told += &format!("F\tcpp|{unit}\t{unit}\t1\t2\td\t{unit}\tint ()\n");
@@ -168,7 +167,7 @@ impl World {
 
     /// How often a unit was read while the header had this text.
     fn read(&self, text: &str) -> usize {
-        let state = format!("{:x}", Sha256::digest(text));
+        let state = state(text);
         let done = self.folder.join("done").read_dir().unwrap().flatten();
         done.filter(|one| one.file_name().to_string_lossy().starts_with(&state[..8])).count()
     }

@@ -1,10 +1,12 @@
 //! The tool that looks at a change, on a small repository whose facts a store already holds.
 
 use forma::calls::TREES;
-use forma::facts::{Base, Trees, store::Store};
+use forma::facts::{
+    Base, Trees,
+    store::{Store, state},
+};
 use forma::tools::{call, tools};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
@@ -31,10 +33,10 @@ fn a_change_names_the_caller_it_did_not_touch() {
 
     let edited = "int work() {\n    return 2;\n}\n";
     let told = format!(
-        "H\ta.cpp\t{:x}\nF\tcpp|work\ta.cpp\t1\t3\td\twork\tint ()\nZ\ta.cpp\twhole\n\
-         H\tb.cpp\t{:x}\nF\tcpp|far\tb.cpp\t2\t2\td\tfar\tint ()\nE\tcpp|far\tcpp|work\tcall\tb.cpp\t2\t-\nZ\tb.cpp\twhole\n",
-        Sha256::digest(edited),
-        Sha256::digest(sources[1].1),
+        "H\ta.cpp\t{}\nF\tcpp|work\ta.cpp\t1\t3\td\twork\tint ()\nZ\ta.cpp\twhole\n\
+         H\tb.cpp\t{}\nF\tcpp|far\tb.cpp\t2\t2\td\tfar\tint ()\nE\tcpp|far\tcpp|work\tcall\tb.cpp\t2\t-\nZ\tb.cpp\twhole\n",
+        state(edited),
+        state(sources[1].1),
     );
     let stores = folder.path().join("stores");
     std::fs::create_dir(&stores).unwrap();

@@ -1,7 +1,9 @@
 //! What a reader told is kept once, taken back when it is told anew, and answered in full.
 
-use forma::facts::{Facts, Graph, store::Store};
-use sha2::{Digest, Sha256};
+use forma::facts::{
+    Facts, Graph,
+    store::{Store, state},
+};
 use std::path::Path;
 
 /// A tree with a header and the sources that see it, and what a reader tells of them.
@@ -28,7 +30,7 @@ impl Tree {
     }
 
     fn state(&self, file: &str) -> String {
-        format!("H\t{file}\t{:x}\n", Sha256::digest(std::fs::read(self.root().join(file)).unwrap()))
+        format!("H\t{file}\t{}\n", state(std::fs::read(self.root().join(file)).unwrap()))
     }
 
     fn take(&self, told: &str) -> Graph {

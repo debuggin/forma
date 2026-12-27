@@ -69,7 +69,7 @@ impl Files {
                     Some(stamp) => stamp.sha256.clone(),
                     None => std::fs::read(root.join(&path))
                         .or_else(|_| std::fs::read(built.join(&path)))
-                        .map(|bytes| format!("{:x}", Sha256::digest(bytes)))
+                        .map(super::store::state)
                         .unwrap_or_default(),
                 };
                 (path, Stamp { size, changed, sha256 })

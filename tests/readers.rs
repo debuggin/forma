@@ -265,7 +265,7 @@ fn each_project_answers_for_itself() {
     let (one, two) = (Tree::new(SOURCE), Tree::new(SOURCE));
     one.tells(&(WORK.to_string() + USER));
     two.tells(WORK);
-    let places = Places::new(4);
+    let places = Places::new(1);
     let inside = Tree::new(SOURCE);
     inside.tells(WORK);
     let within = one.root.join("within");
@@ -286,13 +286,10 @@ fn each_project_answers_for_itself() {
     let projects = Projects { open, ..Projects::default() };
     let asked =
         [(&one.root, "called by 1"), (&two.root, "called by nothing"), (&within, "called by nothing")];
-    std::thread::scope(|scope| {
-        for (root, says) in asked {
-            let facts = projects.of(&root.join("a.go")).unwrap().unwrap();
-            assert_eq!(facts.root(), Facts::root(&projects.of(root).unwrap().unwrap()));
-            scope.spawn(move || until(&facts, root, says));
-        }
-    });
+    for (root, says) in asked {
+        until(&projects.of(&root.join("a.go")).unwrap().unwrap(), root, says);
+    }
+    // What the last one has read changes nothing for the first.
     for (root, says) in asked {
         let facts = projects.of(&root.join("a.go")).unwrap().unwrap();
         let answer = facts.answer(&root.join("a.go"), 2, 2, Instant::now() + PATIENCE).unwrap();

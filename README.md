@@ -234,8 +234,9 @@ of `price` after you add a parameter, delete the function or remove the whole fi
 meaning either before the change or when the code was last read. Code that has never compiled since Forma first read it
 has no earlier version to fall back on.
 
-One server handles one repository with all its git worktrees, plus any script folders you add. Each worktree has its own
-results, but content that is identical in several of them is read only once.
+One server handles all your projects, each a repository with all its git worktrees, plus any script folders you add.
+Projects share nothing. Within one, each worktree has its own results, but content that is identical in several of them
+is read only once.
 
 ## Running it
 

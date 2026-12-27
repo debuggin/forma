@@ -96,8 +96,8 @@ A Rust repository needs a `Cargo.lock`, and `cargo` must be in the PATH of the s
 ### Connect your agents
 
 The next step restarts the server with the new settings and registers it with Claude Code, Codex and Antigravity,
-whichever of them you have. Be aware that `put` edits the settings of these agents and gives Claude Code a hook that
-starts the server if it isn't running. It then starts each one once, on the account you are logged in with, and has it
+whichever of them you have. Be aware that `put` edits the settings of these agents and gives each a hook that starts
+the server if it isn't running. It then starts each one once, on the account you are logged in with, and has it
 send a small request to check the connection:
 
 ```sh

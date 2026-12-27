@@ -12,5 +12,15 @@
         ]
       }
     ]
+  },
+  "Codex": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "{python} \"{hooks}/forma_start.py\" \"${FORMA_PROGRAM}\" \"${FORMA_CREDENTIALS}\" session", "timeout": 60 }] }
+    ]
+  },
+  "Antigravity": {
+    "SessionStart": [
+      { "type": "command", "command": "{python} \"{hooks}/forma_start.py\" \"${FORMA_PROGRAM}\" \"${FORMA_CREDENTIALS}\" session antigravity", "timeout": 60 }
+    ]
   }
 }

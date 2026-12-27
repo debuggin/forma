@@ -8,7 +8,7 @@
 # repository. What the server says goes into forma.log beside them.
 # It is a program on the machine and not in a container, because it reads the files where the agents work on them. It
 # starts without a window, at normal priority, and goes on when this shell ends. Nothing starts it with the machine; the
-# hook that install.sh brings does it when a session of Claude Code begins.
+# hook that install.sh brings does it when a session of an agent begins.
 set -eu
 : "${FORMA_CREDENTIALS:?name the folder with token.txt}"
 PROGRAM=${1:?name the program forma, in the folder that build.sh was given}

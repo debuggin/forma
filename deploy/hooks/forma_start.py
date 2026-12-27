@@ -1,19 +1,21 @@
 """Starts the one server of this machine, unless it runs already.
 
-  python forma_start.py PROGRAM FOLDER [session|anew]
+  python forma_start.py PROGRAM FOLDER [session [antigravity]|anew]
 
 FOLDER holds token.txt and, when something is to be set, forma.env with lines NAME=value. It gets forma.log, forma.pid and
 forma.lock. The settings lie in the file and not in the environment, so that the server is the same whoever starts it.
 
 run.sh runs this. When there is a folder `new` beside the program, as build.py makes it, or with the word anew, the running
 server first answers what it was asked and ends, what is new takes its place, and the server starts again. When the new one
-does not start, the old one is put back. Claude Code runs this when a session begins; then, with the word session, nothing
-is replaced, a failure is one line for the agent, and the session goes on.
+does not start, the old one is put back. Claude Code, Codex and Antigravity run this when a session begins; then, with the
+word session, nothing is replaced, a failure is one line for the agent, and the session goes on. Antigravity reads that
+line only as JSON, so there its name stands behind the word.
 """
 
 import contextlib
 import ctypes
 import http.client
+import json
 import os
 import re
 import shutil
@@ -229,7 +231,7 @@ def main():
     program, folder = (Path(given).resolve() for given in sys.argv[1:3])
     if WINDOWS:
         program = program.with_suffix(".exe")
-    word = "".join(sys.argv[3:])
+    word = "".join(sys.argv[3:4])
     try:
         env = settings(folder)
         url = f"http://{env['FORMA_LISTEN']}/mcp"
@@ -245,7 +247,9 @@ def main():
                 start(program, folder, env, url)
     except (OSError, ValueError, LookupError) as e:
         if word == "session":
-            print(f"The code search forma is not there: {e}. Tell the user, and search without it.")
+            line = f"The code search forma is not there: {e}. Tell the user, and search without it."
+            steps = {"injectSteps": [{"systemMessage": {"systemMessage": line}}]}
+            print(json.dumps(steps) if sys.argv[4:] == ["antigravity"] else line)
             return 0
         print(f"run: {e}", file=sys.stderr)
         return 1

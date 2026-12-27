@@ -232,7 +232,8 @@ class Hooks:
         does = []
         for one in entry.get("hooks", []):
             # Of a command its program file: the first word that is no option of the interpreter.
-            words = [word for word in one.get("args", []) if not word.startswith("-")]
+            words = one.get("args") or re.findall(r'"[^"]*"|\S+', one.get("command", ""))[1:]
+            words = [word.strip('"') for word in words if not word.startswith("-")]
             # A hook of somebody else may be of a type that has neither.
             what = one.get("url") or (words[0] if words else one.get("command", ""))
             does.append((one.get("type"), re.split(r"[/\\]", what)[-1]))

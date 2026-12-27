@@ -9,7 +9,7 @@ or newer. Nobody has tried them on macOS yet.
 |---|---|
 | `build.sh FOLDER` | Builds the server and the readers into a program folder |
 | `run.sh PROGRAM [anew]` | Starts the server unless it is already running, and installs anything new that `build.sh` has built |
-| `install.sh show\|put\|out\|ask` | Registers the server with every agent on this machine, together with its hook for Claude Code, or removes them |
+| `install.sh show\|put\|out\|ask` | Registers the server with every agent on this machine, together with its hook, or removes them |
 
 The other files here are used by these three scripts.
 
@@ -124,8 +124,9 @@ agents it did not find. `put` and `ask` each start every agent once and send a s
 agent is logged in with. All agents share one token, since Forma only reads.
 
 The server and its token are written into each agent's own settings: `.claude.json` and `settings.json` for Claude Code,
-`~/.codex/config.toml` for Codex and `~/.gemini/config/mcp_config.json` for Antigravity. Everything else in these files
-is left as it was, and if the script doesn't recognise the structure of a file, it leaves that file alone and says why.
+`~/.codex/config.toml` for Codex and `~/.gemini/config/mcp_config.json` for Antigravity. The hook of the last two goes
+into `hooks.json` in the same folders. Everything else in these files is left as it was, and if the script doesn't
+recognise the structure of a file, it leaves that file alone and says why.
 
 Before changing a file for the first time it saves a copy as `<file>.before-forma`. `out` takes the entries out of the
 file and then deletes the copy, even if the file has been changed by others in the meantime. If other servers were
@@ -136,19 +137,24 @@ Run `put` again whenever the token changes, and restart sessions that are alread
 change. If this server replaces another MCP server, `sh install.sh put <name of that server>` also removes that server's
 entries; `out` does not bring them back.
 
-Claude Code also gets a hook, `hooks/forma_start.py`. Nothing starts Forma when the machine boots, so the hook starts
+Each agent also gets a hook, `hooks/forma_start.py`. Nothing starts Forma when the machine boots, so the hook starts
 the server at the beginning of a session if it isn't running yet. If the server can't start, the agent is told so, along
 with the reason, and the session continues. The hook stores the absolute paths of this clone and of the program folder,
-so run `put` again if you move either of them.
+so run `put` again if you move either of them. Codex runs a new or changed hook only after you have looked at it there
+with `/hooks`.
 
 ### The first session after a reboot
 
-Claude Code connects to its MCP servers before the hook has finished, so the first session may be too early:
+The agents connect to their MCP servers before the hook has finished, so the first session may be too early:
 
 | Session | Has Forma |
 |---|---|
 | Interactive Claude Code | From two to four seconds after it starts |
 | `claude -p` | Only if something else delays it for long enough |
-| Codex, Antigravity | Not at all, since they have no such hook |
+| Interactive Codex | Not in this session; after `/new`, yes |
+| `codex exec` | Yes |
+| Interactive Antigravity | From the third message at the latest, sometimes from the first |
+| `agy -p` | No |
 
-To be certain, run `run.sh` first. Every later session has Forma from the start.
+To be certain, run `run.sh` first. Every later session has Forma from the start. The hook was tried with Codex and
+Antigravity on Windows, not yet on Linux.

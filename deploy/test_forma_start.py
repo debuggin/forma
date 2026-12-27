@@ -1,5 +1,7 @@
 """python deploy/test_forma_start.py    on any system; nothing outside a temporary folder is touched"""
 
+import io
+import json
 import os
 import sys
 import tempfile
@@ -9,6 +11,8 @@ from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agents
 import forma_start
 
 
@@ -39,6 +43,30 @@ class Settings(unittest.TestCase):
             found = forma_start.settings(self.folder)
         self.assertEqual((found["FORMA_BUILT"], found["FORMA_COMMANDS"]), ("/a", "/a/b"))
         self.assertEqual((found["FORMA_TOKEN"], found["FORMA_LISTEN"]), ("secret", "127.0.0.1:8771"))
+
+
+class Hook(unittest.TestCase):
+    def said(self, *words):
+        with tempfile.TemporaryDirectory() as folder, mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            with mock.patch("sys.argv", ["forma_start.py", f"{folder}/forma", folder, "session", *words]):
+                self.assertEqual(forma_start.main(), 0)
+        return out.getvalue()
+
+    def test_a_failure_is_a_line_and_for_antigravity_the_same_line_as_json(self):
+        self.assertRegex(self.said(), "^The code search forma is not there: .*token.txt")
+        step = json.loads(self.said("antigravity"))["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertRegex(step, "^The code search forma is not there: .*token.txt")
+
+    def test_put_after_a_move_changes_the_hook_and_out_takes_it(self):
+        wanted = json.loads((Path(__file__).resolve().parent / "hooks.json").read_text("utf-8"))["Codex"]
+
+        def hooks(folder):
+            return agents.Hooks(lambda name: json.loads(json.dumps(wanted).replace("${FORMA_CREDENTIALS}", folder)))
+
+        other = json.dumps({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "python other.py"}]}]}})
+        there = hooks("/b/two").put(hooks("/a/one").put(other, "forma"), "forma")
+        self.assertEqual((there.count("forma_start.py"), "/a/one" in there), (1, False))
+        self.assertEqual(json.loads(hooks("/b/two").take(there, "forma")), json.loads(other))
 
 
 if __name__ == "__main__":

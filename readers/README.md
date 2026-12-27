@@ -1,26 +1,28 @@
 # The readers
 
-A reader is a program for one language. It reads the code with that language's own compiler and writes who calls whom, as
-lines that `FORMAT.md` tells. The server starts a reader for what has changed when somebody asks. A language without a
-reader is named in the answer as not known; the others go on.
+A reader is a program that extracts facts from the code of one language. It uses that language's own compiler where
+there is one, finds out who calls whom, and writes the result in the line format described in [FORMAT.md](FORMAT.md).
+When a query comes in, the server runs the readers on whatever has changed. If a language has no reader, answers say
+that its callers are not known, and the other languages work as usual.
 
-| Folder | Language | One unit is | Its facts come from | To build it | To run it |
+| Folder | Language | One unit is | Source of its facts | Needed to build it | Needed to run it |
 |---|---|---|---|---|---|
-| `cpp` | C, C++ | a source of `compile_commands.json` | clang | LLVM's archive, CMake | the compile database |
-| `go` | Go | a `go.mod` | go/types | Go | the same Go, and the modules' dependencies on the disk |
-| `csharp` | C# | a `.csproj` | Roslyn | the .NET SDK | the same SDK, and `forma-csharp commands` after a restore |
-| `rust` | Rust | the outermost `Cargo.toml` | rustc, through cargo | Rust | the same Rust, and the dependencies on the disk |
+| `cpp` | C, C++ | a source file in `compile_commands.json` | clang | the LLVM archive, CMake | the compilation database |
+| `go` | Go | a `go.mod` | go/types | Go | the same Go, and the modules' dependencies on disk |
+| `csharp` | C# | a `.csproj` | Roslyn | the .NET SDK | the same SDK, and one run of `forma-csharp commands` after a restore |
+| `rust` | Rust | the outermost `Cargo.toml` | rustc, through cargo | Rust | the same Rust, and the dependencies on disk |
 | `lua` | Lua | a file | its syntax | Rust | nothing |
 | `python` | Python | a file | Pyrefly 1.5.3 | Rust | Pyrefly |
 | `shell` | shell, PowerShell, batch | a file | its syntax | Rust | nothing |
-| `names` | what is tied by a name | its names file | syntax, SQLite, Postgres' parser | Rust, a C compiler | git |
+| `names` | whatever is connected by a registered name | its names file | syntax, SQLite, Postgres' parser | Rust, a C compiler | git |
 
-`lines` is the part that the readers written in Rust share.
+A unit is the piece of code a reader processes as a whole. The `lines` folder holds the code shared by the readers
+written in Rust.
 
 ## Setting them up
 
-`FORMA_CPP` and `FORMA_COMMANDS` name the C++ reader and the folder of its compile database. `FORMA_READERS` names a file
-for the others; a language that isn't in it is not read:
+The C++ reader and the folder of its compilation database are set with `FORMA_CPP` and `FORMA_COMMANDS`. All other
+readers are listed in the file that `FORMA_READERS` points to. A language that isn't listed there is not read:
 
 ```json
 {
@@ -36,38 +38,46 @@ for the others; a language that isn't in it is not read:
 }
 ```
 
-`program` is needed. `commands` is the folder with the `compile_commands.json` and belongs to C# alone. `arguments` are the
-reader's own, and its README tells them. `environment` is added to what the server's own has. `file` belongs to `names` alone: its names file,
-by its path in the tree. When git ignores it, that of the built tree counts for all.
+- `program` is required.
+- `commands` applies only to C# and is the folder containing its `compile_commands.json`.
+- `arguments` are passed on to the reader; each reader's README describes the ones it accepts.
+- `environment` is added to the environment of the server.
+- `file` applies only to `names` and is the path of its names file within the working tree. If git ignores that file,
+  the copy in the tree named by `FORMA_BUILT` applies to all worktrees.
 
-No answer waits for the names. The last reading is used, what has changed since is said, and a new one is made behind it.
+Answers never wait for the `names` reader. They use its last results and say what has changed since, while a new run
+proceeds in the background.
 
 No reader fetches anything from the network.
 
-`FORMA_FOLDERS` names more folders, parted with `:`, on Windows with `;`, whose Lua, Python and scripts are read too: a
-repository of its own, a folder in no repository, or one that git ignores in the tree that was built. Each has facts of its
-own.
+`FORMA_FOLDERS` lists additional folders, separated by `:`, or by `;` on Windows, whose Lua, Python and shell,
+PowerShell and batch scripts are read too. Such a folder can be a separate repository, a folder outside any repository,
+or one that git ignores in the tree named by `FORMA_BUILT`. Each has its own set of facts.
 
 ## How the server calls one
 
 `<program> --root <tree> --built <tree that was built> --units <file with a unit in each line> --out <file> [--commands
-<folder>] [arguments]`. The C++ reader has a form of its own.
+<folder>] [arguments]`. The C++ reader has a command line of its own.
 
-- `--root` is the working tree that is asked about. What only a build makes and git leaves out is taken from `--built`.
-- It writes to `--out` what it could read. When something is missing from it, it ends with another code than 0 and says on
-  stderr `<unit>: <why>` for each unit that it couldn't read; that comes into the answer.
-- It names every file whose change could change what it tells, also one that it looked for and did not find, and every
-  source in its unit's folder that no build takes.
+- `--root` is the working tree the query is about. Files that only a build produces and git ignores are taken from
+  `--built`.
+- The reader writes everything it could read to `--out`. If anything is missing from that, it exits with a non-zero code
+  and prints `<unit>: <why>` to stderr for each unit it couldn't read. The reason is included in the answer to the
+  agent.
+- It lists every file whose contents could affect its results, including files it looked for and didn't find, and every
+  source file in its unit's folder that isn't part of any build.
 
 ## Tests
 
-Each reader has made-up code in `cases` and a test that holds what it tells against what the compiler makes of the same
-code: every call the compiler writes must be told, and none that it does not write.
+Each reader has made-up code in `cases` and a test that compares the reader's output with an independent account of the
+same code. For the compiled languages that is what the compiler generates: every call the compiler emits must be
+reported, and none that it doesn't emit. For Python it is the calls made when the code runs. The expected results for
+Lua and the scripts are marked in the cases themselves, and those for `names` are in a file next to them.
 
 | | |
 |---|---|
-| C++ | `cargo test --test cpp -- --ignored`, with `FORMA_CPP` |
-| C# | `cargo test --test csharp -- --ignored`, with `FORMA_CSHARP`, and `dotnet` in the PATH |
+| C++ | `cargo test --test cpp -- --ignored`, with `FORMA_CPP` set |
+| C# | `cargo test --test csharp -- --ignored`, with `FORMA_CSHARP` set and `dotnet` in the PATH |
 | Go | `go test` in `readers/go` |
-| Python | `cargo test -p forma-python -- --ignored`, with `FORMA_PYREFLY`, and Python in the PATH: there the code runs |
+| Python | `cargo test -p forma-python -- --ignored`, with `FORMA_PYREFLY` set and Python in the PATH, since the test runs the code |
 | Rust, Lua, shell, names | `cargo test --workspace` |

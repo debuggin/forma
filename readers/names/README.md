@@ -1,29 +1,31 @@
 # The names reader
 
-Tells what is tied by a registered name and by no call a compiler sees:
+Finds connections that are made by a registered name and not by a call that a compiler sees:
 
-| Name | Offered by | Used by |
+| Name of | Offered by | Used by |
 |---|---|---|
-| of a script | what C++ hands to Lua, through its own interface or through Lua's C interface | Lua |
-| of a C export | the readers of C++ and Rust | C# (`DllImport`, `LibraryImport`), functions that look a symbol up |
-| of a table, column, view or function in a database | `CREATE` and `ALTER`, for SQLite and Postgres | statements in the code and in `.sql` files |
-| of a setting | a JSON schema | the functions that read settings, and the files that give them values |
-| of a file | the tree | CMake, Dockerfiles and their ignore files, shell and batch, Lua, lists in the settings |
+| a script function | what C++ exposes to Lua, through the project's own interface or Lua's C API | Lua |
+| a C export | the C++ and Rust readers | C# (`DllImport`, `LibraryImport`), functions that look up a symbol |
+| a table, column, view or function in a database | `CREATE` and `ALTER`, for SQLite and Postgres | statements in the code and in `.sql` files |
+| a setting | a JSON schema | the functions that read settings, and the files that give them values |
+| a file | the tree | CMake, Dockerfiles and their ignore files, shell and batch, Lua, lists in the settings |
 
-A name is followed from where it is written to where it is used: through variables, fields, parameters, loops, `require` and
-texts that are joined. Nothing is told by likeness. What is known only at run time is told as not settled, and a name that
-is used and offered nowhere as absent.
+A name is followed from where it is written to where it is used, through variables, fields, parameters, loops, `require`
+and concatenated strings. Nothing is ever reported because two names look alike. A name known only at run time is
+reported as not settled, and a name that is used but offered nowhere as absent.
 
-SQL is read by the databases' own parsers. SQLite compiles each statement against the tables the code makes. Postgres' parser,
-from the crate `pg_query`, reads the statements, and the bodies of functions in PL/pgSQL.
+SQL is read by the databases' own parsers. SQLite compiles each statement against the tables that the code creates.
+Postgres' parser, from the crate `pg_query`, reads the statements and the bodies of PL/pgSQL functions.
 
-`cargo build --release -p forma-names` builds it, with a C compiler and nothing else: `parsers/postgres` compiles the C sources
-of `pg_query` and leaves its Rust side out, which would need libclang. To run, it needs `git`.
+Build it with `cargo build --release -p forma-names`, which needs a C compiler besides Rust and nothing else:
+`parsers/postgres` compiles the C sources of `pg_query` and leaves out its Rust side, which would need libclang. To run,
+the reader needs `git`.
 
 ## The names file
 
-Its unit is a file of the project that says what the project's own interfaces are called. `{}` is enough for everything that
-goes by a common interface. A function in it that no file defines is told as `no function`.
+The reader has a single unit, a file in your project that says what the project's own interfaces are called. `{}` is
+enough if everything goes through widely used interfaces. If the file mentions a function that isn't defined anywhere,
+the reader reports it as `no function`.
 
 ```json
 {
@@ -42,19 +44,30 @@ goes by a common interface. A function in it that no file defines is told as `no
 }
 ```
 
-- `scripts`: `tables` are the C++ types that are tables of the scripts, `set` the methods that put a function or a table into
-  one, `install` those that make a table's fields the globals. `function_type` is what a registered function is wrapped in, and
-  `function_field` its member that holds it. `object` is the type of a script object, its members for the name and the methods,
-  and a method's members for name and function. `transparent` are types and functions that only hand their argument on, `member`
-  the methods that read a field by its key. `calls` names a function of a script file that the host calls, with the C++ function
-  that makes its argument. `root_functions` and `root_fields` give a script the tree's own folder, and `runs` are functions that
-  run a program, each with the field of its result that holds the output.
-- `settings`: `schema` is the JSON schema, `values` the folders of the files with values, `readers` the functions that are asked
-  for a setting, with the arguments that make its key.
-- `symbols`: the functions that look a native symbol up. A function of Go is named with its package's folder, and the receiver
-  of a method is argument 0.
-- `files`: `context` is the folder images are built from, `settings` the settings that hold paths of the tree.
+`scripts` describes how C++ exposes functions to Lua:
+
+- `tables`: the C++ types that represent script tables.
+- `set`: the methods that put a function or a table into such a table.
+- `install`: the methods that turn a table's fields into globals.
+- `function_type` and `function_field`: the type a registered function is wrapped in, and the member of that type that
+  holds the function.
+- `object`: the type of a script object, its members for the name and the methods, and a method's members for the name
+  and the function.
+- `transparent`: types and functions that only pass their argument on.
+- `member`: the methods that read a field by its key.
+- `calls`: a function in a script file that the host calls, together with the C++ function that produces its argument.
+- `root_functions` and `root_fields`: functions and fields that give a script the root folder of the tree.
+- `runs`: functions that run a program, each with the field of its result that holds the output.
+
+The other sections:
+
+- `settings`: `schema` is the JSON schema, `values` lists the folders of the files that contain values, and `readers`
+  lists the functions that look up a setting, with the positions of the arguments that form its key.
+- `symbols`: the functions that look up a native symbol. A Go function is written with the folder of its package, and
+  the receiver of a method is argument 0.
+- `files`: `context` is the folder container images are built from, and `settings` lists the settings that hold paths
+  within the tree.
 
 ## Tests
 
-`cargo test -p forma-names` reads the made-up project in `cases/kiosk` and holds what is told against `cases/kiosk.tsv`.
+`cargo test -p forma-names` reads the made-up project in `cases/kiosk` and compares the result with `cases/kiosk.tsv`.

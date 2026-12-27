@@ -1,24 +1,28 @@
-# The reader of scripts
+# The script reader
 
-It reads shell (`.sh`, `.bash`), PowerShell (`.ps1`, `.psm1`) and batch (`.bat`, `.cmd`). All of it comes from their syntax,
-and a call is a link only where the scripts themselves say which function it is.
+Reads shell (`.sh`, `.bash`), PowerShell (`.ps1`, `.psm1`) and batch (`.bat`, `.cmd`) scripts. Everything it reports
+comes from their syntax, and a call is reported as a link only where the scripts themselves determine which function it
+reaches.
 
-`cargo build --release -p forma-shell` builds it. It needs nothing else to run and has no arguments of its own. One program
-is named for the three languages: `shell`, `powershell` and `batch`.
+Build it with `cargo build --release -p forma-shell`. It needs nothing else to run and has no arguments of its own. The
+same program is entered for three languages: `shell`, `powershell` and `batch`.
 
-A script is read together with what it takes in: a file behind `.` or `source`, and in PowerShell a module behind
-`Import-Module` or `using module`, with its manifest. The path may be put together from the script's own folder, from variables
-and loops that the script sets itself, and with `dirname`, `cd ... && pwd`, `Join-Path` or `Split-Path`. A path without a folder
-known beforehand counts when only one of the script's folder and the root has the file.
+A script is read together with the files it includes: those after `.` or `source`, and in PowerShell also modules loaded
+with `Import-Module` or `using module`, along with their manifests. The path may be built from the script's own folder,
+from variables and loops that the script sets itself, and with `dirname`, `cd ... && pwd`, `Join-Path` or `Split-Path`.
+A relative path whose starting folder isn't known counts only if the file exists in exactly one of two places, the
+script's folder and the root.
 
-| | Told as a link | Named as not settled |
+| | Reported as a link | Reported as not settled |
 |---|---|---|
-| all | a command that is the name of a function, when only one can be meant there: one defined before, in a subshell only in there | a name that several can have; a name nobody defines, when a script that is taken in cannot be found |
-| shell | also in `trap`, and in `bash -c` for a function that is exported; `run f` where `run` calls its arguments, as a name | a variable, `"$@"`, `eval`, an alias |
-| PowerShell | also `& Name`, a method on `$this`, on a class or on a variable that only ever has that class | `& $variable`, `Invoke-Expression`, an alias, a method on any other value |
-| batch | `call :label`; `goto label`, as a name | a label with a variable in it |
+| all | a command that is the name of a function, if only one function can be meant there. The function has to be defined by the time the call runs, and one defined in a subshell counts only inside it | a name that several functions can have; a name nobody defines, if an included script can't be found |
+| shell | also in `trap`, and in `bash -c` for an exported function; in `run f`, where `run` calls its arguments, `f` is recorded as mentioned, not as called | a variable, `"$@"`, `eval`, an alias |
+| PowerShell | also `& Name`, and a method on `$this`, on a class, or on a variable that only ever holds that class | `& $variable`, `Invoke-Expression`, an alias, a method on any other value |
+| batch | `call :label`; the label in `goto label` is recorded as mentioned, not as called | a label that contains a variable |
 
-What runs is never guessed from a word that looks like a function: it stands as not settled, or, when the script does not run
-it, nowhere. Commands of the system are X lines. A script without an ending and scripts inside of other files are not read.
+The reader never guesses what runs from a word that merely looks like a function. Such a word is reported as not
+settled, or not at all if the script doesn't run it. System commands are written as X lines (see
+[FORMAT.md](../FORMAT.md)). Scripts without a file extension and scripts embedded in other files are not read.
 
-`cargo test -p forma-shell` holds the facts of `cases` against the marks in them. Bash, PowerShell and cmd run these files.
+`cargo test -p forma-shell` compares the facts about `cases` with the marks in those files. Bash, PowerShell and cmd
+also run the files.

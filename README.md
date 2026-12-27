@@ -1,24 +1,25 @@
 # Forma
 
-Forma searches code for AI agents, and tells them with each hit what it will touch. An agent greps as it always has. It gets
-the same hits, each in the function it stands in, and below it who calls that function, as the compiler knows it. After an
-edit it can ask what still depends on the change and wasn't looked at. It is one server over
-[MCP](https://modelcontextprotocol.io) with three tools, and no code leaves the machine.
+Forma is a code search for AI agents that also tells them what a change would affect. An agent greps as it always has
+and gets the same hits, each listed under the function that contains it. When a search comes down to a few functions,
+each of them arrives with its callers, as the compiler knows them. After an edit, the agent can ask what depends on the
+changed code and hasn't been changed with it. Forma is a single server that speaks
+[MCP](https://modelcontextprotocol.io) and has three tools, and no code leaves your machine.
 
-A *forma* was a shoemaker's last in Rome, the wooden foot that a shoe is built around. When the two don't fit, it isn't the
-last that is wrong.
+In Rome, a *forma* was a shoemaker's last, the wooden foot that a shoe is built around. In our case the compiler's facts
+are the last and an agent's change is the shoe. When the two don't fit, it isn't the last that is wrong.
 
-If all your code fits into a few files that an agent reads whole anyway, you don't need this.
+If all your code fits into a few files that an agent reads in full anyway, you don't need this.
 
 ## Start it
 
-You need Git, Rust 1.96 or newer, a C compiler and Python 3.11 or newer, on Windows or Linux. On macOS nobody has tried it
-yet. There is no Dockerfile, and that is on purpose: Forma reads the files where your agents work on them, and asks the
-compilers that are there, so it runs on the machine itself. [Pensum](https://github.com/debuggin/pensum), which keeps the
-tasks for the same agents, is cloned beside it, because the program that puts either of them into your agents lives there.
-You don't have to run it.
+You need Git, Rust 1.96 or newer, a C compiler, Python 3.11 or newer and OpenSSL (Git Bash includes it), on Windows or
+Linux. Nobody has tried it on macOS yet. The lack of a Dockerfile is deliberate: Forma reads files where your agents
+work on them and calls the compilers installed there, so it runs directly on the host. You also clone
+[Pensum](https://github.com/debuggin/pensum), our task store for agents, next to it, because the script that registers
+either server with your agents lives in that repository. You don't have to run Pensum itself.
 
-On Windows, say all this in the shell of Git:
+On Windows, run all of these commands in Git Bash:
 
 ```sh
 git clone https://github.com/debuggin/pensum.git
@@ -32,12 +33,14 @@ openssl rand -hex 32 > "$FORMA_CREDENTIALS/token.txt"
 sh deploy/run.sh ~/forma-programs/forma
 ```
 
-It listens on `http://127.0.0.1:8771/mcp`, and the two searches work already, on any folder. If something else has that port,
-put a line like `FORMA_LISTEN=127.0.0.1:8780` into a file `forma.env` beside the token before the first start. Whoever has
-the token can read every file that the server can, so look after it.
+The server listens on `http://127.0.0.1:8771/mcp`, and its two search tools, `grep` and `ast_grep`, already work on any
+folder. If that port is taken, create a file named `forma.env` next to the token before the first start, with a line
+such as `FORMA_LISTEN=127.0.0.1:8780`. Anyone who has the token can read every file the server can read, so look after
+it.
 
-Who calls whom needs a word about your code: which repository it is, and which compilers to ask. For a repository `harbour`
-in Rust that is in the same `forma.env`, with whole paths, on Windows like `C:/Users/me/harbour`:
+To report who calls whom, Forma needs to know which repository your code is in and which compilers to ask. For a Rust
+repository called `harbour`, add these lines to the same `forma.env`. Paths must be absolute; on Windows they look like
+`C:/Users/me/harbour`:
 
 ```
 FORMA_BUILT=/home/me/harbour
@@ -45,15 +48,15 @@ FORMA_STORES=/home/me/forma-settings/stores
 FORMA_READERS=/home/me/forma-settings/readers.json
 ```
 
-and the file `readers.json` that it names:
+Then create the `readers.json` file that the last line refers to:
 
 ```json
 { "rust": { "program": "/home/me/forma-programs/forma-rust" } }
 ```
 
-Rust needs a `Cargo.lock` in the repository, and `cargo` in the PATH of the shell that starts the server.
-[readers/README.md](readers/README.md) has the other languages. Then start the server anew with that, and put it into Claude
-Code, Codex and Antigravity:
+For Rust, the repository must contain a `Cargo.lock`, and `cargo` must be in the PATH of the shell that starts the
+server. The other languages are covered in [readers/README.md](readers/README.md). Now restart the server so that it
+picks up the new settings, and register it with Claude Code, Codex and Antigravity:
 
 ```sh
 sh deploy/run.sh ~/forma-programs/forma anew
@@ -61,17 +64,19 @@ export FORMA_PROGRAM=~/forma-programs/forma
 sh deploy/install.sh put          # show in place of put only says what it would change
 ```
 
-At the end `put` starts each of these agents once, with a small request on the account it is logged in with, to see that it
-gets an answer. Any other client brings the token with every request, as `Authorization: Bearer <token>`. To set up Claude
-Code by hand, for one project, write this into the file `.mcp.json` in its folder:
+As its last step, `put` starts each of these agents once and sends a small request, using the account the agent is
+logged in with, to check that it gets an answer from Forma. Any other MCP client has to send the token with every
+request, as `Authorization: Bearer <token>`. To set up Claude Code by hand for a single project, put this into a file
+named `.mcp.json` in the project's folder:
 
 ```json
 { "mcpServers": { "forma": { "type": "http", "url": "http://127.0.0.1:8771/mcp",
     "headers": { "Authorization": "Bearer <token>" } } } }
 ```
 
-There is nothing to tell the agents. They search as they always do. Say one of them is to lower what a child pays for the
-ferry. The harbour has two functions called `price`, and this is what a `grep` for `fn price` says of the one it is after:
+The agents need no instructions; they search as they always do. Suppose one of them has been asked to lower the child
+fare on a ferry. The `harbour` repository has two functions called `price`, and this is what a `grep` for `fn price`
+returns for the one it is after:
 
 ```
 src/tickets.rs
@@ -86,9 +91,10 @@ called by 2:
 a change reaches 3 functions: src 3
 ```
 
-The other `price` is for freight. It comes in the same answer, with its own caller below it, and the two are never mixed up.
-When the new price is in, `check_change` compares the files with the last commit, or with the one named in `since`, and says
-what nobody has looked at:
+The last line also counts the callers of those callers, by folder. The other `price` is for freight. It appears in the
+same answer with its own caller listed below it, and the two are never mixed up. Once the agent has changed the fare,
+`check_change` compares the files with the last commit, or with the commit given in `since`, and reports which callers
+were left untouched:
 
 ```
 changed: 1 functions, types and fields; 1 of them are used where nothing is changed
@@ -97,157 +103,158 @@ tickets::price is called by 2 functions unchanged:
  src/tickets.rs:7 tickets::sell
 ```
 
-## How can a graph be wrong?
+## Why Forma exists
 
-A search does its job. You ask for a name and get forty lines, and they are the right forty. You change one of them. It
-builds, the tests you thought of are green, and next week somebody repairs a place that nobody had looked at, because nothing
-had said that it was there.
+You ask an agent to change a function, and it does everything you could reasonably expect: it greps for the name, edits
+the lines it finds, and hands you a build with green tests. A week later somebody is repairing a caller in some other
+corner of the code, which the change had broken and which nothing had thought to mention. Grep can't be blamed for that,
+since it was asked where a word appears and not who depends on it.
 
-We went through our own history for repairs like that and found fifty-eight. In thirty-three the forgotten place hung on a
-call or a type, so anybody who had asked "who uses this?" would have had it. In twelve it hung on a name that is written
-down twice: a script calls what the program behind it offers, a statement names a column, a list names a file. In the other
-thirteen nothing in the code ties the two places at all, and for those you still need a colleague.
+We had seen this happen often enough to go back through our own repository and count, and we found 58 repairs of
+something that an earlier change had overlooked. In 33 of them the two places were joined by a call or a type, so
+anybody who had bothered to ask "who uses this?" would have been told. In 12 they were joined only by a name written
+down twice, such as an SQL column or a file in a list. In the other 13 nothing in the code joins them at all, and for
+those you still need a colleague.
 
-Now, we did have a tool that knew who uses what. It had a graph of the whole code, and agents hardly ever asked it. They
-grep. They have always grepped, and you can put something better beside it for as long as you like. It was also thirteen days
-behind the code, so they had a point.
+What made the 33 embarrassing was that we already owned a tool that could answer the question. It held a graph of the
+entire codebase, and our agents hardly ever went near it, because agents grep. They have always grepped, and you can put
+something better next to grep for as long as you like. The graph was also nearly two weeks behind the code, so they had
+a point.
 
-We did the obvious thing and looked for a better graph. We found one that read code well. Then we checked sixty
-of its calls, all to names that more than one function has, and forty-one led to the wrong function. It went like this: here
-is a call of `price`, there are three functions called `price`, so one of them gets it. We wrote it all up properly, what
-was right how often, where it was good enough, and what could be better. The answer was one line.
+Naturally we concluded that what we needed was a better graph. We found one that read code well, took 60 of its calls,
+all to names that more than one function has, and looked them up in the code, where 41 of them turned out to lead to the
+wrong function. Faced with a call to `price` and several functions of that name, the graph had simply picked one and
+reported it with a straight face. We wrote up with great care how often it was right and how it might be improved, and
+the owner of the project replied with a single line:
 
 > how can a graph be wrong, it's fact
 
-There isn't much to say to that. A call is no matter of opinion. When the program is built, something settles which `price`
-is meant, every single time. If our graph saw it differently, then it wasn't a graph of the code. It was a graph of the
-words in it, and we'd been measuring how often a fact was true.
+There isn't much to say to that, because when a program is built, something settles which `price` is meant every single
+time. If our graph saw it differently, it wasn't a graph of the code but of the words in the code, and we had been
+carefully measuring how often a fact was true.
 
-### Ask the one that knows
+### Ask the compiler, answer in grep
 
-So Forma has no opinion about your code. For each language a small program of its own asks the compiler that builds it, and
-writes down what that one has settled. Where nobody can settle it, as in much of Lua, that is what it says, and equal names
-prove nothing.
+So Forma leaves the question to the one program that has to get it right. For each language it has a small helper, which
+we call a reader, that asks the compiler which function every call means and writes down the answer. For Python it has
+to make do with a type checker, and for Lua and shell scripts, which have neither, it goes by the syntax and admits it
+when the syntax doesn't settle a call.
 
-You'd think a compiler is hard to misquote, but we managed it in twelve different ways in C++ alone, until we had clang write
-out every call it really makes and held our list against that: three hundred thousand calls between our functions, and two
-were missing.
+That gave us a graph that was right, which nobody was going to ask any more often than the one that was wrong. Rather
+than teach agents a better habit, we put the graph inside the one they have. Forma's search tool is called `grep`, takes
+the arguments they already use and finds what ripgrep finds, and it lists a function's callers whether or not anybody
+thought to ask.
 
-The other mistake was being too honest. At first every answer ended with all that Forma couldn't be sure of, like the small
-print on a loan. Then the person it was all for read one of them, and asked us: "Why doesn't it say nothing extra?" Quite.
-Now it speaks up only where the unsettled place could really be the one you asked about.
+To see whether they would take to it, we gave Claude small coding tasks, left its own search switched on and never
+mentioned Forma. In 267 of 268 runs its first search went to Forma, which is the kind of number that ought to make you
+suspicious. It proves that agents will use the thing, and nothing about whether it does them any good.
 
-### Go where they already are
+The answers themselves were another matter, because they were honest to a fault: every one of them ended with a list of
+everything Forma couldn't be sure of, like the small print on a loan. The owner read one and asked, "Why doesn't it say
+nothing extra?", and we had no good answer. An unsettled place is now mentioned only when it could really be a use of
+the function you asked about.
 
-Nobody was going to ask a graph, so the graph went into grep. The tool is called `grep`, takes the arguments agents give
-grep, and finds what ripgrep finds. We put thousands of searches that agents had really made through both, until not one line
-was different. You ask where a word stands, and you're told on the way what it costs to touch it.
-
-Nobody has to be told to use it. We gave Claude 267 small jobs in code, and not one of them mentioned Forma. In 266 its first
-search went there, and in every job that changed code it called `check_change`.
-
-For a while we could also say that it was faster than the real one. That was a lovely number. Then we saw that the two
-hadn't been running on the same processor cores, and on the same ones they are about level. That will do. Nobody ever broke a
-caller by finding it a few milliseconds late.
-
-### Twenty copies of a good limit
-
-Our agents each work in a copy of the code of their own, twenty of them on a busy evening. There was a limit on how many
-readers may run at once, and it worked. It worked for each copy. Around midnight one server had 184 readers going, and the
-machine had less than a tenth of a gigabyte left. We ended the server, and the readers, whom nobody had told, carried on.
-
-Now there is one limit for the whole server, a file that is the same in twenty copies is read once, and when the server goes,
+The next mistake cost us the machine's entire memory. Each of our agents works in a git worktree of its own, and we had
+sensibly limited how many readers could run at once. The limit worked perfectly, in every worktree separately, until one
+server had 184 readers going, and when we killed that server, the readers, whom nobody had told, carried on. There is
+now one limit for the whole server, a file that is the same in several worktrees is read once, and when the server goes,
 its readers go with it.
 
 ### What it can't do
 
-It ties together what the compiler ties and what goes by a registered name, and nothing else. A registered name is one that
-one side makes known and the other side asks for: a function that a program offers to its scripts, a table, a setting, a file
-in a list.
+Forma follows calls, types and registered names. A registered name is one that one side makes known and the other side
+asks for: a function that a program exposes to its scripts, a database table, a setting, a file in a list.
 
-We took seven of our old repairs that hung on such a name and played the change again as it was made. In five,
-`check_change` names every place that had been forgotten. In the other two there is no name to go by: an image that lacks a
-new header, and a script that sends one folder and not the new one beside it.
+That accounts for the kind of link behind the 33 repairs, but only for some of the 12. We replayed five of those 12, and
+in three of them Forma named every place that had been overlooked. In the other two there turned out to be no name to
+follow, because a container image lacked a newly included header, and a script sent one folder but not the new one
+beside it. As for the 13 where nothing in the code joins the two places, they are still a matter for the colleague.
 
-And whether agents break less with it, we can't tell you yet. We are trying it on our own old mistakes, and when there is a
-number that holds, it will stand here, whichever way it went. What we can say is that the forgotten place stands in the
-answer now, with file and line. Finding the line was never the hard part.
+Whether agents break less with Forma is the question that matters, and we don't know yet. Our first comparison showed no
+gain, and although it used an early version and only part of our test tasks, we are not going to promise that the full
+one will look any better. For now the forgotten caller is in the answer, with file and line, and we claim nothing beyond
+that.
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
-| `grep` | Finds a regular expression in all text files: the hits of `rg --engine auto`, ripgrep 16.0.0 |
-| `ast_grep` | Finds a piece of syntax in the files of a language: the hits of `ast-grep run` 0.51.3, where `.h` counts as C++ too |
-| `check_change` | Names what an edit has changed that is used where nothing was changed; it is there when `FORMA_BUILT` is set |
+| `grep` | Searches all text files for a regular expression, with the same hits as `rg --engine auto` in ripgrep 16.0.0 |
+| `ast_grep` | Searches the files of one language for a syntax pattern, with the same hits as `ast-grep run` 0.51.3, except that `.h` files also count as C++ |
+| `check_change` | Lists what an edit has changed that is also used in places the edit didn't touch. Available only when `FORMA_BUILT` is set |
 
-The server tells every agent the arguments itself; they have the names agents know from the search they already use. Paths
-are given whole, because the server doesn't know which folder an agent works in. What git ignores is left out.
+Agents learn the arguments from the server itself, through MCP, and the names match those of the search tools they
+already know. Paths must be absolute, because the server doesn't know which folder an agent is working in. Files that
+git ignores are skipped.
 
-Each hit stands under its file and what it is in, with the lines that goes over:
+Each hit is listed under its file and the element that contains it, along with that element's line range:
 
-| In | A hit stands under |
+| In | A hit is listed under |
 |---|---|
-| code in 16 languages, shell, PowerShell, proto | the function or type, the message or rpc |
-| JSON, YAML, TOML | the nearest key or list entry over several lines, with its path: `tools[3].files` |
-| SQL | the statement, as Postgres' own parser reads it; a file that Postgres cannot read has none |
+| code in 16 languages, shell, PowerShell, proto | the function or type, or the message or rpc |
+| JSON, YAML, TOML | the nearest enclosing key or list entry that spans several lines, with its path: `tools[3].files` |
+| SQL | the statement, as parsed by Postgres' own parser; in a file that Postgres can't parse, hits are listed without one |
 | Markdown | the headings above it |
-| CMake | the function, or the command over several lines |
-| Dockerfile | the stage |
+| CMake | the function, or the command if it spans several lines |
+| Dockerfile | the build stage |
 | batch | the label, which counts as a function |
 
-A line with a hit is `number:text`, any other `number-text`. When the hits lead to at most 3 functions or types with at most
-120 lines together, these come whole. After about 30,000 characters the other hits are counted for each file or folder, so
-none is passed over in silence. The files are read at each question, so an answer is never older than the files.
+A line containing a hit is printed as `number:text`, any other line as `number-text`. If the hits fall in no more than 3
+functions or types that together have no more than 120 lines, those are shown in full. After about 30,000 characters,
+the remaining hits are counted per file or folder, so none is dropped silently. The files are searched afresh for each
+query, so the hits are never older than the files.
 
 ## Who calls whom
 
-Below a function that comes whole stand its callers, what it calls, and how many functions a change can reach; below a type
-who builds it, and where its fields are written and read.
+A function shown in full is followed by its callers, the functions it calls, and the number of functions a change to it
+can reach. A type is followed by the places that construct it and the places where its fields are read and written.
 
-| What | Who says so |
+| What | Source of the information |
 |---|---|
 | C, C++, Go, C#, Rust | their own compilers |
 | Python | Pyrefly, a type checker |
 | Lua | its syntax, as far as that settles a call |
 | shell, PowerShell, batch | their syntax, as far as that settles a call |
-| a script and the function of its host, SQL and its tables, settings, files that a list or a script names | a registered name, the same on both sides |
+| a script and the host function it calls, SQL and its tables, settings, files named in a list or a script | a registered name that is the same on both sides |
 
-What is tied by a name is told apart from what the compiler knows. When something isn't known, the answer says so in a line:
+Connections made by name are reported separately from what the compiler knows. When something isn't known, the answer
+says so on a line of its own:
 
-| The line begins | It means |
+| The line begins | Meaning |
 |---|---|
-| `not settled` | A place that could be a use, and no compiler can say |
-| `not seen` | A place that no build takes, or that stands in lines this build leaves out |
-| `not read yet` | A file has changed and is being read; ask again in a moment |
-| `not looked at` | Another program holds the file, so what was last known of it counts until it is free |
-| `not read as it is now` | The reader couldn't read this part and says why, such as a missing `Cargo.lock`. The other parts are read |
-| `with errors for the compiler` | A changed file doesn't compile now, so what is new in it isn't known |
+| `not settled` | This place could be a use, but no compiler can tell |
+| `not seen` | This place is not part of any build, or is in lines that this build leaves out |
+| `not read yet` | A file has changed and is still being read; ask again in a moment |
+| `not looked at` | Another program has the file locked, so Forma relies on what it last knew about it until the file is free |
+| `not read as it is now` | The reader couldn't read this part and says why, for example because `Cargo.lock` is missing. The other parts have been read |
+| `with errors for the compiler` | A changed file doesn't compile at the moment, so what is new in it isn't known |
 
-What is known all the same comes after `without that,`.
+Whatever is known despite the gap follows after `without that,`.
 
-An edited file is read anew at the next question, and so is a new one, or one whose compiler flags have changed. In the
-middle of a change much doesn't compile, and a compiler says little of a call that no longer fits. So Forma keeps what it
-knew when the code last compiled. Give `price` one more parameter, or delete it, alone or with its file, and `check_change`
-still names who calls it, and says that this is `as it was`, before the change or when it was last read. Only code that has
-not compiled since Forma first saw it has nothing to go back to.
+An edited file is re-read at the next query, and so is a new file or one whose compiler flags have changed. In the
+middle of a change, much of the code doesn't compile, and a compiler says little about a call that no longer fits. Forma
+therefore keeps what it knew when the code last compiled. Add a parameter to `price`, or delete the function, alone or
+together with its file, and `check_change` still lists its callers. It marks this information `as it was`, meaning
+either before the change or when the code was last read. Only code that has never compiled since Forma first saw it has
+no earlier state to fall back on.
 
-One server serves one repository in this way, with all its working trees, and the folders of scripts you name. Each working
-tree has its own facts, and what is the same in two is read once.
+One server does this for one repository, including all its git worktrees, and for any script folders you name. Each
+worktree has its own set of facts, and whatever is identical in two of them is read once.
 
 ## Running it
 
-[deploy/README.md](deploy/README.md) has all settings, how a new version is put in while agents work, and what happens after
-a restart of the machine. [readers/README.md](readers/README.md) says what each reader needs. A language without one is named
-in the answer as not known, and the others go on.
+[deploy/README.md](deploy/README.md) lists all settings and explains how to install a new version while agents are
+working and what happens after a reboot. [readers/README.md](readers/README.md) describes what each reader needs. If a
+language has no reader, answers say that its callers are not known, and the other languages work as usual.
 
 ## Build and test
 
-`cargo test --workspace --locked` runs all tests that need nothing but Rust, a C compiler and Git;
-[readers/README.md](readers/README.md#tests) has those that need another compiler, and `python deploy/test_forma_start.py`
-tests how the server is started. `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo fmt --check`
-have to be clean.
+`cargo test --workspace --locked` runs all tests that need nothing but Rust, a C compiler and Git. The tests that need
+another compiler are listed in [readers/README.md](readers/README.md#tests), and `python deploy/test_forma_start.py`
+tests the script that starts the server. `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo fmt
+--check` must both pass cleanly.
 
 ## Origin and licence
 
-[NOTICE](NOTICE) says where Forma comes from and what is built into it. MIT, see [LICENSE](LICENSE).
+[NOTICE](NOTICE) says where Forma comes from and what is built into it. Forma is released under the MIT licence; see
+[LICENSE](LICENSE).

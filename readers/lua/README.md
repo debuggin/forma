@@ -1,11 +1,13 @@
 # The Lua reader
 
-Lua has no compiler that settles a call, so only what the syntax makes certain is told: a call of a local function, and of a
-function of a module through its table or its `require`. Every other call is named as not settled.
+Lua has no compiler that settles which function a call reaches, so the reader reports only what the syntax makes
+certain: calls to local functions, and calls to a module's functions through its table or its `require`. Every other
+call is reported as not settled.
 
-`cargo build --release -p forma-lua` builds it; it needs nothing else to run. Its own arguments are the programs that run
-Lua code, each as `folder,folder[:folder,folder]`: where its `require` looks, in this order, and after the colon other
-folders whose files run in it. Without them no `require` is settled.
+Build it with `cargo build --release -p forma-lua`; it needs nothing else to run. Its arguments describe the programs
+that run your Lua code, one argument per program, in the form `folder,folder[:folder,folder]`. The folders before the
+colon are those that `require` searches, in that order. The folders after it hold further files that run in the same
+program. Without these arguments, no `require` is settled.
 
-`cargo test -p forma-lua` holds the facts of `cases` against the marks in them: `--> name` for a settled call and `--?` for
-one that is not.
+`cargo test -p forma-lua` compares the facts about `cases` with the marks in those files: `--> name` for a settled call
+and `--?` for one that isn't.

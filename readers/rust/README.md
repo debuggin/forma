@@ -1,12 +1,12 @@
 # The Rust reader
 
-cargo builds a workspace as it always does and calls this program in rustc's place, as it does for clippy. The program runs
-the compiler and lets it print the trees it has made. Those are the compiler's own debugging output, so their form belongs to
-a version: what isn't found where it has to be is an error.
+cargo builds a workspace as it always does but calls this program in place of rustc, just as it does for clippy. The
+program runs the compiler and has it print its internal trees. These are the compiler's own debugging output, so their
+format is tied to a compiler version. If something isn't where the reader expects it, that is an error.
 
-`cargo build --release -p forma-rust` builds it. When it runs it needs `cargo` and `rustc` in the PATH, the dependencies in
-cargo's cache, a `Cargo.lock`, and what the workspace itself needs to be checked. The first run checks the dependencies, the
-next ones only what has changed: `CARGO_TARGET_DIR` in its environment says where that is kept. Its own arguments go on to
-cargo, as `--all-features`.
+Build it with `cargo build --release -p forma-rust`. To run, it needs `cargo` and `rustc` in the PATH, the dependencies
+in cargo's cache, a `Cargo.lock`, and whatever else the workspace needs in order to be checked. The first run checks the
+dependencies, and later runs check only what has changed; `CARGO_TARGET_DIR` in the reader's environment says where
+those results are kept. Its arguments are passed on to cargo, for example `--all-features`.
 
-`cargo test -p forma-rust` holds the facts of `cases` against the calls in rustc's MIR.
+`cargo test -p forma-rust` compares the facts about `cases` with the calls in rustc's MIR.

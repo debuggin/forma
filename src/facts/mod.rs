@@ -129,17 +129,24 @@ impl Facts {
 
     /// Has read anew what has changed, and says what of it is not read yet.
     fn renew(&self) -> Option<String> {
-        let stale = {
-            let mut files = self.files.lock().unwrap_or_else(|broken| broken.into_inner());
-            let graph = self.graph();
-            files.look(&self.shared.root, &self.built, &graph);
-            files.stale(&graph, &self.units)
-        };
-        if stale.is_empty() {
-            return None;
-        }
         let shared = &self.shared;
-        let mut unread = shared.unread.lock().unwrap_or_else(|broken| broken.into_inner());
+        let (stale, mut unread) = loop {
+            let graph = self.graph();
+            let stale = {
+                let mut files = self.files.lock().unwrap_or_else(|broken| broken.into_inner());
+                files.look(&shared.root, &self.built, &graph);
+                files.stale(&graph, &self.units)
+            };
+            if stale.is_empty() {
+                return None;
+            }
+            let unread = shared.unread.lock().unwrap_or_else(|broken| broken.into_inner());
+            // A new graph comes first and then its units leave those that wait. With another graph than this one they may
+            // have left already, and would be read once more.
+            if Arc::ptr_eq(&graph, &self.graph()) {
+                break (stale, unread);
+            }
+        };
         if let Some(reader) = &self.reader {
             let new = |unit: &&files::Stale| {
                 !unread.waiting.contains(&unit.unit)

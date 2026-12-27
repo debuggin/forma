@@ -226,7 +226,7 @@ What is tied by a name is told apart from what the compiler knows. When somethin
 An edited file is read anew at the next question, and so are a new one and a source whose compiler flags have changed. In the
 middle of a change much doesn't compile, and a compiler says little of a call that no longer fits. So what a source told
 when it last compiled is kept until it compiles again: after a new signature `check_change` still names the callers, with
-the words `as it was before the change`.
+the words `as it was before the change`. The same goes for a function that you have deleted, alone or with its file.
 
 One server serves one repository in this way, with all its working trees, and the folders of scripts you name. Each working
 tree has its own facts, and what is the same in two is read once.

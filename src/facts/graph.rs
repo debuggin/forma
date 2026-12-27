@@ -20,6 +20,19 @@ pub(super) enum Kind {
     Lambda,
 }
 
+impl Kind {
+    fn of(text: &str) -> Self {
+        match text {
+            "virtual" => Self::Virtual,
+            "builds" => Self::Builds,
+            "ends" => Self::Ends,
+            "names" => Self::Names,
+            "lambda" => Self::Lambda,
+            _ => Self::Call,
+        }
+    }
+}
+
 /// One place where `source` calls `target`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Edge {
@@ -148,7 +161,7 @@ pub struct Graph {
     pub(super) uses: Vec<Use>,
     pub(super) unseen: Vec<Unseen>,
     pub(super) in_file: HashMap<u32, Vec<u32>>,
-    /// By file, the lines in which functions are declared that are written elsewhere.
+    /// By file, the lines in which functions are declared that are written elsewhere, or were written once.
     pub(super) declared: HashMap<u32, Vec<Lines>>,
     pub(super) skipped: HashMap<u32, Vec<(u32, u32)>>,
 }
@@ -188,7 +201,7 @@ impl Graph {
                 None => states.push((sha256.to_string(), vec![unit])),
             }
         }
-        let states = States::load(conn, &files, &reads, [root, built])?;
+        let mut states = States::load(conn, &files, &reads, [root, built])?;
         // The functions a unit without errors tells of in the newest state of their file, each with the file.
         let mut whole: HashSet<(u32, u32)> = HashSet::new();
         let mut keys: Vec<String> = Vec::new();
@@ -234,11 +247,35 @@ impl Graph {
                 };
             }
         }
+        // What was written once and is not any more.
+        let mut was_written: Vec<(u32, Lines)> = Vec::new();
+        let mut find = conn.prepare("SELECT function, file, first, last, flags, name, sha256 FROM gone")?;
+        let mut rows = find.query([])?;
+        while let Some(row) = rows.next()? {
+            let (function, file): (u32, u32) = (row.get(0)?, row.get(1)?);
+            let (first, last) = (row.get(2)?, row.get(3)?);
+            let told = Told { state: states.number(file, row.get_ref(6)?.as_str()?), kept: true };
+            let at = &mut functions[function as usize];
+            // It is written elsewhere now, or its text has come back.
+            if at.flags.contains('d') && at.told.state == 0 || told.state == 0 {
+                continue;
+            }
+            if at.name.is_empty() {
+                *at = Function { name: row.get(5)?, file, first, last, flags: row.get(4)?, told };
+            }
+            was_written.push((file, Lines { function, first, last, told }));
+        }
         let (one, perhaps) = same(&keys, &functions);
         let is = |id: u32| one[id as usize];
         let whole: HashSet<(u32, u32)> = whole.into_iter().map(|(id, file)| (is(id), file)).collect();
 
         let mut declared: HashMap<u32, Vec<Lines>> = HashMap::new();
+        for (file, lines) in was_written {
+            // One that has moved is still there.
+            if is(lines.function) == lines.function {
+                add(&mut declared, file, lines);
+            }
+        }
         for (file, lines) in named {
             let function = is(lines.function);
             if functions[function as usize].flags.contains('d') {
@@ -250,14 +287,7 @@ impl Graph {
         let mut find = conn.prepare("SELECT source, target, kind, file, line, piece FROM edges")?;
         let mut rows = find.query([])?;
         while let Some(row) = rows.next()? {
-            let kind = match row.get_ref(2)?.as_str()? {
-                "virtual" => Kind::Virtual,
-                "builds" => Kind::Builds,
-                "ends" => Kind::Ends,
-                "names" => Kind::Names,
-                "lambda" => Kind::Lambda,
-                _ => Kind::Call,
-            };
+            let kind = Kind::of(row.get_ref(2)?.as_str()?);
             let told = states.told(row.get(5)?);
             let edge = Edge {
                 source: is(row.get(0)?),
@@ -276,6 +306,27 @@ impl Graph {
             |edge| (edge.source, edge.file),
             |edge| (edge.source, edge.target, edge.file),
         );
+        // Calls that have lost their target, unless there is another of the name for the same place now.
+        let called: HashSet<(u32, u32, u32, &str)> = to
+            .iter()
+            .map(|(edge, _)| {
+                (edge.source, edge.file, edge.line, functions[edge.target as usize].name.as_str())
+            })
+            .collect();
+        let mut lost = Vec::new();
+        let mut find = conn.prepare("SELECT source, target, kind, file, line, sha256 FROM lost")?;
+        let mut rows = find.query([])?;
+        while let Some(row) = rows.next()? {
+            let (source, target): (u32, u32) = (is(row.get(0)?), is(row.get(1)?));
+            let (file, line) = (row.get(3)?, row.get(4)?);
+            let name = functions[target as usize].name.as_str();
+            if !name.is_empty() && !called.contains(&(source, file, line, name)) {
+                let told = Told { state: states.number(file, row.get_ref(5)?.as_str()?), kept: true };
+                let kind = Kind::of(row.get_ref(2)?.as_str()?);
+                lost.push((Edge { source, target, file, line, kind, told }, told));
+            }
+        }
+        to.extend(lost);
         let mut from: Vec<Edge> = to.into_iter().map(|(edge, _)| edge).collect();
         from.sort_unstable();
         // The newest of the same comes first.

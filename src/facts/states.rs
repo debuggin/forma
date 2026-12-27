@@ -112,6 +112,16 @@ impl States {
         self.pieces.get(&piece).copied().unwrap_or_default()
     }
 
+    /// The number of a state that is only remembered. It is never that of the newest, unless it is the same.
+    pub fn number(&mut self, file: u32, state: &str) -> u16 {
+        let all = self.of.entry(file).or_insert_with(|| vec![String::new()]);
+        let at = all.iter().position(|known| known == state).unwrap_or_else(|| {
+            all.push(state.to_string());
+            all.len() - 1
+        });
+        at as u16
+    }
+
     /// Whether some facts on this file are older than others.
     pub fn is_mixed(&self, file: u32) -> bool {
         self.mixed.contains(&file)

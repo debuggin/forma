@@ -305,7 +305,8 @@ impl Graph {
     }
 
     fn calls(&self, out: &mut String, function: u32) {
-        let mut callees: BTreeMap<(u32, u32), (BTreeSet<u32>, BTreeSet<Kind>)> = BTreeMap::new();
+        // Those of one line by their names, for the numbers are others after each reading.
+        let mut callees: BTreeMap<(u32, &str, u32), BTreeSet<Kind>> = BTreeMap::new();
         let (mut quiet, mut handed) = (BTreeSet::new(), BTreeSet::new());
         for edge in self.callees(function) {
             let target = &self.functions[edge.target as usize];
@@ -325,13 +326,11 @@ impl Graph {
                 quiet.insert(edge.target);
                 continue;
             }
-            let callee = callees.entry((edge.line, edge.target)).or_default();
-            callee.0.insert(edge.line);
-            callee.1.insert(edge.kind);
+            callees.entry((edge.line, target.name.as_str(), edge.target)).or_default().insert(edge.kind);
         }
         // One line for each callee, in the order in which the code calls them.
         let mut seen: Vec<(u32, BTreeSet<Kind>)> = Vec::new();
-        for ((_, target), (_, kinds)) in callees {
+        for ((_, _, target), kinds) in callees {
             match seen.iter_mut().find(|(known, _)| *known == target) {
                 Some((_, known)) => known.extend(kinds),
                 None => seen.push((target, kinds)),

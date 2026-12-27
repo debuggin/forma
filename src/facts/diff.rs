@@ -78,6 +78,7 @@ pub(super) fn changes(diff: &str) -> BTreeMap<String, Change> {
                 file = named(name, "b/");
                 if let (None, Some(gone)) = (&file, &before) {
                     files.entry(gone.clone()).or_default().is_gone = true;
+                    file.clone_from(&before);
                 }
             } else if let Some(name) = text.strip_prefix("rename from ") {
                 files.entry(name.trim_matches('"').to_string()).or_default().is_gone = true;
@@ -89,7 +90,8 @@ pub(super) fn changes(diff: &str) -> BTreeMap<String, Change> {
                 (line, new) = side(sides.next().and_then(|side| side.strip_prefix('+')));
                 // A part that only takes away names the line before.
                 line += usize::from(new == 0);
-                if let Some(file) = &file {
+                if let Some(file) = file.as_ref().filter(|file| files.get(*file).is_none_or(|it| !it.is_gone))
+                {
                     let change = files.entry(file.clone()).or_default();
                     if is_put_in {
                         change.after.insert(after);
@@ -112,9 +114,11 @@ pub(super) fn changes(diff: &str) -> BTreeMap<String, Change> {
             }
             Some(b'-') => {
                 if let Some(change) = change {
-                    change.new.insert(line);
                     change.old.insert(was);
-                    change.taken.push(text[1..].to_string());
+                    if !change.is_gone {
+                        change.new.insert(line);
+                        change.taken.push(text[1..].to_string());
+                    }
                 }
                 was += 1;
                 old = old.saturating_sub(1);
@@ -184,6 +188,8 @@ impl Graph {
                 };
                 let found = match state {
                     State::Now => around(&change.new),
+                    // A renamed file is gone too, and the diff has not a line of it.
+                    State::Was if change.is_gone => here.iter().collect(),
                     State::Was => {
                         // Lines that came in between two others are in what holds both.
                         let between = change.after.iter().filter_map(|after| {
@@ -417,6 +423,7 @@ mod tests {
         let mut found = changes(diff);
         let gone = found.remove("y").unwrap();
         assert!(gone.is_gone && gone.new.is_empty());
+        assert_eq!(gone.old, BTreeSet::from([1]));
         let change = found.remove("x.h").unwrap();
         assert_eq!((change.new, change.old), (BTreeSet::from([4, 21]), BTreeSet::from([4, 20, 21])));
         assert!(change.after.is_empty());

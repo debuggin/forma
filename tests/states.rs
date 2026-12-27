@@ -180,3 +180,95 @@ fn an_old_line_is_given_where_it_stands_now() {
     let told = tree.untouched("@@ -2 +2,3 @@\n-int work(int);\n+int work(\n+    int,\n+    char);\n", &[]);
     assert!(told.contains("unchanged:\n a.h:13 g\n"), "{told}");
 }
+
+/// Two files of a language that finds a function only when it runs: `near` calls `work`, and each is a unit of its own.
+struct Pair {
+    folder: tempfile::TempDir,
+}
+
+const WORK: &str = "def work():\n    pass\n";
+const NEAR: &str = "import work\ndef near():\n    work.work()\n";
+
+impl Pair {
+    fn new() -> Self {
+        let pair = Self { folder: tempfile::tempdir().unwrap() };
+        pair.put("work.py", Some(WORK));
+        pair.put("near.py", Some(NEAR));
+        pair.read("work.py", "F\tpy|work\twork.py\t1\t2\td\twork.work\tdef\n");
+        pair.read("near.py", &format!("{NEAR_IS}{CALL}"));
+        pair
+    }
+
+    fn put(&self, file: &str, text: Option<&str>) {
+        let path = self.folder.path().join(file);
+        match text {
+            Some(text) => std::fs::write(path, text).unwrap(),
+            None => std::fs::remove_file(path).unwrap(),
+        }
+    }
+
+    fn store(&self) -> Store {
+        Store::open(&self.folder.path().join("facts.db")).unwrap()
+    }
+
+    fn read(&self, unit: &str, more: &str) {
+        let now = state(std::fs::read(self.folder.path().join(unit)).unwrap());
+        self.store().take(format!("H\t{unit}\t{now}\n{more}Z\t{unit}\twhole\n").as_bytes()).unwrap();
+    }
+
+    /// What is said of a change of `work.py` to this text.
+    fn untouched(&self, now: Option<&str>) -> String {
+        let one = |text: &str| HashMap::from([("work.py".to_string(), state(text))]);
+        let both = Both { was: one(WORK), now: now.map(one).unwrap_or_default(), names: HashMap::new() };
+        let (new, part) = match now {
+            None => ("/dev/null", "@@ -1,2 +0,0 @@\n"),
+            Some(_) => ("b/work.py", "@@ -1,2 +1 @@\n"),
+        };
+        let put_in = now.map(|text| format!("+{text}")).unwrap_or_default();
+        let diff = format!("--- a/work.py\n+++ {new}\n{part}-def work():\n-    pass\n{put_in}");
+        let root = self.folder.path();
+        Graph::load(&self.store(), root, root).unwrap().untouched(&diff, &both)
+    }
+}
+
+const NEAR_IS: &str = "F\tpy|near\tnear.py\t2\t3\td\tnear.near\tdef\n";
+const CALL: &str = "E\tpy|near\tpy|work\tcall\tnear.py\t3\t-\n";
+const TOLD: &str =
+    "work.work, as it was before the change, is called by 1 function unchanged:\n near.py:3 near.near\n";
+
+#[test]
+fn a_deleted_file_names_who_still_calls_into_it() {
+    let pair = Pair::new();
+    pair.put("work.py", None);
+    pair.store().forget("work.py").unwrap();
+    assert!(pair.untouched(None).contains(TOLD), "{}", pair.untouched(None));
+    pair.read("near.py", NEAR_IS);
+    assert!(pair.untouched(None).contains(TOLD), "{}", pair.untouched(None));
+    // Whoever has given up the call is named no more.
+    pair.put("near.py", Some("def near():\n    pass\n"));
+    pair.read("near.py", NEAR_IS);
+    assert!(!pair.untouched(None).contains("near.py"), "{}", pair.untouched(None));
+}
+
+#[test]
+fn a_deleted_function_names_who_still_calls_it_in_whatever_order_they_are_read() {
+    for near_first in [true, false] {
+        let pair = Pair::new();
+        let now = "other = 1\n";
+        pair.put("work.py", Some(now));
+        let units = [("near.py", NEAR_IS), ("work.py", "")];
+        for (unit, more) in if near_first { units } else { [units[1], units[0]] } {
+            pair.read(unit, more);
+        }
+        let told = pair.untouched(Some(now));
+        assert!(told.contains(TOLD), "{told}");
+        // It comes back, and all is as it was.
+        pair.put("work.py", Some(WORK));
+        pair.read("work.py", "F\tpy|work\twork.py\t1\t2\td\twork.work\tdef\n");
+        pair.read("near.py", &format!("{NEAR_IS}{CALL}"));
+        let root = pair.folder.path();
+        let graph = Graph::load(&pair.store(), root, root).unwrap();
+        let told = graph.answer(graph.named("work.work")[0]);
+        assert!(told.starts_with("called by 1:\n near.py:3 near.near\n"), "{told}");
+    }
+}

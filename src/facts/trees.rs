@@ -3,7 +3,7 @@
 
 use super::reader::DATABASE;
 use super::store::Store;
-use super::{Facts, Reader};
+use super::{Facts, Places, Reader};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -15,12 +15,14 @@ pub struct Base {
     pub folder: PathBuf,
     pub program: PathBuf,
     pub database: PathBuf,
+    /// So many readers at once, for all trees together.
     pub at_once: usize,
 }
 
 pub struct Trees {
     base: Base,
     repository: PathBuf,
+    places: Places,
     open: Mutex<HashMap<PathBuf, Arc<Facts>>>,
 }
 
@@ -30,7 +32,8 @@ impl Trees {
         std::fs::create_dir_all(&base.folder)?;
         let repository =
             repository(&base.root).with_context(|| format!("{} is no git tree", base.root.display()))?;
-        Ok(Self { base, repository, open: Mutex::default() })
+        let places = Places::new(base.at_once);
+        Ok(Self { base, repository, places, open: Mutex::default() })
     }
 
     /// The facts on the tree a file is in. None when it is in no tree of this repository.
@@ -73,7 +76,7 @@ impl Trees {
         }
         let database = if is_base { self.base.database.clone() } else { folder.clone() };
         let reader =
-            Reader { program: self.base.program.clone(), database, folder, at_once: self.base.at_once };
+            Reader { program: self.base.program.clone(), database, folder, places: self.places.clone() };
         Facts::open(&store, root, &self.base.root, Some(reader))
     }
 }

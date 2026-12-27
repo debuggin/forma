@@ -2,11 +2,11 @@
 
 use super::files::Stale;
 use super::graph::Graph;
+use super::places::{Claim, Ours, Place, Places, Reading, tie};
 use super::store::Store;
 use super::{Shared, Unread};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use std::fs::File;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Receiver;
@@ -27,15 +27,27 @@ pub struct Reader {
     pub database: PathBuf,
     /// For what it writes until it is taken into the store.
     pub folder: PathBuf,
-    /// So many at once.
-    pub at_once: usize,
+    pub places: Places,
 }
 
 /// One running program with the units it reads.
 struct Running {
     child: Child,
     out: PathBuf,
-    units: Vec<Stale>,
+    units: Vec<Open>,
+    _place: Place,
+}
+
+/// A unit this tree reads, for itself or also for others.
+struct Open {
+    unit: Stale,
+    ours: Option<Ours>,
+}
+
+impl Open {
+    fn is_urgent(&self) -> bool {
+        self.unit.first || self.ours.as_ref().is_some_and(Ours::is_urgent)
+    }
 }
 
 impl Reader {
@@ -57,38 +69,44 @@ impl Reader {
     }
 
     pub(super) fn serve(&self, mut store: Store, shared: &Shared, orders: &Receiver<Order>) {
-        let mut open: Vec<Stale> = Vec::new();
+        let mut open: Vec<Open> = Vec::new();
         let mut running: Vec<Running> = Vec::new();
+        // What another tree reads in the same content.
+        let mut elsewhere: Vec<(Stale, Arc<Reading>)> = Vec::new();
         let mut count = 0;
         let mut read: Vec<Stale> = Vec::new();
         let mut shown = Instant::now();
         loop {
-            if open.is_empty() && running.is_empty() {
+            let mut new = Order::new();
+            if open.is_empty() && running.is_empty() && elsewhere.is_empty() {
                 match orders.recv() {
-                    Ok(order) => open.extend(order),
+                    Ok(order) => new.extend(order),
                     Err(_) => return,
                 }
             }
-            for order in orders.try_iter() {
-                open.extend(order);
-                open.sort_by_key(|unit| !unit.first);
-            }
-            let (gone, there) = std::mem::take(&mut open).into_iter().partition(Stale::is_gone);
-            open = there;
-            for unit in gone {
-                match store.forget(&unit.unit) {
-                    Ok(()) => read.push(unit),
-                    Err(error) => failed(shared, &[unit], &error),
+            new.extend(orders.try_iter().flatten());
+            for unit in new {
+                if unit.is_gone() {
+                    match store.forget(&unit.unit) {
+                        Ok(()) => read.push(unit),
+                        Err(error) => failed(shared, &[&unit], &error),
+                    }
+                    continue;
+                }
+                match self.places.claim(&unit) {
+                    Some(Claim::Others(reading)) => elsewhere.push((unit, reading)),
+                    Some(Claim::Ours(ours)) => open.push(Open { unit, ours: Some(ours) }),
+                    None => open.push(Open { unit, ours: None }),
                 }
             }
-            while running.len() < self.at_once && !open.is_empty() {
-                // Those an answer waits for go alone; a program for each of the others would start more than it reads.
-                let many = if open[0].first { 1 } else { open.len().div_ceil(self.at_once).min(8) };
-                let units: Vec<Stale> = open.drain(..many).collect();
+            open.sort_by_key(|one| !one.is_urgent());
+            // One program for each unit: a place is soon free again for what an answer waits for.
+            while let Some(place) = open.first().and_then(|one| self.places.take(one.is_urgent())) {
+                let one = open.remove(0);
                 count += 1;
-                match self.start(&shared.root, count, units.clone()) {
-                    Ok(one) => running.push(one),
-                    Err(error) => failed(shared, &units, &error),
+                match self.start(&shared.root, count, &one.unit) {
+                    Ok((child, out)) => running.push(Running { child, out, units: vec![one], _place: place }),
+                    Err(error) => give_up(shared, &[one], &error),
                 }
             }
             let mut done = Vec::new();
@@ -99,19 +117,33 @@ impl Reader {
                     _ => done.push(running.swap_remove(at)),
                 }
             }
-            if done.is_empty() && !running.is_empty() {
-                // The programs cannot be waited for together.
+            let before = read.len();
+            elsewhere.retain(|(unit, reading)| {
+                let taken = match reading.told() {
+                    None => return true,
+                    Some(Ok(lines)) => store.take(lines.as_slice()).map(|_| ()),
+                    Some(Err(why)) => Err(anyhow!("{why}")),
+                };
+                match taken {
+                    Ok(()) => read.push(unit.clone()),
+                    Err(error) => failed(shared, &[unit], &error),
+                }
+                false
+            });
+            let is_working = !(running.is_empty() && open.is_empty() && elsewhere.is_empty());
+            if done.is_empty() && read.len() == before && is_working {
+                // Programs, places and what others read cannot be waited for together.
                 std::thread::sleep(Duration::from_millis(10));
                 continue;
             }
             for mut one in done {
                 match one.take(&mut store) {
-                    Ok(()) => read.extend(one.units),
-                    Err(error) => failed(shared, &one.units, &error),
+                    Ok(()) => read.extend(one.units.into_iter().map(|one| one.unit)),
+                    Err(error) => give_up(shared, &one.units, &error),
                 }
             }
             // The graph is made anew when an answer waits for it, when nothing is left, and now and then between.
-            let last = open.is_empty() && running.is_empty();
+            let last = open.is_empty() && running.is_empty() && elsewhere.is_empty();
             if read.is_empty() || !last && !read.iter().any(|unit| unit.first) && shown.elapsed() < SHOWN {
                 continue;
             }
@@ -127,17 +159,16 @@ impl Reader {
                     }
                     shared.read.notify_all();
                 }
-                Err(error) => failed(shared, &read, &error),
+                Err(error) => failed(shared, &read.iter().collect::<Vec<_>>(), &error),
             }
         }
     }
 
-    fn start(&self, root: &Path, count: usize, units: Vec<Stale>) -> Result<Running> {
+    fn start(&self, root: &Path, count: usize, unit: &Stale) -> Result<(Child, PathBuf)> {
         let own = std::process::id();
         let list = self.folder.join(format!("{own}.{count}.list"));
         let out = self.folder.join(format!("{own}.{count}.tsv"));
-        let names: String = units.iter().map(|unit| unit.unit.clone() + "\n").collect();
-        std::fs::write(&list, names)?;
+        std::fs::write(&list, format!("{}\n", unit.unit))?;
         let mut root = root.to_string_lossy().replace('\\', "/");
         if !root.ends_with('/') {
             root.push('/');
@@ -145,10 +176,11 @@ impl Reader {
         let mut command = Command::new(&self.program);
         command.arg(&self.database).arg(root).arg(&out).arg("these").arg(&list);
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(File::create(out.with_extension("err"))?);
+        tie(&mut command);
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // no window
         let child = command.spawn().with_context(|| format!("starting {}", self.program.display()))?;
-        Ok(Running { child, out, units })
+        Ok((child, out))
     }
 }
 
@@ -159,9 +191,13 @@ impl Running {
             let said = std::fs::read_to_string(self.out.with_extension("err")).unwrap_or_default();
             bail!("the reader ended with {ended} and said: {}", said.trim());
         }
-        let taken = store.take(BufReader::with_capacity(1 << 20, File::open(&self.out)?))?;
+        let lines = std::fs::read(&self.out)?;
+        let taken = store.take(lines.as_slice())?;
         if taken != self.units.len() {
             bail!("the reader told of {taken} units and not of {}", self.units.len());
+        }
+        for ours in self.units.iter().filter_map(|one| one.ours.as_ref()) {
+            ours.tell(|| Ok(lines.clone()));
         }
         std::fs::remove_file(&self.out)?;
         std::fs::remove_file(self.out.with_extension("list"))?;
@@ -174,8 +210,16 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Unread> {
     shared.unread.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
+/// Nothing came of a reading, for this tree and for all that wait for it.
+fn give_up(shared: &Shared, units: &[Open], error: &anyhow::Error) {
+    for ours in units.iter().filter_map(|one| one.ours.as_ref()) {
+        ours.tell(|| Err(format!("{error:#}")));
+    }
+    failed(shared, &units.iter().map(|one| &one.unit).collect::<Vec<_>>(), error);
+}
+
 /// They stay unread until their files change again; the answers name them.
-fn failed(shared: &Shared, units: &[Stale], error: &anyhow::Error) {
+fn failed(shared: &Shared, units: &[&Stale], error: &anyhow::Error) {
     let names: Vec<&str> = units.iter().map(|unit| unit.unit.as_str()).collect();
     tracing::error!("not read: {}: {error:#}", names.join(", "));
     let mut unread = lock(shared);

@@ -1,0 +1,228 @@
+//! Many agents in as many working trees: how many readers run at once, how often one content is read, and what is left
+//! of them when the server is killed. This program is its own reader and its own server, so it runs on every system.
+
+use forma::facts::{Base, Facts, Trees};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Barrier};
+use std::time::{Duration, Instant};
+
+const TREES: usize = 6;
+const UNITS: usize = 10;
+const AT_ONCE: usize = 4;
+
+fn main() {
+    let words: Vec<String> = std::env::args().collect();
+    if words.get(4).is_some_and(|word| word == "these") {
+        return read(&words);
+    }
+    if words.get(1).is_some_and(|word| word == "serve") {
+        return serve(Path::new(&words[2]));
+    }
+    for (name, test) in [
+        ("readers_are_counted_for_all_trees_together", counted as fn()),
+        ("one_content_is_read_once", once),
+        ("readers_end_with_a_server_that_is_killed", ended),
+    ] {
+        // As cargo's own tests are told and chosen.
+        let chosen = words.get(1).filter(|word| !word.starts_with('-'));
+        if chosen.is_none_or(|word| name.contains(word.as_str())) {
+            test();
+            println!("test {name} ... ok");
+        }
+    }
+}
+
+/// The reader: tells of each unit that it calls the function in the header. While it runs it stands in the folder
+/// `running`, and what it read goes into the folder `done`.
+fn read(words: &[String]) {
+    let (root, out) = (Path::new(&words[2]), Path::new(&words[3]));
+    let world = root.parent().unwrap();
+    let own = format!("{}", std::process::id());
+    let mark = world.join("running").join(&own);
+    let list = std::fs::read_to_string(&words[5]).unwrap();
+    let slow = world.join("slow").exists();
+    let mut told = String::new();
+    for unit in list.lines() {
+        // Whoever looks sees by the time of its mark that it is alive.
+        for beat in 0..if slow { 400 } else { 5 } {
+            std::fs::write(&mark, beat.to_string()).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        for file in ["a.h", unit] {
+            told += &format!("H\t{file}\t{:x}\n", Sha256::digest(std::fs::read(root.join(file)).unwrap()));
+        }
+        let state = format!("{:x}", Sha256::digest(std::fs::read(root.join("a.h")).unwrap()));
+        std::fs::write(world.join("done").join(format!("{}.{unit}.{own}", &state[..8])), "").unwrap();
+        told += "F\tcpp|base\ta.h\t1\t2\td\tbase\tint ()\n";
+        told += &format!("F\tcpp|{unit}\t{unit}\t1\t2\td\t{unit}\tint ()\n");
+        told += &format!("E\tcpp|{unit}\tcpp|base\tcall\t{unit}\t2\t-\nZ\t{unit}\twhole\n");
+    }
+    std::fs::write(out, told).unwrap();
+    std::fs::remove_file(mark).unwrap();
+}
+
+/// A repository with some working trees, and the folders in which the readers leave their marks.
+struct World {
+    folder: PathBuf,
+    _kept: Option<tempfile::TempDir>,
+}
+
+impl World {
+    fn new() -> Self {
+        let kept = tempfile::tempdir().unwrap();
+        // Without the mark Windows puts before a full path.
+        let folder = kept.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\").into();
+        let world = Self { folder, _kept: Some(kept) };
+        for name in ["running", "done", "stores", "tree0"] {
+            std::fs::create_dir(world.folder.join(name)).unwrap();
+        }
+        let base = world.tree(0);
+        std::fs::write(base.join("a.h"), "int base() {\n}\n").unwrap();
+        let mut commands = Vec::new();
+        for unit in 0..UNITS {
+            let file = base.join(format!("{unit}.cpp"));
+            std::fs::write(&file, "int one() {\n}\n").unwrap();
+            let file = file.to_string_lossy().replace('\\', "/");
+            commands
+                .push(serde_json::json!({ "directory": ".", "file": file, "command": format!("cc {file}") }));
+        }
+        let git = |words: &[&str]| {
+            let mut run = Command::new("git");
+            run.arg("-C").arg(&base).args(["-c", "user.name=a", "-c", "user.email=a@example.org"]);
+            run.args(["-c", "core.autocrlf=false"]).args(words);
+            let run = run.output().unwrap();
+            assert!(run.status.success(), "git {words:?}: {}", String::from_utf8_lossy(&run.stderr));
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+        for tree in 1..TREES {
+            git(&["worktree", "add", "-q", "--detach", &format!("../tree{tree}")]);
+        }
+        std::fs::write(
+            world.folder.join("stores/compile_commands.json"),
+            serde_json::json!(commands).to_string(),
+        )
+        .unwrap();
+        world
+    }
+
+    fn tree(&self, number: usize) -> PathBuf {
+        self.folder.join(format!("tree{number}"))
+    }
+
+    fn trees(&self) -> Trees {
+        Trees::new(Base {
+            root: self.tree(0),
+            folder: self.folder.join("stores"),
+            program: std::env::current_exe().unwrap(),
+            database: self.folder.join("stores"),
+            at_once: AT_ONCE,
+        })
+        .unwrap()
+    }
+
+    /// Every tree with its facts read.
+    fn all_read(&self, trees: &Trees) -> Vec<Arc<Facts>> {
+        let all = (0..TREES).map(|tree| {
+            let file = self.tree(tree).join("a.h");
+            let facts = trees.of(&file).unwrap().unwrap();
+            until(|| {
+                facts.answer(&file, 1, 2).is_some_and(|told| told.starts_with(&format!("called by {UNITS}:")))
+            });
+            facts
+        });
+        all.collect()
+    }
+
+    /// Changes the header in every tree and asks in all of them at the same time. Returns the most readers seen.
+    fn change_all(&self, facts: &[Arc<Facts>], text: &dyn Fn(usize) -> String) -> usize {
+        for tree in 0..TREES {
+            std::fs::write(self.tree(tree).join("a.h"), text(tree)).unwrap();
+        }
+        let start = Barrier::new(TREES);
+        let mut most = 0;
+        std::thread::scope(|scope| {
+            let asked: Vec<_> = facts
+                .iter()
+                .enumerate()
+                .map(|(tree, facts)| {
+                    let (file, start) = (self.tree(tree).join("a.h"), &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        until(|| {
+                            facts.answer(&file, 1, 2).is_some_and(|told| !told.contains("not read yet"))
+                        });
+                    })
+                })
+                .collect();
+            while asked.iter().any(|one| !one.is_finished()) {
+                most = most.max(self.folder.join("running").read_dir().unwrap().count());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        most
+    }
+
+    /// How often a unit was read while the header had this text.
+    fn read(&self, text: &str) -> usize {
+        let state = format!("{:x}", Sha256::digest(text));
+        let done = self.folder.join("done").read_dir().unwrap().flatten();
+        done.filter(|one| one.file_name().to_string_lossy().starts_with(&state[..8])).count()
+    }
+}
+
+fn until(mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(Instant::now() < end, "it did not come about in a minute");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn counted() {
+    let world = World::new();
+    let trees = world.trees();
+    let facts = world.all_read(&trees);
+    let most = world.change_all(&facts, &|tree| format!("int base() {{ // {tree}\n}}\n"));
+    assert!(most <= AT_ONCE, "{most} readers ran at once, {AT_ONCE} may");
+    assert_eq!(world.read("int base() { // 3\n}\n"), UNITS);
+}
+
+fn once() {
+    let world = World::new();
+    let trees = world.trees();
+    let facts = world.all_read(&trees);
+    let same = "int base() { // the same everywhere\n}\n";
+    world.change_all(&facts, &|_| same.to_string());
+    let read = world.read(same);
+    assert_eq!(read, UNITS, "{UNITS} units in {TREES} trees with the same content were read {read} times");
+}
+
+fn serve(folder: &Path) {
+    let world = World { folder: folder.to_path_buf(), _kept: None };
+    let trees = world.trees();
+    let file = world.tree(0).join("a.h");
+    trees.of(&file).unwrap().unwrap().answer(&file, 1, 2);
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+fn ended() {
+    let world = World::new();
+    std::fs::write(world.folder.join("slow"), "").unwrap();
+    let running = || world.folder.join("running").read_dir().unwrap().flatten();
+    let mut server =
+        Command::new(std::env::current_exe().unwrap()).arg("serve").arg(&world.folder).spawn().unwrap();
+    until(|| running().count() > 0);
+    server.kill().unwrap();
+    server.wait().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let beats =
+        || -> Vec<String> { running().map(|mark| std::fs::read_to_string(mark.path()).unwrap()).collect() };
+    let before = beats();
+    std::thread::sleep(Duration::from_millis(500));
+    let alive = beats().iter().zip(&before).filter(|(now, before)| now != before).count();
+    assert_eq!(alive, 0, "{alive} readers go on without their server");
+}

@@ -8,11 +8,13 @@ mod answer;
 mod diff;
 mod files;
 mod graph;
+mod places;
 mod reader;
 pub mod store;
 mod trees;
 
 pub use graph::Graph;
+pub use places::Places;
 pub use reader::Reader;
 pub use trees::{Base, Trees};
 

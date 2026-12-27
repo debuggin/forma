@@ -1,5 +1,5 @@
 //! For trials: facts take STORE FILE... | facts ask STORE ROOT NAME...
-use forma::facts::{Base, Facts, Graph, Reader, Trees, store::Store};
+use forma::facts::{Base, Facts, Graph, Places, Reader, Trees, store::Store};
 use std::{fs::File, io::BufReader, path::Path, time::Instant};
 
 fn main() -> anyhow::Result<()> {
@@ -33,7 +33,7 @@ fn main() -> anyhow::Result<()> {
             program: words[4].as_str().into(),
             database: words[5].as_str().into(),
             folder: words[6].as_str().into(),
-            at_once: words[7].parse()?,
+            places: Places::new(words[7].parse()?),
         };
         let facts =
             Facts::open(Path::new(&words[2]), Path::new(&words[3]), Path::new(&words[3]), Some(reader))?;

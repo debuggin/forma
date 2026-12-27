@@ -37,6 +37,9 @@ pub(super) struct Stale {
     pub state: String,
     /// The answer waits for this one.
     pub first: bool,
+    /// One text for the state of all files it has read, the unchanged ones too: where that is the same in two trees, one
+    /// reading serves both. None when it was never read.
+    pub content: Option<String>,
 }
 
 impl Stale {
@@ -72,6 +75,31 @@ impl Files {
                 (path, Stamp { size, changed, sha256 })
             })
             .collect();
+    }
+
+    /// The states of a unit's files as one number each, added up, so that their order makes no difference: the numbers of
+    /// the files are others in every store.
+    fn add_contents(&self, graph: &Graph, stale: &mut HashMap<&str, Stale>) {
+        let mut sums: Vec<Option<u128>> = graph.units.iter().map(|_| None).collect();
+        for (id, unit) in graph.units.iter().enumerate() {
+            sums[id] = stale.contains_key(unit.path.as_str()).then_some(0);
+        }
+        for (file, reads) in &graph.reads {
+            let Some(path) = graph.files.get(*file as usize) else { continue };
+            let state = self.now.get(path).map_or("", |stamp| stamp.sha256.as_str());
+            let one = Sha256::digest(format!("{path}\n{state}"));
+            let one = u128::from_le_bytes(std::array::from_fn(|at| one[at]));
+            for unit in reads.iter().flat_map(|(_, units)| units) {
+                if let Some(sum) = &mut sums[*unit as usize] {
+                    *sum = sum.wrapping_add(one);
+                }
+            }
+        }
+        for (unit, sum) in graph.units.iter().zip(sums) {
+            if let (Some(one), Some(sum)) = (stale.get_mut(unit.path.as_str()), sum) {
+                one.content = Some(format!("{sum:032x}"));
+            }
+        }
     }
 
     /// The files in the known folders. None when there is anything new.
@@ -134,7 +162,7 @@ impl Files {
             // Never read. No answer waits for these: there can be thousands of them.
             if let Some(stamp) = self.now.get(unit) {
                 let (because, state) = (unit.clone(), stamp.sha256.clone());
-                stale.insert(unit, Stale { unit: unit.clone(), because, state, first: false });
+                stale.insert(unit, Stale { unit: unit.clone(), because, state, first: false, content: None });
             }
         }
         for (file, reads) in &graph.reads {
@@ -156,6 +184,7 @@ impl Files {
                     because: file.clone(),
                     state: state.to_string(),
                     first: false,
+                    content: None,
                 });
                 one.first |= goes_first;
                 if unit.path == *file {
@@ -163,6 +192,9 @@ impl Files {
                     (one.because, one.state) = (file.clone(), state.to_string());
                 }
             }
+        }
+        if !stale.is_empty() {
+            self.add_contents(graph, &mut stale);
         }
         let mut stale: Vec<Stale> = stale.into_values().collect();
         stale.sort_by(|a, b| a.unit.cmp(&b.unit));

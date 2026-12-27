@@ -45,6 +45,12 @@ pg_query = "=18.1.0"
 cc = { version = "1", features = ["parallel"] }
 serde_json = "1"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile = "3"
 
@@ -54,3 +60,7 @@ debug = 1
 [[bin]]
 name = "forma"
 path = "src/main.rs"
+
+[[test]]
+name = "many_trees"
+harness = false

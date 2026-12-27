@@ -12,35 +12,55 @@ If all your code fits into a few files that an agent reads whole anyway, you don
 
 ## Start it
 
-You need Git, Rust 1.96 or newer and a C compiler, on Windows or Linux. On macOS nobody has tried it yet. There is no
-Dockerfile, and that is on purpose: Forma reads the files where your agents work on them, and asks the compilers that are
-there, so it runs on the machine itself.
+You need Git, Rust 1.96 or newer, a C compiler and Python 3.11 or newer, on Windows or Linux. On macOS nobody has tried it
+yet. There is no Dockerfile, and that is on purpose: Forma reads the files where your agents work on them, and asks the
+compilers that are there, so it runs on the machine itself. [Pensum](https://github.com/debuggin/pensum), which keeps the
+tasks for the same agents, is cloned beside it, because the program that puts either of them into your agents lives there.
+You don't have to run it.
+
+On Windows, say all this in the shell of Git:
 
 ```sh
+git clone https://github.com/debuggin/pensum.git
 git clone https://github.com/debuggin/forma.git && cd forma
-cargo build --release --locked --workspace
-FORMA_TOKEN=<a secret> target/release/forma
+
+sh deploy/build.sh ~/forma-programs                     # takes some minutes
+
+export FORMA_CREDENTIALS=~/forma-settings               # outside any repository
+mkdir "$FORMA_CREDENTIALS"
+openssl rand -hex 32 > "$FORMA_CREDENTIALS/token.txt"
+sh deploy/run.sh ~/forma-programs/forma
 ```
 
-It listens on `http://127.0.0.1:8771/mcp`, and `grep` and `ast_grep` work at once, on any folder. Whoever has the token can
-read every file that the server can, so make it a long one.
+It listens on `http://127.0.0.1:8771/mcp`, and the two searches work already, on any folder. Whoever has the token can read
+every file that the server can, so look after it.
 
-Who calls whom needs a word about your code: which repository it is, and which compilers to ask. For one in Rust that is a
-file `readers.json` with
+Who calls whom needs a word about your code: which repository it is, and which compilers to ask. For a repository `harbour`
+in Rust that is a file `forma.env` beside the token, with whole paths, on Windows like `C:/Users/me/harbour`:
+
+```
+FORMA_BUILT=/home/me/harbour
+FORMA_STORES=/home/me/forma-settings/stores
+FORMA_READERS=/home/me/forma-settings/readers.json
+```
+
+and the file `readers.json` that it names:
 
 ```json
-{ "rust": { "program": "/home/me/forma/target/release/forma-rust" } }
+{ "rust": { "program": "/home/me/forma-programs/forma-rust" } }
 ```
 
-and three more settings:
+[readers/README.md](readers/README.md) has the other languages. Then start the server anew with that, and put it into Claude
+Code, Codex and Antigravity:
 
 ```sh
-FORMA_TOKEN=<a secret> FORMA_BUILT=/home/me/harbour FORMA_STORES=/home/me/forma-stores \
-  FORMA_READERS=/home/me/readers.json target/release/forma
+sh deploy/run.sh ~/forma-programs/forma anew
+export FORMA_PROGRAM=~/forma-programs/forma
+sh deploy/install.sh put          # show in place of put only says what it would change
 ```
 
-[readers/README.md](readers/README.md) has the other languages. Now somebody lowers what a child pays for the ferry. The
-harbour has two functions called `price`, and this is what a `grep` for `fn price` says of the one they are after:
+There is nothing to tell the agents. They search as they always do. Say one of them is to lower what a child pays for the
+ferry. The harbour has two functions called `price`, and this is what a `grep` for `fn price` says of the one it is after:
 
 ```
 src/tickets.rs
@@ -112,6 +132,9 @@ the one you asked about.
 Nobody was going to ask a graph, so the graph went into grep. The tool is called `grep`, takes the arguments agents give
 grep, and finds what ripgrep finds. We put thousands of searches that agents had really made through both, until not one line
 was different. You ask where a word stands, and you're told on the way what it costs to touch it.
+
+Nobody has to be told to use it. In 266 of 267 runs the first search Claude made went to Forma, and in every job that changed
+code it called `check_change`.
 
 For a while we could also say that it was faster than the real one. That was a lovely number. Then we saw that the two
 hadn't been running on the same processor cores, and on the same ones they are about level. That will do. Nobody ever broke a
@@ -193,30 +216,11 @@ the callers, the compiler names them and `check_change` can't.
 One server serves one repository in this way, with all its working trees, and the folders of scripts you name. Each working
 tree has its own facts, and what is the same in two is read once.
 
-## Settings
+## Running it
 
-All of them are environment variables.
-
-| Setting | What it names |
-|---|---|
-| `FORMA_TOKEN` | The secret that every request brings as `Authorization: Bearer <secret>`; without it the server doesn't start |
-| `FORMA_LISTEN` | The address, `127.0.0.1:8771` when left out |
-| `FORMA_BUILT` | The repository whose code is to be known, as a folder in which it was built; without it there are only the two searches |
-| `FORMA_STORES` | A folder for what the readers have found; needed with `FORMA_BUILT`, and what is in it can be made again |
-| `FORMA_CPP`, `FORMA_COMMANDS` | The C++ reader, and the folder with `compile_commands.json`; both or neither |
-| `FORMA_READERS` | The file that names the readers of the other languages |
-| `FORMA_FOLDERS` | More folders whose Lua, Python and scripts are read, parted as those of `PATH` are |
-
-[readers/README.md](readers/README.md) says how each reader is built and what it needs. A language without one is named in the
-answer as not known, and the others go on.
-
-Start the server with normal priority. Below that, a busy machine lets each question wait for seconds.
-
-## Every day
-
-[deploy/README.md](deploy/README.md) says how to build the server and all readers with one command, how to start it so that
-it outlives the shell and is there again after a restart of the machine, how to put in a new version while agents work, and
-how to put it into Claude Code, Codex and Antigravity.
+[deploy/README.md](deploy/README.md) has all settings, how a new version is put in while agents work, and what happens after
+a restart of the machine. [readers/README.md](readers/README.md) says what each reader needs. A language without one is named
+in the answer as not known, and the others go on.
 
 ## Build and test
 

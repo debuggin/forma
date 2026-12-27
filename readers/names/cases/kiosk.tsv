@@ -1,0 +1,142 @@
+G	c	till_open_drawer	uses	at:server/library.go:8	server/library.go	8	
+G	c	till_reset	uses	at:app/Native.cs:13	app/Native.cs	13	till
+G	c	till_total	uses	at:app/Native.cs:10	app/Native.cs	10	till
+G	file	host/	uses	at:.dockerignore:2	.dockerignore	2
+G	file	host/	uses	at:Dockerfile:3	Dockerfile	3
+G	file	host/	uses	at:host/pack.sh:2	host/pack.sh	2
+G	file	host/classic.cpp	offers	-	host/classic.cpp	1
+G	file	host/classic.cpp	uses	at:host/CMakeLists.txt:5	host/CMakeLists.txt	5
+G	file	host/host.cpp	offers	-	host/host.cpp	1
+G	file	host/host.cpp	uses	at:host/CMakeLists.txt:5	host/CMakeLists.txt	5
+G	file	host/host.cpp	uses	at:settings/shop.jsonc:5	settings/shop.jsonc	5
+G	file	host/names.sh	offers	-	host/names.sh	1
+G	file	host/names.sh	uses	at:host/pack.sh:3	host/pack.sh	3
+G	file	host/pack.sh	offers	-	host/pack.sh	1
+G	file	host/pack.sh	uses	at:Dockerfile:5	Dockerfile	5
+G	file	host/stock.cpp	offers	-	host/stock.cpp	1
+G	file	host/stock.cpp	uses	at:host/CMakeLists.txt:5	host/CMakeLists.txt	5
+G	file	host/till.h	offers	-	host/till.h	1
+G	file	host/till.h	uses	at:host/CMakeLists.txt:3	host/CMakeLists.txt	3
+G	file	notes/today.txt	offers	-	notes/today.txt	1
+G	file	notes/today.txt	uses	at:scripts/day.lua:28	scripts/day.lua	28
+G	file	old/	uses	at:.dockerignore:1	.dockerignore	1
+G	file	scripts/	uses	at:host/pack.sh:6	host/pack.sh	6
+G	file	scripts/day.lua	offers	-	scripts/day.lua	1
+G	file	scripts/day.lua	uses	at:Dockerfile:4	Dockerfile	4
+G	file	scripts/helper.lua	offers	-	scripts/helper.lua	1
+G	file	scripts/helper.lua	uses	at:Dockerfile:4	Dockerfile	4
+G	file	scripts/helper.lua	uses	at:scripts/day.lua:32	scripts/day.lua	32
+G	file	scripts/start.bat	offers	-	scripts/start.bat	1
+G	file	scripts/start.bat	uses	at:open.bat:2	open.bat	2
+G	file	settings/shop.jsonc	offers	-	settings/shop.jsonc	1
+G	file	settings/shop.jsonc	uses	at:host/pack.sh:4	host/pack.sh	4
+G	file	settings/shop.jsonc	uses	at:open.bat:3	open.bat	3
+G	lua	assert	offers	at:host/host.cpp:22	host/host.cpp	63
+G	lua	kiosk.bell.ring	offers	at:host/host.cpp:21	host/host.cpp	35
+G	lua	kiosk.bell.ring	uses	at:scripts/day.lua:6	scripts/day.lua	6
+G	lua	kiosk.clock.now	offers	at:host/host.cpp:17	host/host.cpp	31
+G	lua	kiosk.door.lock	offers	at:host/host.cpp:15	host/host.cpp	29
+G	lua	kiosk.fan.spin	offers	at:host/host.cpp:19	host/host.cpp	33
+G	lua	kiosk.fan.spin	uses	at:scripts/day.lua:22	scripts/day.lua	22
+G	lua	kiosk.lamp.dim	offers	at:host/host.cpp:16	host/host.cpp	30
+G	lua	kiosk.lamp.dim	uses	at:scripts/day.lua:15	scripts/day.lua	15
+G	lua	kiosk.platform.root	offers	at:host/host.cpp:23	host/host.cpp	36
+G	lua	kiosk.platform.root	uses	at:scripts/day.lua:25	scripts/day.lua	25
+G	lua	kiosk.process.run	offers	at:host/host.cpp:24	host/host.cpp	37
+G	lua	kiosk.process.run	uses	at:scripts/day.lua:26	scripts/day.lua	26
+G	lua	kiosk.radio.tune	offers	at:host/host.cpp:18	host/host.cpp	32
+G	lua	kiosk.shelf.count	offers	at:host/host.cpp:14	host/host.cpp	28
+G	lua	kiosk.shelf.count	uses	at:scripts/day.lua:5	scripts/day.lua	5
+G	lua	kiosk.shelf.count	uses	at:scripts/helper.lua:4	scripts/helper.lua	4
+G	lua	kiosk.shelf.fill	offers	at:host/host.cpp:13	host/host.cpp	28
+G	lua	kiosk.shelf.fill	uses	at:scripts/day.lua:4	scripts/day.lua	4
+G	lua	kiosk.sign.turn	offers	at:host/host.cpp:20	host/host.cpp	34
+G	lua	kiosk.sign.turn	uses	at:scripts/day.lua:8	scripts/day.lua	8
+G	lua	post.seal	offers	at:host/classic.cpp:4	host/classic.cpp	14
+G	lua	post.seal	uses	at:scripts/day.lua:11	scripts/day.lua	11
+G	lua	post.stamp	offers	at:host/classic.cpp:3	host/classic.cpp	8
+G	lua	post.stamp	uses	at:scripts/day.lua:10	scripts/day.lua	10
+G	lua	scale:weigh	offers	at:host/host.cpp:43	host/host.cpp	45
+G	lua	scene.weigh	offers	at:host/host.cpp:26	host/host.cpp	69
+G	lua	scene.weigh	uses	at:scenes/weigh.lua:3	scenes/weigh.lua	3
+G	lua	till:close	offers	at:host/till.h:8	host/till.h	15
+G	lua	till:open	offers	at:host/till.h:7	host/till.h	14
+G	setting	build	offers	-	settings/schema.jsonc	14
+G	setting	build.sources	offers	-	settings/schema.jsonc	16
+G	setting	build.sources	uses	at:settings/shop.jsonc:4	settings/shop.jsonc	4	writes
+G	setting	shop	offers	-	settings/schema.jsonc	4
+G	setting	shop.hours	offers	-	settings/schema.jsonc	8
+G	setting	shop.hours	uses	at:host/host.cpp:79	host/host.cpp	79
+G	setting	shop.hours.closes	offers	-	settings/schema.jsonc	10
+G	setting	shop.hours.closes	uses	at:host/host.cpp:80	host/host.cpp	80
+G	setting	shop.hours.closes	uses	at:settings/shop.jsonc:2	settings/shop.jsonc	2	writes
+G	setting	shop.hours.opens	offers	-	settings/schema.jsonc	10
+G	setting	shop.hours.opens	uses	at:host/host.cpp:77	host/host.cpp	77
+G	setting	shop.hours.opens	uses	at:settings/shop.jsonc:2	settings/shop.jsonc	2	writes
+G	sql	close_order()	offers	at:server/sql/0001_orders.sql:9	server/sql/0001_orders.sql	9
+G	sql	delivery	uses	at:host/stock.cpp:12	host/stock.cpp	12	reads
+G	sql	delivery.weight	uses	at:host/stock.cpp:12	host/stock.cpp	12	reads
+G	sql	open_orders	offers	at:server/sql/0001_orders.sql:7	server/sql/0001_orders.sql	7
+G	sql	open_orders.id	offers	at:server/sql/0001_orders.sql:7	server/sql/0001_orders.sql	7
+G	sql	open_orders.note	offers	at:server/sql/0001_orders.sql:7	server/sql/0001_orders.sql	7
+G	sql	orders	offers	at:server/sql/0001_orders.sql:1	server/sql/0001_orders.sql	1
+G	sql	orders	uses	at:server/orders.go:12	server/orders.go	12	writes
+G	sql	orders	uses	at:server/orders.go:13	server/orders.go	13	writes
+G	sql	orders	uses	at:server/orders.go:17	server/orders.go	17	reads
+G	sql	orders	uses	at:server/orders.go:18	server/orders.go	18	reads
+G	sql	orders	uses	at:server/orders.go:9	server/orders.go	9	reads
+G	sql	orders	uses	at:server/sql/0001_orders.sql:11	server/sql/0001_orders.sql	11	writes
+G	sql	orders	uses	at:server/sql/0001_orders.sql:7	server/sql/0001_orders.sql	7	reads
+G	sql	orders.colour	uses	at:server/orders.go:17	server/orders.go	17	reads
+G	sql	orders.id	offers	at:server/sql/0001_orders.sql:2	server/sql/0001_orders.sql	2
+G	sql	orders.id	uses	at:server/orders.go:12	server/orders.go	12	writes
+G	sql	orders.id	uses	at:server/orders.go:14	server/orders.go	14	reads
+G	sql	orders.id	uses	at:server/orders.go:9	server/orders.go	9	reads
+G	sql	orders.id	uses	at:server/sql/0001_orders.sql:11	server/sql/0001_orders.sql	11	reads
+G	sql	orders.id	uses	at:server/sql/0001_orders.sql:7	server/sql/0001_orders.sql	7	reads
+G	sql	orders.note	offers	at:server/sql/0001_orders.sql:3	server/sql/0001_orders.sql	3
+G	sql	orders.note	uses	at:server/orders.go:12	server/orders.go	12	writes
+G	sql	orders.note	uses	at:server/orders.go:14	server/orders.go	14	writes
+G	sql	orders.note	uses	at:server/orders.go:9	server/orders.go	9	reads
+G	sql	orders.note	uses	at:server/sql/0001_orders.sql:7	server/sql/0001_orders.sql	7	reads
+G	sql	orders.paid	offers	at:server/sql/0001_orders.sql:4	server/sql/0001_orders.sql	4
+G	sql	orders.paid	uses	at:server/orders.go:13	server/orders.go	13	writes
+G	sql	orders.paid	uses	at:server/orders.go:9	server/orders.go	9	reads
+G	sql	orders.paid	uses	at:server/sql/0001_orders.sql:11	server/sql/0001_orders.sql	11	writes
+G	sql	orders.paid	uses	at:server/sql/0001_orders.sql:7	server/sql/0001_orders.sql	7	reads
+G	sql	scarce	offers	at:host/stock.cpp:5	host/stock.cpp	5
+G	sql	scarce	uses	at:host/stock.cpp:10	host/stock.cpp	10	reads
+G	sql	scarce.article	offers	at:host/stock.cpp:5	host/stock.cpp	5
+G	sql	scarce.name	offers	at:host/stock.cpp:5	host/stock.cpp	5
+G	sql	scarce.name	uses	at:host/stock.cpp:10	host/stock.cpp	10	reads
+G	sql	stock	offers	at:host/stock.cpp:4	host/stock.cpp	4
+G	sql	stock	uses	at:host/stock.cpp:11	host/stock.cpp	11	reads
+G	sql	stock	uses	at:host/stock.cpp:5	host/stock.cpp	5	reads
+G	sql	stock	uses	at:host/stock.cpp:9	host/stock.cpp	9	writes
+G	sql	stock.amount	offers	at:host/stock.cpp:4	host/stock.cpp	4
+G	sql	stock.amount	uses	at:host/stock.cpp:5	host/stock.cpp	5	reads
+G	sql	stock.amount	uses	at:host/stock.cpp:9	host/stock.cpp	9	writes
+G	sql	stock.article	offers	at:host/stock.cpp:4	host/stock.cpp	4
+G	sql	stock.article	uses	at:host/stock.cpp:5	host/stock.cpp	5	reads
+G	sql	stock.article	uses	at:host/stock.cpp:9	host/stock.cpp	9	writes
+G	sql	stock.name	offers	at:host/stock.cpp:4	host/stock.cpp	4
+G	sql	stock.name	uses	at:host/stock.cpp:5	host/stock.cpp	5	reads
+G	sql	stock.name	uses	at:host/stock.cpp:9	host/stock.cpp	9	writes
+G	sql	stock.price	uses	at:host/stock.cpp:11	host/stock.cpp	11	reads
+U	at:host/CMakeLists.txt:3	host/CMakeLists.txt	3	file absent host/gone.cpp
+U	at:host/host.cpp:78	host/host.cpp	78	setting absent shop.hours.lunch
+U	at:host/pack.sh:7	host/pack.sh	7	file /host/....sh
+U	at:host/stock.cpp:11	host/stock.cpp	11	sql absent stock.price
+U	at:names.json:12	names.json	12	no function working_folder
+U	at:scripts/day.lua:12	scripts/day.lua	12	lua assert
+U	at:scripts/day.lua:22	scripts/day.lua	22	lua absent kiosk.radio.spin
+U	at:scripts/day.lua:33	scripts/day.lua	33	file /shelves/....txt
+U	at:scripts/day.lua:7	scripts/day.lua	7	lua absent kiosk.door.unlock
+U	at:scripts/day.lua:9	scripts/day.lua	9	lua kiosk.lamp....
+U	at:server/library.go:9	server/library.go	9	c till_...
+U	at:server/orders.go:16	server/orders.go	16	sql DELETE FROM ... WHERE id = $1
+U	at:server/orders.go:17	server/orders.go	17	sql absent orders.colour
+U	at:server/sql/0001_orders.sql:12	server/sql/0001_orders.sql	12	sql format('DELETE FROM %I WHERE id = $1', 'parked')
+U	at:settings/shop.jsonc:2	settings/shop.jsonc	2	setting absent shop.hours.breaks
+U	at:settings/shop.jsonc:6	settings/shop.jsonc	6	file absent host/lost.cpp
+Z	names.json	whole

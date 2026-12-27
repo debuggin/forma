@@ -12,6 +12,7 @@ reader is named in the answer as not known; the others go on.
 | `rust` | Rust | the outermost `Cargo.toml` | rustc, through cargo | Rust | the same Rust, and the dependencies on the disk |
 | `lua` | Lua | a file | its syntax | Rust | nothing |
 | `python` | Python | a file | Pyrefly 1.5.3 | Rust | Pyrefly |
+| `names` | what is tied by a name | its names file | syntax, SQLite, Postgres' parser | Rust, a C compiler | git |
 
 `lines` is the part that the readers written in Rust share.
 
@@ -61,3 +62,4 @@ code: every call the compiler writes must be told, and none that it does not wri
 | Go | `go test` in `readers/go` |
 | Rust, Lua | `cargo test --workspace` |
 | Python | `cargo test -p forma-python -- --ignored`, with `FORMA_PYREFLY`, and Python in the PATH: there the code runs |
+| Rust, Lua, names | `cargo test --workspace` |

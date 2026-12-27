@@ -1,0 +1,1 @@
+kiosk.shelf.fill()

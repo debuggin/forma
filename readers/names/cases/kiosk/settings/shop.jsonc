@@ -1,0 +1,9 @@
+{
+  "shop": { "hours": { "opens": "7:00", "closes": "19:00", "breaks": "none" } },
+  "build": {
+    "sources": [
+      "host/host.cpp",
+      "host/lost.cpp"
+    ]
+  }
+}

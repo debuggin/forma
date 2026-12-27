@@ -1,0 +1,8 @@
+project(host)
+function(add_part name source)
+    add_library(${name} ${CMAKE_CURRENT_SOURCE_DIR}/${source})
+endfunction()
+file(GLOB sources "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
+add_library(host ${sources})
+add_part(till till.h)
+add_part(gone gone.cpp)

@@ -50,7 +50,15 @@ that is no function. `uses`: the id is the function that uses it.
 |---|---|---|---|
 | c | an exported symbol | C++, Rust | C# (DllImport, LibraryImport), Go (cgo), Rust (extern) |
 | bound | the text a function is registered beside: `t.set("name", &f)`, `{"name", f}` | C++ | |
-| lua | a name as a script calls it, with its table | made from `bound` | Lua |
+| lua | a name as a script calls it, with its table; `type:name` for a method of a script object | names | names, Lua |
+| setting | the key with dots, `[]` for the items of a list | names, `-` for the id | names; `writes` in a further field where a file gives it a value |
+| sql | `table`, `table.column` or `function()`, without the schema | names | names, with `reads` or `writes` in a further field |
+| file | the path from the root; with a slash at its end a folder and everything in it | names, `-` for the id | names |
+
+The names reader knows no compiler's ids. Where an id would stand it writes `at:<file>:<line>`: the function that begins there,
+or else the innermost one around that line, or no function. In its U lines the name begins with the space, and then: `absent`,
+nothing offers it; `read`, it is read and not called, on a value nobody knows; `refused`, SQL that its database does not take.
+`...` stands for what is only known at run time. `no function` is one of the names file that no file defines.
 
 ## When something has changed
 

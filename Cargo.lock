@@ -513,6 +513,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "forma-names"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cc",
+ "forma-lines",
+ "pg_query",
+ "rayon",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-c-sharp",
+ "tree-sitter-cpp",
+ "tree-sitter-go",
+ "tree-sitter-lua",
+]
+
+[[package]]
 name = "forma-python"
 version = "0.1.0"
 dependencies = [

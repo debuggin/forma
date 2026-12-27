@@ -1,5 +1,5 @@
 [workspace]
-members = ["readers/lines", "readers/lua", "readers/python", "readers/rust"]
+members = ["readers/lines", "readers/lua", "readers/names", "readers/python", "readers/rust"]
 
 [patch.crates-io]
 # 0.5.0 with one change, told in NOTICE.

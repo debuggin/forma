@@ -1,0 +1,26 @@
+{
+  "leave_out": ["old/"],
+  "scripts": {
+    "tables": ["Table"],
+    "set": ["set"],
+    "install": ["install"],
+    "transparent": ["Value", "table"],
+    "member": ["find_member"],
+    "function_field": "call",
+    "function_type": "HostFunction",
+    "object": ["ObjectType", "name", "methods", "name", "function"],
+    "root_functions": ["platform_root", "working_folder"],
+    "runs": { "process_run": "stdout" },
+    "calls": [{ "export": "run", "with": "make_scene", "name": "scene", "files": ["scenes/"] }]
+  },
+  "settings": {
+    "schema": "settings/schema.jsonc",
+    "values": ["settings/"],
+    "readers": [
+      { "language": "cpp", "function": "read_setting", "arguments": [0] },
+      { "language": "cpp", "function": "read_section", "arguments": [0] }
+    ]
+  },
+  "symbols": [{ "language": "go", "function": "server::Library.Symbol", "arguments": [1] }],
+  "files": { "context": "", "settings": ["build.sources"] }
+}

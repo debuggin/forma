@@ -12,6 +12,8 @@ Copyright (c) 1996-2026 The PostgreSQL Global Development Group, Portions Copyri
 of California. And the grammars, all MIT: tree-sitter-cmake 0.7.6 (Uy Ha), tree-sitter-containerfile 0.9.2 and
 tree-sitter-batch 0.11.1 (WharfLab), tree-sitter-powershell 0.26.6 (Airbus CERT), tree-sitter-proto 0.6.1 (Mohammad Ashar
 Khan) and tree-sitter-toml-ng 0.7.0 (https://github.com/tree-sitter-grammars/tree-sitter-toml).
+In libpg_query are also upb, Copyright (c) 2008 Google Inc. (BSD 3-Clause), utf8_range, Copyright (c) 2019 Yibo Cai and
+2022 Google LLC (MIT), and xxHash, Copyright (c) 2012-2020 Yann Collet (BSD 2-Clause).
 
 Built in with one change: tree-sitter-lua 0.5.0 by Munif Tanjim (MIT), in grammars/lua. A quoted text that begins with --[[
 was taken for a comment; now the scanner is told when a quoted text stands open (grammar.js, src/scanner.c; src/parser.c was

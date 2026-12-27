@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "properties": {
+    "shop": {
+      "type": "object",
+      "properties": {
+        // Times of the day.
+        "hours": {
+          "type": "object",
+          "properties": { "opens": { "type": "string" }, "closes": { "type": "string" } }
+        }
+      }
+    },
+    "build": {
+      "type": "object",
+      "properties": { "sources": { "type": "array", "items": { "type": "string" } } }
+    }
+  }
+}

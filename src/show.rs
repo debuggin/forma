@@ -2,7 +2,7 @@
 //! that have, comes whole.
 
 use crate::calls::{calls, tied};
-use crate::find::{Counted, Finder, Found, Place};
+use crate::find::{Counted, Counts, Finder, Found, Place};
 use crate::holders::{Holder, at, known, language};
 use anyhow::{Result, bail};
 use rayon::prelude::*;
@@ -47,8 +47,16 @@ struct Shown {
 impl Question {
     /// Nobody waiting any more is told by `unwanted`.
     pub fn answer(&self, unwanted: &AtomicBool) -> Result<String> {
+        let mut counts = self.finder.count(&self.place, unwanted)?;
+        self.show(&mut counts, unwanted)
+    }
+
+    fn show(&self, counts: &mut Counts, unwanted: &AtomicBool) -> Result<String> {
         let root = self.place.root();
-        let counts = self.finder.count(&self.place, unwanted)?;
+        let mut lines = String::new();
+        if !self.only_files {
+            self.lines(&mut lines, counts, &root, unwanted)?;
+        }
         let hits: usize = counts.files.iter().map(|file| file.hits).sum();
         let mut out = String::new();
         if hits == 0 {
@@ -60,9 +68,8 @@ impl Question {
         out.push('\n');
         if hits > 0 && self.only_files {
             list(&mut out, &counts.files, &root);
-        } else if hits > 0 {
-            self.lines(&mut out, &counts.files, &root, unwanted)?;
         }
+        out += &lines;
         if !counts.unread.is_empty() {
             writeln!(out, "Not read:")?;
             for unread in counts.unread.iter().take(MOST_FILES) {
@@ -75,7 +82,9 @@ impl Question {
         Ok(out)
     }
 
-    fn lines(&self, out: &mut String, files: &[Counted], root: &Path, unwanted: &AtomicBool) -> Result<()> {
+    /// Writes the lines. What can no longer be read, since it has gone meanwhile, leaves the files and is named.
+    fn lines(&self, out: &mut String, counts: &mut Counts, root: &Path, unwanted: &AtomicBool) -> Result<()> {
+        let Counts { files, unread, .. } = counts;
         let mut room = self.limit.unwrap_or(usize::MAX);
         let mut shown = Vec::new();
         let mut size = 0;
@@ -87,11 +96,19 @@ impl Question {
             let some = &files[next..files.len().min(next + AT_ONCE)];
             let read = some.par_iter().map(|file| self.read(file, root));
             for file in read.collect::<Vec<Result<Shown>>>() {
-                let file = file?;
-                size += file.found.lines.iter().map(|line| line.text.len().min(LONG_LINE) + 6).sum::<usize>();
-                shown.push(file);
+                match file {
+                    Ok(file) => {
+                        let lines = file.found.lines.iter();
+                        size += lines.map(|line| line.text.len().min(LONG_LINE) + 6).sum::<usize>();
+                        shown.push(file);
+                        next += 1;
+                    }
+                    Err(error) => {
+                        let gone = files.remove(next);
+                        unread.push(format!("{}: {error:#}", slashes(&gone.path)));
+                    }
+                }
             }
-            next += some.len();
         }
         let all = next == files.len() && self.limit.is_none();
         let whole = whole(&shown, all);
@@ -99,7 +116,7 @@ impl Question {
         let few = all && shown.iter().map(|file| file.found.hits).sum::<usize>() <= FEW;
         // What finds no room any more, with its hits.
         let mut rest: Vec<Counted> = Vec::new();
-        for (file, counted) in shown.iter().zip(files) {
+        for (file, counted) in shown.iter().zip(files.iter()) {
             let left = if room == 0 || out.len() >= LONGEST {
                 file.found.hits
             } else {
@@ -284,4 +301,30 @@ fn number(count: usize, what: &str) -> String {
 fn slashes(path: &Path) -> String {
     let path = path.to_string_lossy();
     if cfg!(windows) { path.replace('\\', "/") } else { path.into_owned() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::find::Lines;
+
+    #[test]
+    fn a_file_that_goes_while_the_answer_is_made_is_named_and_the_others_come() {
+        let folder = tempfile::tempdir().unwrap();
+        let files: Vec<PathBuf> = ["a.txt", "b.txt"].map(|name| folder.path().join(name)).into();
+        for file in &files {
+            std::fs::write(file, "a word\n").unwrap();
+        }
+        let finder = Finder::text("word", Lines::default()).unwrap();
+        let place = Place { paths: vec![folder.path().to_path_buf()], ..Place::default() };
+        let question = Question { finder, place, limit: None, only_files: false };
+        let nobody = AtomicBool::new(false);
+        let mut counts = question.finder.count(&question.place, &nobody).unwrap();
+        // Between the counting and the reading an agent takes one away.
+        std::fs::remove_file(&files[0]).unwrap();
+        let answer = question.show(&mut counts, &nobody).unwrap();
+        assert!(answer.starts_with("1 hit in 1 file, "), "{answer}");
+        assert!(answer.contains("b.txt\n1:a word\n"), "{answer}");
+        assert!(answer.contains("Not read:\n") && answer.contains("a.txt: "), "{answer}");
+    }
 }

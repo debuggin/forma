@@ -189,7 +189,7 @@ fn slashes(path: &Path) -> String {
 }
 
 /// Without the mark Windows puts before a full path.
-fn plain(path: &Path) -> PathBuf {
+pub(super) fn plain(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     text.strip_prefix(r"\\?\").map_or_else(|| path.to_path_buf(), PathBuf::from)
 }

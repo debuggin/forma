@@ -916,12 +916,6 @@ fn metadata(cargo: &str, manifest: &str, more: &[String]) -> Result<serde_json::
     Ok(serde_json::from_slice(&told.stdout)?)
 }
 
-/// Whether git leaves a folder out of one of the trees. The folder may be a repository of its own, so the tree is asked.
-fn is_ignored(tree: &str, folder: &Path) -> bool {
-    let told = Command::new("git").args(["-C", tree, "check-ignore", "-q"]).arg(folder).output();
-    told.is_ok_and(|told| told.status.success())
-}
-
 /// Tells cargo of each crate that a build has fetched into the tree, and that therefore stands only in the one that was
 /// built. Its [patch] does that without a change of the lock file.
 fn elsewhere(cargo: &str, manifest: &str, asked: &Asked) -> Result<Vec<String>> {
@@ -938,7 +932,7 @@ fn elsewhere(cargo: &str, manifest: &str, asked: &Asked) -> Result<Vec<String>> 
         let there = format!("{}{inner}", asked.built);
         if !Path::new(&path).exists()
             && Path::new(&there).exists()
-            && is_ignored(&asked.built, Path::new(&there))
+            && forma_lines::is_ignored(&asked.built, Path::new(&there))
         {
             // The path as cargo writes it in an address.
             let mut address = String::from(if path.starts_with('/') { "file://" } else { "file:///" });
@@ -972,7 +966,7 @@ fn beside(
         let folder = Path::new(one["manifest_path"].as_str().unwrap_or_default()).parent();
         let Some(folder) = folder.filter(|folder| asked.inside(folder).is_some()) else { continue };
         // What git ignores is code of others that a build has fetched.
-        if is_ignored(&asked.root, folder) || is_ignored(&asked.built, folder) {
+        if forma_lines::is_ignored(&asked.root, folder) || forma_lines::is_ignored(&asked.built, folder) {
             continue;
         }
         for target in one["targets"].as_array().into_iter().flatten() {

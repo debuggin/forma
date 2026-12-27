@@ -33,9 +33,15 @@ pub fn check(path: &Path, since: &str) -> Result<String> {
     if since.starts_with('-') {
         bail!("'{since}' is no commit");
     }
-    let words = ["-c", "core.quotepath=off", "diff", "-U0", "--no-color", "--no-ext-diff", since, "--"];
-    let told = git(facts.root(), &words)?;
-    let old = |files: &[&String]| contents(facts.root(), since, files).unwrap_or_default();
+    let root = facts.root();
+    // The paths go from the folder, which can stand in a repository, and are written so whatever the user has set.
+    let words = ["-c", "core.quotepath=off", "diff", "-U0", "--no-color", "--no-ext-diff"];
+    let form = ["--relative", "--src-prefix=a/", "--dst-prefix=b/", since, "--"];
+    let told = git(root, &[&words[..], &form[..]].concat())?;
+    if told.is_empty() && command(root, &["check-ignore", "-q", "."]).status()?.success() {
+        bail!("{} is left out by git, which keeps nothing to compare it with", root.display());
+    }
+    let old = |files: &[&String]| contents(root, since, files).unwrap_or_default();
     Ok(facts.untouched(&String::from_utf8_lossy(&told), &old))
 }
 
@@ -45,7 +51,7 @@ fn contents(root: &Path, since: &str, files: &[&String]) -> Result<HashMap<Strin
     let mut git = git.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let (mut to, from) = (git.stdin.take().context("git takes nothing")?, git.stdout.take());
     let mut from = BufReader::new(from.context("git gives nothing")?);
-    let asked: String = files.iter().map(|file| format!("{since}:{file}\n")).collect();
+    let asked: String = files.iter().map(|file| format!("{since}:./{file}\n")).collect();
     // It answers while it is still being asked.
     let writer = std::thread::spawn(move || to.write_all(asked.as_bytes()));
     let mut found = HashMap::new();
@@ -78,7 +84,9 @@ fn command(root: &Path, words: &[&str]) -> Command {
 fn git(root: &Path, words: &[&str]) -> Result<Vec<u8>> {
     let told = command(root, words).output().context("starting git")?;
     if !told.status.success() {
-        bail!("git: {}", String::from_utf8_lossy(&told.stderr).trim());
+        let said = String::from_utf8_lossy(&told.stderr);
+        // The rest is on how git is used.
+        bail!("git: {}", said.trim().lines().next().unwrap_or_default());
     }
     Ok(told.stdout)
 }

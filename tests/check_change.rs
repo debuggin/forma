@@ -27,6 +27,13 @@ fn a_change_names_the_caller_it_did_not_touch() {
     for (name, text) in sources {
         std::fs::write(root.join(name), text).unwrap();
     }
+    // Folders with scripts, named in the settings: one that git keeps, and one that it leaves out.
+    let script = "function one()\nend\nfunction two()\n  one()\nend\n";
+    for folder in ["tools", "own"] {
+        std::fs::create_dir_all(root.join(folder).join("deep")).unwrap();
+        std::fs::write(root.join(folder).join("deep/s.lua"), script).unwrap();
+    }
+    std::fs::write(root.join(".gitignore"), "own/\n").unwrap();
     git(&["init", "-q"]);
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "first"]);
@@ -42,6 +49,21 @@ fn a_change_names_the_caller_it_did_not_touch() {
     std::fs::create_dir(&stores).unwrap();
     Store::open(&stores.join("base.db")).unwrap().take(told.as_bytes()).unwrap();
     std::fs::write(stores.join("compile_commands.json"), "[]").unwrap();
+    let far = folder.path().join("far");
+    std::fs::create_dir_all(far.join("deep")).unwrap();
+    let folders = vec![root.join("tools"), root.join("own"), far];
+    let changed = script.replace("one()\nend\nfunction", "one() -- now\nend\nfunction");
+    for folder in &folders {
+        let real = folder.canonicalize().unwrap().to_string_lossy().replace(r"\\?\", "");
+        let own = stores.join(real.replace(|c: char| !c.is_alphanumeric(), "_"));
+        std::fs::create_dir(&own).unwrap();
+        let told = format!(
+            "H\tdeep/s.lua\t{}\nF\tlua|one\tdeep/s.lua\t1\t2\td\tone\tfunction\nF\tlua|two\tdeep/s.lua\t3\t5\td\ttwo\t\
+             function\nE\tlua|two\tlua|one\tcall\tdeep/s.lua\t4\t-\nZ\tdeep/s.lua\twhole\n",
+            state(&changed)
+        );
+        Store::open(&own.join("facts.db")).unwrap().take(told.as_bytes()).unwrap();
+    }
     let base = Base {
         root: root.clone(),
         folder: stores.clone(),
@@ -54,7 +76,7 @@ fn a_change_names_the_caller_it_did_not_touch() {
         }],
         names: None,
         at_once: 1,
-        folders: Vec::new(),
+        folders: folders.clone(),
     };
     assert!(!tools().iter().any(|tool| tool.name == "check_change"), "without facts there is no such tool");
     assert!(TREES.set(Trees::new(base).unwrap()).is_ok());
@@ -77,4 +99,28 @@ fn a_change_names_the_caller_it_did_not_touch() {
     assert!(ask(json!({ "path": root, "since": "--output=x" })).unwrap_err().contains("is no commit"));
     assert!(ask(json!({ "path": folder.path() })).unwrap_err().contains("in no tree"));
     assert!(tools().iter().any(|tool| tool.name == "check_change"));
+
+    // In a named folder the paths go from there, for git as for the facts.
+    for folder in &folders {
+        std::fs::write(folder.join("deep/s.lua"), &changed).unwrap();
+    }
+    let says = "changed: 1 functions, types and fields; 1 of them are used where nothing is changed\n\
+                one is called by 1 function unchanged:\n deep/s.lua:4 two\n";
+    assert_eq!(ask(json!({ "path": folders[0] })).unwrap(), says);
+    // Of what it leaves out git knows no change, so there is no answer.
+    let left_out = ask(json!({ "path": folders[1] })).unwrap_err();
+    assert!(
+        left_out.contains("own is left out by git, which keeps nothing to compare it with"),
+        "{left_out}"
+    );
+    let nowhere = ask(json!({ "path": folders[2] })).unwrap_err();
+    assert!(nowhere.starts_with("git: warning: Not a git repository"), "{nowhere}");
+    // However a person likes their diffs.
+    for (key, value) in
+        [("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("diff.relative", "true")]
+    {
+        git(&["config", key, value]);
+        assert_eq!(ask(json!({ "path": folders[0] })).unwrap(), says, "{key}");
+        git(&["config", "--unset", key]);
+    }
 }

@@ -101,9 +101,15 @@ fn read() -> Result<()> {
 
 /// One unit is a whole tree, by the file that says what is particular about its names.
 fn unit_of(asked: &forma_lines::Asked, unit: &str) -> Result<String> {
-    // Git may leave the file out, and then it stands only in the tree that was built.
-    let own = std::fs::read(Path::new(&asked.root).join(unit))
-        .or_else(|_| std::fs::read(Path::new(&asked.built).join(unit)))?;
+    let own = match std::fs::read(Path::new(&asked.root).join(unit)) {
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && forma_lines::is_ignored(&asked.built, Path::new(unit)) =>
+        {
+            std::fs::read(Path::new(&asked.built).join(unit))
+        }
+        own => own,
+    }?;
     let project: Project = serde_json::from_slice(&own)?;
     let ours = |p: &str| !project.leave_out.iter().any(|l| p.starts_with(l));
     let mut tree = tree::Tree::read(Path::new(&asked.root), forma_lines::has_names)?;

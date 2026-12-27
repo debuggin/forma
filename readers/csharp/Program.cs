@@ -75,6 +75,24 @@ static void Read(string[] args)
 /// Something the caller is told in one line.
 sealed class Failed(string message) : Exception(message);
 
+/// A file of the tree as a whole. While it is read everyone may write or delete it: an edit goes before a reading.
+static class Text
+{
+    public static byte[] Bytes(string path)
+    {
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1);
+        var all = new MemoryStream();
+        file.CopyTo(all);
+        return all.ToArray();
+    }
+
+    public static SourceText Source(string path)
+    {
+        var bytes = Bytes(path);
+        return SourceText.From(bytes, bytes.Length, Encoding.UTF8, SourceHashAlgorithm.Sha256);
+    }
+}
+
 /// The compiler's words for a project, as they were when the tree was built.
 sealed record Command(string File, string[] Arguments, string[] Words, string[] Beside, Dictionary<string, string> Inputs);
 
@@ -191,7 +209,7 @@ static class Commands
             var rel = Path.GetRelativePath(root, path).Replace('\\', '/');
             if (rel.StartsWith("../", StringComparison.Ordinal) || Path.IsPathRooted(rel) || !File.Exists(path) || !found.TryAdd(rel, Sum(path))) return;
             // A name put together from more than the folder of the file is not looked for.
-            foreach (var import in XDocument.Load(path).Descendants().Where(e => e.Name.LocalName == "Import"))
+            foreach (var import in XDocument.Load(new MemoryStream(Text.Bytes(path))).Descendants().Where(e => e.Name.LocalName == "Import"))
             {
                 var name = ((string?)import.Attribute("Project"))?.Replace("$(MSBuildThisFileDirectory)", Path.GetDirectoryName(path) + "/", StringComparison.OrdinalIgnoreCase);
                 if (name is not null && !name.Contains("$(", StringComparison.Ordinal)) Take(Path.GetFullPath(name.Replace('\\', '/'), Path.GetDirectoryName(path)!));
@@ -211,7 +229,7 @@ static class Commands
         return found;
     }
 
-    public static string Sum(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
+    public static string Sum(string path) => Convert.ToHexStringLower(SHA256.HashData(Text.Bytes(path)));
 }
 
 /// Who calls whom by the instructions the compiler has made. Its own names for what it takes apart (lambdas, iterators,
@@ -371,7 +389,7 @@ sealed class Loader : IAnalyzerAssemblyLoader
 sealed class Extra(string path) : AdditionalText
 {
     public override string Path => path;
-    public override SourceText? GetText(CancellationToken stop = default) => SourceText.From(File.ReadAllText(path), Encoding.UTF8);
+    public override SourceText? GetText(CancellationToken stop = default) => Text.Source(path);
 }
 
 sealed class Options(ImmutableDictionary<string, string> values) : AnalyzerConfigOptions
@@ -461,8 +479,7 @@ sealed class Project
         {
             trees[i] = Parsed.GetOrAdd((_sources[i], key), k =>
             {
-                using var s = File.OpenRead(k.Item1);
-                return CSharpSyntaxTree.ParseText(SourceText.From(s, Encoding.UTF8, SourceHashAlgorithm.Sha256), parse, k.Item1);
+                return CSharpSyntaxTree.ParseText(Text.Source(k.Item1), parse, k.Item1);
             });
         });
         var references = new List<MetadataReference>();
@@ -482,7 +499,7 @@ sealed class Project
         var generators = analyzers.SelectMany(a => a.GetGenerators(LanguageNames.CSharp)).ToList();
         if (generators.Count > 0)
         {
-            var configs = AnalyzerConfigSet.Create(given.AnalyzerConfigPaths.Select(Found).Select(p => AnalyzerConfig.Parse(File.ReadAllText(p), p)).ToImmutableArray());
+            var configs = AnalyzerConfigSet.Create(given.AnalyzerConfigPaths.Select(Found).Select(p => AnalyzerConfig.Parse(Text.Source(p), p)).ToImmutableArray());
             var driver = CSharpGeneratorDriver.Create(generators, given.AdditionalFiles.Select(f => (AdditionalText)new Extra(Found(f.Path))), parse, new Settings(configs));
             driver.RunGeneratorsAndUpdateCompilation(made, out var after, out var said);
             foreach (var d in said.Where(d => d.Severity == DiagnosticSeverity.Error)) Console.Error.WriteLine($"{Unit}: {d}");
@@ -510,7 +527,7 @@ sealed class Project
                 Interlocked.Increment(ref wrong);
                 if (Interlocked.Exchange(ref state, "errors") == "whole") Console.Error.WriteLine($"{Unit}: {d}");
             }
-            if (file.Length > 0) lines.TryAdd($"H\t{file}\t{Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(t.FilePath)))}", true);
+            if (file.Length > 0) lines.TryAdd($"H\t{file}\t{Convert.ToHexStringLower(SHA256.HashData(Text.Bytes(t.FilePath)))}", true);
         });
         if (wrong > 0) Console.Error.WriteLine($"{Unit}: {wrong} errors");
         facts.Implementations();
@@ -529,7 +546,9 @@ sealed class Project
         {
             var path = Path.Combine(_tree.Root, rel);
             Has(rel, path);
-            lines.TryAdd($"S\t{rel}\t1\t{Math.Max(1, File.ReadLines(path).Count())}", true);
+            // What follows the last line's end is no line.
+            var rows = Text.Source(path).Lines;
+            lines.TryAdd($"S\t{rel}\t1\t{Math.Max(1, rows[^1].Span.IsEmpty ? rows.Count - 1 : rows.Count)}", true);
         }
         var sorted = lines.Keys.ToList();
         sorted.Sort(StringComparer.Ordinal);

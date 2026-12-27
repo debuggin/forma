@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Whether a file is read for the names that tie code together. The server watches the same files.
 pub fn has_names(path: &str) -> bool {
@@ -12,6 +13,13 @@ pub fn has_names(path: &str) -> bool {
     let code = ["cc", "cpp", "cs", "go", "h", "hpp", "inc", "lua", "mod", "sql"];
     let lists = ["bat", "cmake", "cmd", "Dockerfile", "dockerignore", "json", "jsonc", "sh"];
     code.contains(&end) || lists.contains(&end) || name == "CMakeLists.txt" || name.ends_with("Dockerfile")
+}
+
+/// Whether git leaves a path out of a tree. It may be a repository of its own, so the tree is asked. Only what is left out is
+/// taken from the tree that was built when it is missing: what git keeps and is missing has been deleted.
+pub fn is_ignored(tree: &str, path: &Path) -> bool {
+    let told = Command::new("git").args(["-C", tree, "check-ignore", "-q"]).arg(path).output();
+    told.is_ok_and(|told| told.status.success())
 }
 
 /// The arguments every reader takes. What is no argument of these is the reader's own.

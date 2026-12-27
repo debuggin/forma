@@ -220,6 +220,11 @@ fn another_tree_is_read_with_the_files_it_has() {
     assert!(named(&changed, "F", "New.Far") && !named(&changed, "H", "app/Parts.Second.cs"), "{changed:?}");
     assert!(named(&changed, "Z", "whole"));
 
+    // Who writes a file is not kept from it, and does not keep the reader from it.
+    let writes = std::fs::File::options().append(true).open(other.join("app/New.cs")).unwrap();
+    assert_eq!(read(&cases, &other), changed, "while a source is open to be written");
+    drop(writes);
+
     // A project that is told apart by more than its files is asked for anew.
     let project = other.join("lib/lib.csproj");
     let text = std::fs::read_to_string(&project).unwrap();

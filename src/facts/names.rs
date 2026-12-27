@@ -215,6 +215,11 @@ impl Names {
         own.chain(functions).filter(|made| made.name.0 != Space::File).collect()
     }
 
+    /// The files it depends on, with their states then.
+    pub fn files(&self) -> &HashMap<String, String> {
+        &self.read
+    }
+
     fn name(&self, entry: &Entry) -> &Name {
         &self.names[entry.name as usize]
     }
@@ -323,9 +328,9 @@ impl Watch {
         folder.join(format!("names.{short}.tsv"))
     }
 
-    /// The files a reading depends on.
-    pub fn files(&self) -> Vec<String> {
-        lock(&self.state).names.read.keys().cloned().collect()
+    /// The last reading.
+    pub fn last(&self) -> Arc<Names> {
+        lock(&self.state).names.clone()
     }
 
     /// Has the names read again when files have changed. Nobody waits for it.

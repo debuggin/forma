@@ -858,6 +858,9 @@ func (r *reader) moduleFile(dir, copied string) ([]string, error) {
 			there = here // the copy stands in another folder
 		} else if _, err := os.Stat(there); err != nil {
 			return nil, fmt.Errorf("%s names %s, which is in neither tree", r.ours(filepath.Join(dir, "go.mod")), one.New.Path)
+		} else if exec.Command("git", "-C", r.built, "check-ignore", "-q", there).Run() != nil {
+			// Git keeps it, so it has been deleted here.
+			return nil, fmt.Errorf("%s names %s, which is not there", r.ours(filepath.Join(dir, "go.mod")), one.New.Path)
 		} else {
 			moved = true
 		}

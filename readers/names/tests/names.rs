@@ -30,11 +30,16 @@ fn project() -> tempfile::TempDir {
 }
 
 fn read(root: &Path) -> Result<String, String> {
+    read_beside(root, root)
+}
+
+fn read_beside(root: &Path, built: &Path) -> Result<String, String> {
     let folder = tempfile::tempdir().unwrap();
     let (list, out) = (folder.path().join("units"), folder.path().join("told"));
     std::fs::write(&list, "names.json\n").unwrap();
     let mut run = Command::new(env!("CARGO_BIN_EXE_forma-names"));
-    let run = run.arg("--root").arg(root).arg("--units").arg(list).arg("--out").arg(&out).output().unwrap();
+    let run = run.arg("--root").arg(root).arg("--built").arg(built);
+    let run = run.arg("--units").arg(list).arg("--out").arg(&out).output().unwrap();
     if !run.status.success() {
         assert!(!out.exists(), "nothing is handed over");
         return Err(String::from_utf8(run.stderr).unwrap());
@@ -98,4 +103,13 @@ fn a_schema_that_is_named_and_not_there_is_an_error() {
     std::fs::remove_file(project.path().join("settings/schema.jsonc")).unwrap();
     let said = read(project.path()).unwrap_err();
     assert_eq!(said, "names.json: there is no settings/schema.jsonc\n");
+}
+
+#[test]
+fn a_names_file_that_is_missing_is_taken_from_the_built_tree_only_when_git_leaves_it_out() {
+    let (built, project) = (project(), project());
+    std::fs::remove_file(project.path().join("names.json")).unwrap();
+    assert!(read_beside(project.path(), built.path()).is_err(), "it has been deleted here");
+    std::fs::write(built.path().join(".gitignore"), "names.json\n").unwrap();
+    assert!(read_beside(project.path(), built.path()).unwrap().contains("\tkiosk.bell.ring\t"));
 }

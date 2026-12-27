@@ -181,11 +181,20 @@ func TestWhatABuildMadeStandsInTheOtherTree(t *testing.T) {
 		put(tree+"/near/go.mod", "module near\n\ngo "+version+"\n")
 		put(tree+"/near/near.go", "package near\n\nconst One = 1\n")
 	}
+	if said, err := exec.Command("git", "init", "-q", filepath.Join(folder, "built")).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s", said)
+	}
+	put("built/.gitignore", "out/\n")
 	put("built/out/made/go.mod", "module made\n\ngo "+version+"\n")
 	put("built/out/made/made.go", "package made\n\nfunc Work(n int) {}\n")
 	lines, said := read(t, filepath.Join(folder, "other"), filepath.Join(folder, "built"), "app/go.mod")
 	if !has(lines, "E", "go|app.main", "go|made.Work", "call", "app/main.go", "8") || !has(lines, "H", "out/made/made.go") {
 		t.Errorf("not told: %s %q", said, lines)
+	}
+	put("built/.gitignore", "")
+	if lines, said := read(t, filepath.Join(folder, "other"), filepath.Join(folder, "built"), "app/go.mod"); lines != nil ||
+		!strings.Contains(said, "app/go.mod names ../out/made, which is not there") {
+		t.Errorf("a folder that git keeps has been deleted: %s", said)
 	}
 	if err := os.Remove(filepath.Join(folder, "built", "out", "made", "go.mod")); err != nil {
 		t.Fatal(err)

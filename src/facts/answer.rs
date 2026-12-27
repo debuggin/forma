@@ -160,6 +160,11 @@ impl Graph {
         self.rest(out, users.iter().skip(NAMED).map(|((test, file, _), lines)| (*test, *file, lines)));
     }
 
+    /// The name of a function that is not ours but calls ours, like a container that calls an allocator. It has no place.
+    pub(super) fn of_others(&self, function: u32) -> Option<&str> {
+        self.keys[function as usize].strip_prefix("other:")
+    }
+
     fn called_by(&self, out: &mut String, function: u32) {
         let mut edges: Vec<(Edge, &'static str)> =
             self.callers(function).iter().map(|edge| (*edge, "")).collect();
@@ -179,8 +184,8 @@ impl Graph {
         let mut library = BTreeSet::new();
         for (edge, how) in &edges {
             let source = &self.functions[edge.source as usize];
-            if source.name.is_empty() && self.keys[edge.source as usize].starts_with("other:") {
-                library.insert(&self.keys[edge.source as usize]["other:".len()..]);
+            if let Some(name) = self.of_others(edge.source) {
+                library.insert(name);
                 continue;
             }
             let file = self.files[edge.file as usize].as_str();
@@ -208,9 +213,7 @@ impl Graph {
             callers.iter().skip(NAMED).map(|((test, file, ..), calls)| (*test, *file, &calls.lines)),
         );
         if !library.is_empty() {
-            let names: Vec<&str> = library.iter().take(PLACES).copied().collect();
-            let more = some(library.len().saturating_sub(PLACES), " and ", " more");
-            writeln!(out, " also by code of others: {}{more}", names.join(", ")).unwrap();
+            writeln!(out, " also by {}", others(&library)).unwrap();
         }
         let types = self.types.get(&function).map_or(&[][..], Vec::as_slice);
         let through: BTreeSet<String> = self
@@ -512,6 +515,13 @@ fn is_coroutine_part(name: &str) -> bool {
     ["promise_type", "FinalAwaiter", "::await_ready", "::await_suspend", "::await_resume"]
         .iter()
         .any(|part| name.contains(part))
+}
+
+/// Names code that is not ours.
+pub(super) fn others(names: &BTreeSet<&str>) -> String {
+    let first: Vec<&str> = names.iter().take(PLACES).copied().collect();
+    let more = some(names.len().saturating_sub(PLACES), " and ", " more");
+    format!("code of others: {}{more}", first.join(", "))
 }
 
 pub(super) fn is_test(file: &str) -> bool {

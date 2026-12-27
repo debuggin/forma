@@ -133,10 +133,18 @@ impl Graph {
         if places.is_empty() {
             return false;
         }
-        let sources: BTreeSet<u32> = places.iter().map(|(source, ..)| *source).collect();
+        let (ours, others): (Vec<_>, Vec<_>) =
+            places.into_iter().partition(|(source, ..)| self.of_others(*source).is_none());
+        let others: BTreeSet<&str> =
+            others.iter().filter_map(|(source, ..)| self.of_others(*source)).collect();
+        let sources: BTreeSet<u32> = ours.iter().map(|(source, ..)| *source).collect();
+        if sources.is_empty() {
+            writeln!(out, "{name} is {how} by {}", super::answer::others(&others)).unwrap();
+            return true;
+        }
         writeln!(out, "{name} is {how} by {} unchanged:", super::answer::number(sources.len(), "function"))
             .unwrap();
-        let mut places: Vec<(bool, String)> = places
+        let mut places: Vec<(bool, String)> = ours
             .into_iter()
             .map(|(source, file, line)| {
                 let file = &self.files[file as usize];
@@ -149,6 +157,9 @@ impl Graph {
         }
         if places.len() > PLACES {
             writeln!(out, " and {} more places", places.len() - PLACES).unwrap();
+        }
+        if !others.is_empty() {
+            writeln!(out, " also by {}", super::answer::others(&others)).unwrap();
         }
         true
     }

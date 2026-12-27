@@ -199,6 +199,7 @@ fn a_diff_names_who_depends_on_it_untouched() {
         + &edge("near", "work", "call", "a.cpp", 11)
         + &edge("far", "work", "call", "b.cpp", 4)
         + "R\tcpp|far\tcpp|T@size\twrites\tb.cpp\t7\n"
+        + "E\tother:std::sort\tcpp|work\tcall\t-\t0\ti\nE\tother:std::sort\tcpp|near\tcall\t-\t0\ti\n"
         + "Z\ta.cpp\twhole\n";
     let graph = tree.take(&told);
     let part =
@@ -207,8 +208,9 @@ fn a_diff_names_who_depends_on_it_untouched() {
         graph.untouched(&(part("a.h", 2) + &part("a.cpp", 3) + &part("a.cpp", 11) + &part("run.lua", 1)));
     assert_eq!(
         answer,
-        "changed: 3 functions, types and fields; 2 of them are used where nothing is changed\n\
-         space::work is called by 1 function unchanged:\n b.cpp:4 space::far\n\
+        "changed: 3 functions, types and fields; 3 of them are used where nothing is changed\n\
+         space::work is called by 1 function unchanged:\n b.cpp:4 space::far\n also by code of others: std::sort\n\
+         space::near is called by code of others: std::sort\n\
          T::size is used by 1 function unchanged:\n b.cpp:7 space::far\n\
          not seen: changed, and no compiler has told of them: run.lua\n"
     );

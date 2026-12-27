@@ -1,6 +1,10 @@
 # Rust
 /target/
 
+# .NET
+/readers/csharp/bin/
+/readers/csharp/obj/
+
 # IDE
 .idea/
 .vscode/

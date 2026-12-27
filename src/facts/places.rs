@@ -153,30 +153,60 @@ fn end_with_this_program() {
     });
 }
 
-#[cfg(not(windows))]
-fn end_with_this_program() {}
+/// The same where there are no jobs: readers, and what they start, stand in a group of processes, led by one that only
+/// waits for this program to be gone and then ends all of them.
+#[cfg(unix)]
+static GROUP: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
 
-/// Ties a program to the one that starts it, where that is done for each of them.
-pub(super) fn tie(command: &mut Command) {
-    #[cfg(target_os = "linux")]
-    #[allow(unsafe_code)]
-    {
-        use std::os::unix::process::CommandExt;
-        let parent = std::process::id();
-        // SAFETY: between fork and exec only calls are made that are allowed there.
+#[cfg(unix)]
+fn end_with_this_program() {
+    GROUP.get_or_init(|| {
+        let group = watched();
+        if let Err(error) = &group {
+            tracing::error!("readers would go on without this program, should it be killed: {error}");
+        }
+        group.ok()
+    });
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn watched() -> std::io::Result<i32> {
+    use std::os::fd::{AsRawFd, IntoRawFd};
+    // The system closes this program's end when it is gone, however that comes about.
+    let (gone, here) = std::io::pipe()?;
+    // SAFETY: the new process makes only calls that are allowed after a fork of a program with threads.
+    let group = unsafe { libc::fork() };
+    if group < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if group == 0 {
+        // SAFETY: as above; the byte lives through the call.
         unsafe {
-            command.pre_exec(move || {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                // It may have gone before the signal was asked for.
-                if libc::getppid() as u32 != parent {
-                    libc::_exit(1);
-                }
-                Ok(())
-            });
+            libc::close(here.as_raw_fd());
+            if libc::setpgid(0, 0) != 0 {
+                libc::_exit(1);
+            }
+            let mut byte = 0_u8;
+            while libc::read(gone.as_raw_fd(), (&raw mut byte).cast(), 1) < 0
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {}
+            libc::kill(0, libc::SIGKILL);
+            libc::_exit(0);
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    // SAFETY: a plain call. Both sides do it, so that the group is there for whoever comes first.
+    unsafe { libc::setpgid(group, group) };
+    let _ = here.into_raw_fd();
+    Ok(group)
+}
+
+/// Ties a program to this one, where that is done for each of them.
+pub(super) fn tie(command: &mut Command) {
+    #[cfg(unix)]
+    if let Some(Some(group)) = GROUP.get() {
+        std::os::unix::process::CommandExt::process_group(command, *group);
+    }
+    #[cfg(windows)]
     let _ = command;
 }

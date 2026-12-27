@@ -15,7 +15,7 @@ letter says what a line is.
 | G | space, name, `offers` or `uses`, id, file, line | A name that joins languages, see below. For `bound` also the variable it is put into, or `-`, and the function's type |
 | L | from, file, line, text | A whole string in the code, neighbouring pieces joined. `\t`, `\n`, `\r` and `\\` are escaped, other control characters are `\xNN`, and what is no character `\xNNNN` or `\uNNNN`. Empty ones are left out |
 | H | file, sha256 | A file this unit depends on, with the hash of its bytes in small letters. An empty hash: it was looked for and is not there, and the unit is read anew when it comes |
-| Z | unit, `whole` or `errors` | The last line of a unit. Without it the unit was not read |
+| Z | unit, `whole` or `errors` | The last line of a unit. Without it the unit was not read. A reader that cannot read one of its units hands over the others, says `<unit>: <why>` on its standard error and ends with an error |
 
 What is not known is written too:
 

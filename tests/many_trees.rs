@@ -16,6 +16,9 @@ fn main() {
     if words.get(4).is_some_and(|word| word == "these") {
         return read(&words);
     }
+    if words.get(1).is_some_and(|word| word == "beat") {
+        return beat(Path::new(&words[2]), 400);
+    }
     if words.get(1).is_some_and(|word| word == "serve") {
         return serve(Path::new(&words[2]));
     }
@@ -39,16 +42,15 @@ fn read(words: &[String]) {
     let (root, out) = (Path::new(&words[2]), Path::new(&words[3]));
     let world = root.parent().unwrap();
     let own = format!("{}", std::process::id());
-    let mark = world.join("running").join(&own);
+    let running = world.join("running");
     let list = std::fs::read_to_string(&words[5]).unwrap();
     let slow = world.join("slow").exists();
+    // As cargo starts the compiler.
+    let more = slow
+        .then(|| Command::new(std::env::current_exe().unwrap()).arg("beat").arg(&running).spawn().unwrap());
     let mut told = String::new();
     for unit in list.lines() {
-        // Whoever looks sees by the time of its mark that it is alive.
-        for beat in 0..if slow { 400 } else { 5 } {
-            std::fs::write(&mark, beat.to_string()).unwrap();
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        beat(&running, if slow { 400 } else { 5 });
         for file in ["a.h", unit] {
             told += &format!("H\t{file}\t{}\n", state(std::fs::read(root.join(file)).unwrap()));
         }
@@ -58,8 +60,19 @@ fn read(words: &[String]) {
         told += &format!("F\tcpp|{unit}\t{unit}\t1\t2\td\t{unit}\tint ()\n");
         told += &format!("E\tcpp|{unit}\tcpp|base\tcall\t{unit}\t2\t-\nZ\t{unit}\twhole\n");
     }
+    if let Some(mut more) = more {
+        more.wait().unwrap();
+    }
     std::fs::write(out, told).unwrap();
-    std::fs::remove_file(mark).unwrap();
+    std::fs::remove_file(running.join(own)).unwrap();
+}
+
+/// Whoever looks sees by its mark that this program is alive.
+fn beat(running: &Path, times: usize) {
+    for beat in 0..times {
+        std::fs::write(running.join(std::process::id().to_string()), beat.to_string()).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// A repository with some working trees, and the folders in which the readers leave their marks.
@@ -221,7 +234,8 @@ fn ended() {
     let running = || world.folder.join("running").read_dir().unwrap().flatten();
     let mut server =
         Command::new(std::env::current_exe().unwrap()).arg("serve").arg(&world.folder).spawn().unwrap();
-    until(|| running().count() > 0);
+    // The readers, and what each of them has started.
+    until(|| running().count() >= 2);
     server.kill().unwrap();
     server.wait().unwrap();
     std::thread::sleep(Duration::from_millis(500));
@@ -230,5 +244,5 @@ fn ended() {
     let before = beats();
     std::thread::sleep(Duration::from_millis(500));
     let alive = beats().iter().zip(&before).filter(|(now, before)| now != before).count();
-    assert_eq!(alive, 0, "{alive} readers go on without their server");
+    assert_eq!(alive, 0, "{alive} programs go on without their server");
 }

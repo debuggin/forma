@@ -6,7 +6,7 @@ use super::language::{Language, Reader};
 use super::places::{Claim, Ours, Place, Places, Reading, tie};
 use super::store::Store;
 use super::{Failed, Shared, Unread};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -158,7 +158,12 @@ impl Readers {
             }
             for mut one in done {
                 match one.take(&mut store) {
-                    Ok(()) => read.extend(one.units.into_iter().map(|one| one.unit)),
+                    Ok(unread) => {
+                        for (unit, why) in unread {
+                            give_up(shared, &[unit], &why);
+                        }
+                        read.extend(one.units.into_iter().map(|one| one.unit));
+                    }
                     Err(error) => give_up(shared, &one.units, &error),
                 }
             }
@@ -204,20 +209,37 @@ impl Readers {
 }
 
 impl Running {
-    fn take(&mut self, store: &mut Store) -> Result<()> {
+    /// Keeps what was read, and returns the units that could not be, each with the reason.
+    fn take(&mut self, store: &mut Store) -> Result<Vec<(Open, anyhow::Error)>> {
         let ended = self.child.wait()?;
-        if !ended.success() {
-            let said = std::fs::read_to_string(self.out.with_extension("err")).unwrap_or_default();
-            let said = said.trim();
-            let said = if said.is_empty() { format!("it ended with {ended}") } else { said.to_string() };
-            bail!("the reader of {} says: {said}", self.language.name());
-        }
-        let lines = std::fs::read(&self.out)?;
-        let taken = store.take_from(&self.units[0].unit.reader, lines.as_slice())?;
-        if taken != self.units.len() {
-            bail!("the reader told of {taken} units and not of {}", self.units.len());
-        }
+        let said = std::fs::read_to_string(self.out.with_extension("err")).unwrap_or_default();
+        let lines = match std::fs::read(&self.out) {
+            // It may have handed over the units it could read before it said that it failed.
+            Err(error) if ended.success() => return Err(error.into()),
+            read => read.unwrap_or_default(),
+        };
         let mut each = by_unit(&lines);
+        let mut unread = Vec::new();
+        for one in std::mem::take(&mut self.units) {
+            if each.contains_key(one.unit.unit.as_str()) {
+                self.units.push(one);
+                continue;
+            }
+            let start = format!("{}: ", one.unit.unit);
+            let own = said.lines().filter_map(|line| line.strip_prefix(&start)).next_back();
+            let why = match own.unwrap_or(said.trim()) {
+                _ if ended.success() => "nothing was told of it".to_string(),
+                "" => format!("it ended with {ended}"),
+                why => why.to_string(),
+            };
+            unread.push((one, anyhow!("the reader of {} says: {why}", self.language.name())));
+        }
+        if let Some(one) = self.units.first()
+            && let Err(error) = store.take_from(&one.unit.reader, lines.as_slice())
+        {
+            self.units.extend(unread.into_iter().map(|(one, _)| one));
+            return Err(error);
+        }
         for (one, ours) in self.units.iter().filter_map(|one| Some((one, one.ours.as_ref()?))) {
             ours.tell(|| {
                 each.remove(one.unit.unit.as_str())
@@ -225,10 +247,12 @@ impl Running {
                     .ok_or_else(|| "nothing was told of it".into())
             });
         }
-        std::fs::remove_file(&self.out)?;
-        std::fs::remove_file(self.out.with_extension("list"))?;
-        std::fs::remove_file(self.out.with_extension("err"))?;
-        Ok(())
+        if unread.is_empty() {
+            std::fs::remove_file(&self.out)?;
+            std::fs::remove_file(self.out.with_extension("list"))?;
+            std::fs::remove_file(self.out.with_extension("err"))?;
+        }
+        Ok(unread)
     }
 }
 

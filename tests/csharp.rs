@@ -57,12 +57,19 @@ fn built() -> Cases {
 }
 
 fn read(cases: &Cases, root: &Path) -> Lines {
+    let (told, said) = ask(cases, root);
+    assert!(told.iter().filter(|line| line[0] == "Z").count() == 2, "{said}");
+    told
+}
+
+/// What it hands over, and what it says of the projects it could not read.
+fn ask(cases: &Cases, root: &Path) -> (Lines, String) {
     let (list, out) = (cases.commands.join("units"), cases.commands.join("told"));
     std::fs::write(&list, "app/app.csproj\nlib/lib.csproj\n").unwrap();
     let mut asked = reader();
     asked.arg("--root").arg(root).arg("--built").arg(&cases.root).arg("--commands").arg(&cases.commands);
-    run(asked.arg("--units").arg(list).arg("--out").arg(&out));
-    lines(&std::fs::read_to_string(out).unwrap())
+    let said = asked.arg("--units").arg(list).arg("--out").arg(&out).output().unwrap();
+    (lines(&std::fs::read_to_string(out).unwrap_or_default()), String::from_utf8_lossy(&said.stderr).into())
 }
 
 #[test]
@@ -218,12 +225,37 @@ fn another_tree_is_read_with_the_files_it_has() {
         lines.iter().any(|line| line[0] == sort && line.iter().any(|f| f == name))
     };
     assert!(named(&changed, "F", "New.Far") && !named(&changed, "H", "app/Parts.Second.cs"), "{changed:?}");
-    assert!(named(&changed, "Z", "whole"));
+    let whole = changed.iter().filter(|line| line[0] == "Z" && line[2] == "whole").count();
+    assert_eq!(whole, 2, "what the build has made is still found: {changed:?}");
 
     // Who writes a file is not kept from it, and does not keep the reader from it.
     let writes = std::fs::File::options().append(true).open(other.join("app/New.cs")).unwrap();
     assert_eq!(read(&cases, &other), changed, "while a source is open to be written");
     drop(writes);
+
+    // One project that MSBuild cannot read does not keep the others from being read.
+    let app = std::fs::read_to_string(other.join("app/app.csproj")).unwrap();
+    std::fs::write(other.join("app/app.csproj"), "<Project").unwrap();
+    let (rest, said) = ask(&cases, &other);
+    assert!(named(&rest, "Z", "lib/lib.csproj") && !named(&rest, "Z", "app/app.csproj"), "{said}");
+    assert!(said.lines().any(|line| line.starts_with("app/app.csproj: ")), "{said}");
+    std::fs::write(other.join("app/app.csproj"), app).unwrap();
+
+    // A library that is not there leaves the project that names it with errors, and is looked for.
+    let mut lacks = commands.clone();
+    for command in &mut lacks {
+        if command["file"].as_str().unwrap().ends_with("lib.csproj") {
+            let gone = format!("/reference:{}", other.join("made/Gone.dll").display());
+            command["arguments"].as_array_mut().unwrap().push(gone.into());
+        }
+    }
+    let kept = cases.commands.join("compile_commands.json");
+    std::fs::write(&kept, serde_json::to_string(&lacks).unwrap()).unwrap();
+    let (told, said) = ask(&cases, &other);
+    let has = |fields: &[&str]| told.iter().any(|line| line.iter().zip(fields).all(|(a, b)| a == b));
+    assert!(has(&["Z", "app/app.csproj", "whole"]) && has(&["Z", "lib/lib.csproj", "errors"]), "{said}");
+    assert!(has(&["H", "made/Gone.dll", ""]) && named(&told, "F", "Shapes.Shape.Area"), "{said}");
+    std::fs::write(&kept, serde_json::to_string(&commands).unwrap()).unwrap();
 
     // A project that is told apart by more than its files is asked for anew.
     let project = other.join("lib/lib.csproj");

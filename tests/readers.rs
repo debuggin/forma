@@ -21,13 +21,18 @@ fn main() {
             std::process::exit(3);
         }
         std::fs::copy(own.with_extension("told"), &words[at + 1]).unwrap();
+        if let Ok(why) = std::fs::read_to_string(own.with_extension("why")) {
+            eprintln!("{why}");
+            std::process::exit(3);
+        }
         return;
     }
     a_replaced_reader_reads_again();
     what_could_not_be_read_is_tried_again_when_its_source_changes();
+    one_that_cannot_be_read_keeps_no_other_from_being_read();
     after_a_replacement_only_the_base_is_read();
     named_folders_have_facts_of_their_own();
-    println!("test result: ok. 4 passed; 0 failed; 0 ignored");
+    println!("test result: ok. 5 passed; 0 failed; 0 ignored");
 }
 
 struct Tree {
@@ -90,9 +95,13 @@ impl Tree {
     }
 
     fn open(&self) -> Facts {
+        self.open_with(self.reader())
+    }
+
+    fn open_with(&self, reader: Reader) -> Facts {
         let folder = self.store.with_file_name("out");
         let readers = Readers {
-            all: vec![self.reader()],
+            all: vec![reader],
             names: None,
             before: None,
             folder,
@@ -149,6 +158,33 @@ fn what_could_not_be_read_is_tried_again_when_its_source_changes() {
     std::fs::write(tree.root.join("a.go"), SOURCE).unwrap();
     tree.tells(WORK);
     until(&facts, &tree.root, "called by nothing");
+}
+
+fn one_that_cannot_be_read_keeps_no_other_from_being_read() {
+    let tree = Tree::new(SOURCE);
+    let (good, bad) = ("function good()\nend\n", "function bad(\n");
+    for (name, text) in [("good.lua", good), ("bad.lua", bad)] {
+        std::fs::write(tree.root.join(name), text).unwrap();
+    }
+    let told = format!(
+        "F\tlua|good\tgood.lua\t1\t2\td\tgood\tfunction\nH\tgood.lua\t{}\nZ\tgood.lua\twhole\n",
+        state(good)
+    );
+    std::fs::write(tree.program.with_extension("told"), told).unwrap();
+    std::fs::write(tree.program.with_extension("why"), "a word before\nbad.lua: it has no end").unwrap();
+    let facts = tree.open_with(Reader { language: Language::Lua, ..tree.reader() });
+    let end = Instant::now() + Duration::from_secs(10);
+    let answer = loop {
+        let answer = facts.answer(&tree.root.join("good.lua"), 1, 2).unwrap_or_default();
+        if answer.contains("called by") && !answer.contains("not read yet") {
+            break answer;
+        }
+        assert!(Instant::now() < end, "{answer}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(answer.starts_with("called by nothing"), "{answer}");
+    assert!(answer.contains("bad.lua: the reader of Lua says: it has no end"), "{answer}");
+    assert!(!answer.contains("good.lua: the reader"), "{answer}");
 }
 
 fn after_a_replacement_only_the_base_is_read() {

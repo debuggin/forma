@@ -36,16 +36,16 @@ try
     {
         case ["commands", var root, var folder, .. var more]: return Commands.Keep(Path.GetFullPath(root), Path.GetFullPath(folder), more);
         case ["calls", var assembly]: Made.Tell(assembly); return 0;
-        default: Read(args); return 0;
+        default: return Read(args);
     }
 }
-catch (Exception error) when (error is IOException or ArgumentException or JsonException or System.Xml.XmlException or UnauthorizedAccessException or Failed)
+catch (Exception error) when (Failed.Is(error))
 {
     Console.Error.WriteLine(error.Message.ReplaceLineEndings(" "));
     return 1;
 }
 
-static void Read(string[] args)
+static int Read(string[] args)
 {
     var given = new Dictionary<string, List<string>>();
     for (var i = 0; i < args.Length; i += 2)
@@ -60,20 +60,33 @@ static void Read(string[] args)
     var projects = Commands.Load(One("--commands")).Select(c => new Project(tree, c)).ToList();
     var units = File.ReadLines(One("--units")).Where(l => l.Length > 0).Select(l => projects.Find(p => p.Unit == l) ?? throw new Failed($"{l} has no command line; run forma-csharp commands")).ToList();
     var target = One("--out");
+    var unread = 0;
     using (var o = new StreamWriter(target + ".part", false, new UTF8Encoding(false)) { NewLine = "\n" })
     {
         foreach (var p in units)
         {
-            var (lines, state) = p.Read(projects);
-            foreach (var l in lines) o.WriteLine(l);
-            o.WriteLine($"Z\t{p.Unit}\t{state}");
+            try
+            {
+                var (lines, state) = p.Read(projects);
+                foreach (var l in lines) o.WriteLine(l);
+                o.WriteLine($"Z\t{p.Unit}\t{state}");
+            }
+            catch (Exception error) when (Failed.Is(error))
+            {
+                unread++;
+                Console.Error.WriteLine($"{p.Unit}: {error.Message.ReplaceLineEndings(" ")}");
+            }
         }
     }
     File.Move(target + ".part", target, true);
+    return unread == 0 ? 0 : 1;
 }
 
 /// Something the caller is told in one line.
-sealed class Failed(string message) : Exception(message);
+sealed class Failed(string message) : Exception(message)
+{
+    public static bool Is(Exception error) => error is IOException or ArgumentException or JsonException or UnauthorizedAccessException or Failed;
+}
 
 /// A file of the tree as a whole. While it is read everyone may write or delete it: an edit goes before a reading.
 static class Text
@@ -84,6 +97,12 @@ static class Text
         var all = new MemoryStream();
         file.CopyTo(all);
         return all.ToArray();
+    }
+
+    public static XDocument Xml(string path)
+    {
+        try { return XDocument.Load(new MemoryStream(Bytes(path))); }
+        catch (System.Xml.XmlException error) { throw new Failed($"{path}: {error.Message}"); }
     }
 
     public static SourceText Source(string path)
@@ -209,7 +228,7 @@ static class Commands
             var rel = Path.GetRelativePath(root, path).Replace('\\', '/');
             if (rel.StartsWith("../", StringComparison.Ordinal) || Path.IsPathRooted(rel) || !File.Exists(path) || !found.TryAdd(rel, Sum(path))) return;
             // A name put together from more than the folder of the file is not looked for.
-            foreach (var import in XDocument.Load(new MemoryStream(Text.Bytes(path))).Descendants().Where(e => e.Name.LocalName == "Import"))
+            foreach (var import in Text.Xml(path).Descendants().Where(e => e.Name.LocalName == "Import"))
             {
                 var name = ((string?)import.Attribute("Project"))?.Replace("$(MSBuildThisFileDirectory)", Path.GetDirectoryName(path) + "/", StringComparison.OrdinalIgnoreCase);
                 if (name is not null && !name.Contains("$(", StringComparison.Ordinal)) Take(Path.GetFullPath(name.Replace('\\', '/'), Path.GetDirectoryName(path)!));
@@ -415,9 +434,8 @@ sealed class Project
     readonly HashSet<Project> _uses = [];
     CSharpCommandLineArguments? _asked;
     string[] _sources = [];
-    string[] _gone = [];
+    readonly HashSet<string> _gone = [];
     CSharpCompilation? _made;
-    bool _whole = true;
     HashSet<SyntaxTree> _generated = [];
     readonly string _path;
     public string Unit { get; }
@@ -435,6 +453,14 @@ sealed class Project
     readonly Dictionary<string, string> _builds = [];
 
     string Found(string path) => Path.GetFullPath(path, Path.GetDirectoryName(_path)!) is var full && _builds.TryGetValue(full, out var there) ? there : full;
+
+    /// Whether it is there. What is not is left out, and the rest of the project read with errors.
+    bool Is(string path)
+    {
+        if (File.Exists(path)) return true;
+        if (_gone.Add(path)) Console.Error.WriteLine($"{Unit} names a file that isn't there: {path}");
+        return false;
+    }
 
     /// What a build has made, and git therefore leaves out, stands only in the tree that was built.
     void Make(List<string> paths)
@@ -459,12 +485,10 @@ sealed class Project
         }
         _asked = CSharpCommandLineParser.Default.Parse(words, folder, null);
         var sources = _asked.SourceFiles.Select(f => Path.GetFullPath(f.Path));
-        if (same && !Commands.Beside(_tree.Root, Unit).SequenceEqual(_command.Beside)) sources = sources.Where(File.Exists).Concat(Commands.Sources(_path, _command.Words));
         Make([.. sources, .. _asked.MetadataReferences.Select(r => r.Reference), .. _asked.AnalyzerReferences.Select(a => a.FilePath), .. _asked.AnalyzerConfigPaths, .. _asked.AdditionalFiles.Select(f => f.Path)]);
+        if (same && !Commands.Beside(_tree.Root, Unit).SequenceEqual(_command.Beside)) sources = sources.Where(f => File.Exists(Found(f))).Concat(Commands.Sources(_path, _command.Words));
         _sources = [.. sources.Select(Found).Distinct()]; // the compiler takes a file named twice once (CS2002)
-        _gone = [.. _sources.Where(f => !File.Exists(f))];
-        foreach (var gone in _gone) { _whole = false; Console.Error.WriteLine($"{Unit} names a file that isn't there: {gone}"); }
-        _sources = [.. _sources.Where(File.Exists)];
+        _sources = [.. _sources.Where(Is)];
         return _asked;
     }
 
@@ -489,18 +513,18 @@ sealed class Project
             var name = Path.GetFileNameWithoutExtension(r.Reference);
             var other = all.Find(p => p != this && p.Name == name && _tree.Within(Found(r.Reference)) is not null);
             if (other is not null) _uses.Add(other);
-            references.Add(other is not null ? other.Compile(all).ToMetadataReference(r.Properties.Aliases, r.Properties.EmbedInteropTypes)
-                : Libraries.GetOrAdd(Found(r.Reference), p => MetadataReference.CreateFromFile(p)));
+            if (other is not null) references.Add(other.Compile(all).ToMetadataReference(r.Properties.Aliases, r.Properties.EmbedInteropTypes));
+            else if (Is(Found(r.Reference))) references.Add(Libraries.GetOrAdd(Found(r.Reference), p => MetadataReference.CreateFromFile(p)));
         }
         var made = CSharpCompilation.Create(Name, trees, references, given.CompilationOptions.WithConcurrentBuild(true));
         var before = trees.ToHashSet();
-        var analyzers = given.AnalyzerReferences.Select(a => new AnalyzerFileReference(Found(a.FilePath), Loading)).ToList();
+        var analyzers = given.AnalyzerReferences.Select(a => Found(a.FilePath)).Where(Is).Select(a => new AnalyzerFileReference(a, Loading)).ToList();
         foreach (var a in analyzers) Loading.AddDependencyLocation(a.FullPath);
         var generators = analyzers.SelectMany(a => a.GetGenerators(LanguageNames.CSharp)).ToList();
         if (generators.Count > 0)
         {
-            var configs = AnalyzerConfigSet.Create(given.AnalyzerConfigPaths.Select(Found).Select(p => AnalyzerConfig.Parse(Text.Source(p), p)).ToImmutableArray());
-            var driver = CSharpGeneratorDriver.Create(generators, given.AdditionalFiles.Select(f => (AdditionalText)new Extra(Found(f.Path))), parse, new Settings(configs));
+            var configs = AnalyzerConfigSet.Create(given.AnalyzerConfigPaths.Select(Found).Where(Is).Select(p => AnalyzerConfig.Parse(Text.Source(p), p)).ToImmutableArray());
+            var driver = CSharpGeneratorDriver.Create(generators, given.AdditionalFiles.Select(f => Found(f.Path)).Where(Is).Select(f => (AdditionalText)new Extra(f)), parse, new Settings(configs));
             driver.RunGeneratorsAndUpdateCompilation(made, out var after, out var said);
             foreach (var d in said.Where(d => d.Severity == DiagnosticSeverity.Error)) Console.Error.WriteLine($"{Unit}: {d}");
             made = (CSharpCompilation)after;
@@ -514,7 +538,7 @@ sealed class Project
         var made = Compile(all);
         var lines = new ConcurrentDictionary<string, bool>();
         var facts = new Facts(_tree, made, lines, _generated);
-        var state = _whole ? "whole" : "errors";
+        var state = _gone.Count == 0 ? "whole" : "errors";
         var wrong = 0;
         Parallel.ForEach(made.SyntaxTrees, t =>
         {

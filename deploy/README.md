@@ -118,14 +118,20 @@ sh install.sh ask        # only has each agent call
 sh install.sh out        # takes it out again
 ```
 
-Start the server first, so that the agents have something to call. The work is done by `deploy/agents.py`, which is part
-of [Pensum](https://github.com/debuggin/pensum), our task store for agents. A clone of Pensum therefore has to sit next
-to this one, at `../pensum` as seen from the root of this repository. If it isn't there, `install.sh` stops and prints
-the path it expected. Nothing else from Pensum is needed. [Pensum's
-documentation](https://github.com/debuggin/pensum/blob/main/deploy/README.md#put-it-into-the-agents) says which agents
-the script finds, which files it changes, and how to replace another server with this one. `put` and `ask` each start
-every agent once and send a small request, using the account the agent is logged in with. All agents share one token,
-since Forma only reads.
+Start the server first, so that the agents have something to call. The script needs Python 3.11 or newer. It finds
+Codex, Antigravity and every Claude Code account (`~/.claude` and `~/.claude-<name>`), and tells you which of these
+agents it did not find. `put` and `ask` each start every agent once and send a small request, using the account the
+agent is logged in with. All agents share one token, since Forma only reads.
+
+The server and its token are written into each agent's own settings: `.claude.json` and `settings.json` for Claude Code,
+`~/.codex/config.toml` for Codex and `~/.gemini/config/mcp_config.json` for Antigravity. Everything else in these files
+is left as it was, and if the script doesn't recognise the structure of a file, it leaves that file alone and says why.
+Before changing a file for the first time it saves a copy as `<file>.before-forma`, which `out` deletes once the file is
+back to its original content.
+
+Run `put` again whenever the token changes, and restart sessions that are already running so that they pick up the
+change. If this server replaces another MCP server, `sh install.sh put <name of that server>` also removes that server's
+entries.
 
 Claude Code also gets a hook, `hooks/forma_start.py`. Nothing starts Forma when the machine boots, so the hook starts
 the server at the beginning of a session if it isn't running yet. If the server can't start, the agent is told so, along

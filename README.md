@@ -15,14 +15,11 @@ If all your code fits into a few files that an agent reads in full anyway, you d
 
 You need Git, Rust 1.96 or newer, a C compiler, Python 3.11 or newer and OpenSSL (Git Bash includes it), on Windows or
 Linux. Nobody has tried it on macOS yet. The lack of a Dockerfile is deliberate: Forma reads files where your agents
-work on them and calls the compilers installed there, so it runs directly on the host. You also clone
-[Pensum](https://github.com/debuggin/pensum), our task store for agents, next to it, because the script that registers
-either server with your agents lives in that repository. You don't have to run Pensum itself.
+work on them and calls the compilers installed there, so it runs directly on the host.
 
 On Windows, run all of these commands in Git Bash:
 
 ```sh
-git clone https://github.com/debuggin/pensum.git
 git clone https://github.com/debuggin/forma.git && cd forma
 
 sh deploy/build.sh ~/forma-programs                     # takes some minutes

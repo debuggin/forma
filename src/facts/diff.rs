@@ -169,7 +169,10 @@ impl Graph {
         let known = self.files.iter().position(|known| known == file).map(|at| at as u32);
         known.is_some_and(|file| {
             self.reads.contains_key(&file)
-                && !self.unseen.iter().any(|one| one.file == file && one.why != Why::LeftOut)
+                && !self
+                    .unseen
+                    .iter()
+                    .any(|one| one.file == file && matches!(one.why, Why::NoReader | Why::Errors))
         })
     }
 

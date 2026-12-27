@@ -327,21 +327,26 @@ impl Graph {
                 continue;
             };
             let relative = relative.to_string_lossy().replace('\\', "/");
-            let why = match whole.get(&relative) {
-                None if is_script => Why::InScript,
-                None => Why::NoReader,
-                Some(false) => Why::Errors,
+            let language = Language::of(path).map(|_| match whole.get(&relative) {
+                None => Some(Why::NoReader),
+                Some(false) => Some(Why::Errors),
                 Some(true) if known.get(&relative).is_some_and(|file| self.skipped.contains_key(file)) => {
-                    Why::LeftOut
+                    Some(Why::LeftOut)
                 }
-                Some(true) => continue,
-            };
+                Some(true) => None,
+            });
+            // Of a script it is told what is not known of itself, and what is of the Python in it.
+            let whys: Vec<Why> =
+                language.flatten().into_iter().chain(is_script.then_some(Why::InScript)).collect();
+            if whys.is_empty() {
+                continue;
+            }
             let next = self.files.len() as u32;
             let file = *known.entry(relative.clone()).or_insert_with(|| {
                 self.files.push(relative);
                 next
             });
-            unseen.push((file, why, entry.into_path()));
+            unseen.extend(whys.into_iter().map(|why| (file, why, entry.path().to_path_buf())));
         }
         let read = unseen.into_par_iter().filter_map(|(file, why, path)| {
             let text = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
@@ -354,7 +359,8 @@ impl Graph {
     /// Why nothing is known of these lines: no reader has understood them.
     pub fn why_unknown(&self, file: &Path, first: usize, last: usize) -> Option<&'static str> {
         let file = self.number(file)?;
-        let why = self.unseen.iter().find(|unseen| unseen.file == file)?.why;
+        let mut here = self.unseen.iter().filter(|unseen| unseen.file == file);
+        let why = here.find(|unseen| unseen.why != Why::InScript)?.why;
         let meets = |(from, to): &(u32, u32)| *from as usize <= last && first <= *to as usize;
         Some(match why {
             Why::NoReader => "this file is not read by any unit of this build",
@@ -371,7 +377,7 @@ impl Graph {
 
     /// The lines of unseen text of one language where this word stands outside of a comment.
     pub(super) fn unseen_places(&self, language: Language, word: &str) -> Vec<(Why, u32, u32)> {
-        let part = |c: char| c.is_alphanumeric() || c == '_';
+        let part = |c: char| c.is_alphanumeric() || c == '_' || c == '-' && language.is_shell();
         let in_file = |unseen: &Unseen| {
             let (text, mut places) = (&unseen.text, Vec::new());
             let (mut line, mut counted) = (1, 0);

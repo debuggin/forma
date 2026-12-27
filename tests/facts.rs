@@ -276,6 +276,56 @@ fn python_says_what_only_a_run_decides() {
 }
 
 #[test]
+fn a_command_is_called_by_its_whole_name() {
+    let tree = Tree::new(&[
+        ("a.sh", "python a.py\nlog::info\n"),
+        ("b.ps1", ""),
+        ("c.bat", ""),
+        ("d.sh", "log::info\n"),
+    ]);
+    let line = |id: &str, file: &str, name: &str| format!("F\t{id}\t{file}\t1\t2\td\t{name}\t{name}\n");
+    let told = tree.state("a.sh")
+        + &line("sh|1", "a.sh", "log::info")
+        + &line("sh|2", "a.sh", "info")
+        + "U\toutside:a.sh\ta.sh\t9\tlog::info\nU\tsh|2\ta.sh\t2\tlog::info\nU\tsh|2\ta.sh\t2\t$cmd\nZ\ta.sh\twhole\n"
+        + &tree.state("b.ps1")
+        + &line("ps|1", "b.ps1", "Get-Box")
+        + &line("ps|2", "b.ps1", "Box.Size")
+        + "U\toutside:b.ps1\tb.ps1\t7\tget-box\nU\toutside:b.ps1\tb.ps1\t8\tSize\nZ\tb.ps1\twhole\n"
+        + &tree.state("c.bat")
+        + &line("bat|1", "c.bat", ":one")
+        + &line("bat|2", "c.bat", ":two")
+        + "E\tbat|1\tbat|2\tnames\tc.bat\t2\t-\nZ\tc.bat\twhole\n";
+    let graph = tree.take(&told);
+    let changed = graph.untouched("--- a/a.sh\n+++ b/a.sh\n@@ -1 +1 @@\n-x\n+python a.py\n");
+    assert!(
+        !changed.contains("not seen"),
+        "that it has Python in it does not mean that it is not read: {changed}"
+    );
+    let log = asked(&graph, "log::info");
+    assert!(
+        log.contains("not settled: something is called that is named log::info at a.sh:2, a.sh:9\n"),
+        "{log}"
+    );
+    assert!(
+        log.contains("not seen: log::info also stands in files not read by any unit of this build: d.sh:1\n"),
+        "{log}"
+    );
+    let info = graph.answer(graph.named("info").into_iter().find(|id| graph.short(*id) == "info").unwrap());
+    assert!(!info.contains("is named info"), "another function: {info}");
+    assert!(
+        info.contains(
+            " not settled: line 2 calls log::info, and which one that is shows only when it runs\n"
+        ),
+        "{info}"
+    );
+    assert!(!info.contains("$cmd"), "nothing that was asked for: {info}");
+    assert!(asked(&graph, "Get-Box").contains("is named Get-Box at b.ps1:7\n"), "capitals do not count");
+    assert!(asked(&graph, "Box.Size").contains("is named Size at b.ps1:8\n"));
+    assert!(asked(&graph, ":two").contains(" c.bat:2 :one (goes there and does not come back)\n"));
+}
+
+#[test]
 fn a_function_no_reader_has_understood_says_so() {
     let tree = Tree::new(&[("a.go", "a\nb\nc\nd\n"), ("b.go", "b\n"), ("c.go", "c\n")]);
     let told = tree.state("a.go")

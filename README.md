@@ -158,7 +158,8 @@ Each hit stands under its file and what it is in, with the lines that goes over:
 | SQL | the statement, as Postgres' own parser reads it; a file that Postgres cannot read has none |
 | Markdown | the headings above it |
 | CMake | the function, or the command over several lines |
-| Dockerfile, batch | the stage; the label |
+| Dockerfile | the stage |
+| batch | the label, which counts as a function |
 
 A line with a hit is `number:text`, any other `number-text`. When the hits lead to at most 3 functions or types with at most
 120 lines together, these come whole. After about 30,000 characters the other hits are counted for each file or folder, so
@@ -174,6 +175,7 @@ who builds it, and where its fields are written and read.
 | C, C++, Go, C#, Rust | their own compilers |
 | Python | Pyrefly, a type checker |
 | Lua | its syntax, as far as that settles a call |
+| shell, PowerShell, batch | their syntax, as far as that settles a call |
 | a script and the function of its host, SQL and its tables, settings, files that a list or a script names | a registered name, the same on both sides |
 
 What is tied by a name is told apart from what the compiler knows. When something isn't known, the answer says so in a line:
@@ -203,7 +205,7 @@ All of them are environment variables.
 | `FORMA_STORES` | A folder for what the readers have found; needed with `FORMA_BUILT`, and what is in it can be made again |
 | `FORMA_CPP`, `FORMA_COMMANDS` | The C++ reader, and the folder with `compile_commands.json`; both or neither |
 | `FORMA_READERS` | The file that names the readers of the other languages |
-| `FORMA_FOLDERS` | More folders whose Lua and Python is read, parted as those of `PATH` are |
+| `FORMA_FOLDERS` | More folders whose Lua, Python and scripts are read, parted as those of `PATH` are |
 
 [readers/README.md](readers/README.md) says how each reader is built and what it needs. A language without one is named in the
 answer as not known, and the others go on.

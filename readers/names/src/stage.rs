@@ -1,50 +1,26 @@
 //! Shell scripts, batch files, Dockerfiles and their ignore files: the paths they name, from the folder each one stands in.
-use crate::lower::{all, child, named};
+use crate::lower::named;
 use crate::paths::*;
 use crate::sql::Place;
 use crate::tree::{Tree, normal};
+use forma_shell::values::{self, Values};
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Node as T;
-
-const MOST: usize = 12;
-
-fn joined(parts: Vec<Vec<String>>) -> Vec<String> {
-    let mut out = vec![String::new()];
-    for p in parts {
-        let p = if p.is_empty() { vec![HOLE.to_string()] } else { p };
-        if out.len() * p.len() > MOST {
-            return vec![HOLE.to_string()];
-        }
-        out = out.iter().flat_map(|a| p.iter().map(move |b| format!("{a}{b}"))).collect();
-        if out.iter().any(|t| t.len() > 4096) {
-            return vec![HOLE.to_string()];
-        }
-    }
-    out
-}
 
 /// A shell text read in its place: a script of the tree, or a RUN line of an image.
 struct Shell<'a> {
     tree: &'a Tree,
-    text: &'a str,
-    file: &'a str,
+    values: Values<'a>,
     /// The line of the file on which the text begins.
     from: u32,
-    vars: BTreeMap<String, BTreeSet<String>>,
-    cwd: Option<String>,
     /// In an image: what was copied to which place, the latest first.
     copied: &'a [(String, String)],
-    script: bool,
-    say: bool,
     out: &'a mut Named,
 }
 
 impl Shell<'_> {
-    fn t(&self, n: T) -> &str {
-        &self.text[n.byte_range()]
-    }
     fn place(&self, n: T) -> Place {
-        Place { file: self.file.into(), line: self.from + n.start_position().row as u32 }
+        Place { file: self.values.file.into(), line: self.from + n.start_position().row as u32 }
     }
     /// The path in the tree that an absolute path of the image was copied from.
     fn origin(&self, p: &str) -> Option<String> {
@@ -55,162 +31,12 @@ impl Shell<'_> {
                 .then(|| format!("{ROOT}/{}{rest}", from.trim_end_matches('/')))
         })
     }
-    fn full(&self, t: &str) -> Option<String> {
-        if t.starts_with(ROOT) || t.starts_with(HOLE) {
-            return Some(t.to_string());
-        }
-        if t.starts_with('/') {
-            return Some(t.to_string());
-        }
-        self.cwd.as_ref().map(|c| format!("{c}/{t}"))
-    }
-    fn eval(&self, n: T) -> Vec<String> {
-        match n.kind() {
-            "word" => vec![self.t(n).replace("\\\n", "").replace('\\', "")],
-            "number" => vec![self.t(n).to_string()],
-            "raw_string" => vec![self.t(n).trim_matches('\'').to_string()],
-            "string" | "concatenation" | "command_name" => {
-                let mut parts = vec![];
-                let mut at = n.start_byte() + (n.kind() == "string") as usize;
-                let end = n.end_byte() - (n.kind() == "string") as usize;
-                for c in named(n) {
-                    // The grammar leaves blanks between two pieces out.
-                    if c.start_byte() > at {
-                        parts.push(vec![self.text[at..c.start_byte()].to_string()]);
-                    }
-                    parts.push(if c.kind() == "string_content" {
-                        vec![self.t(c).replace("\\\n", "").replace("\\\"", "\"")]
-                    } else {
-                        self.eval(c)
-                    });
-                    at = c.end_byte();
-                }
-                if at < end {
-                    parts.push(vec![self.text[at..end].to_string()]);
-                }
-                joined(parts)
-            }
-            "simple_expansion" => self.var(self.t(n).trim_start_matches('$')),
-            "expansion" => {
-                let t = self.t(n);
-                let inner = &t[2..t.len() - 1];
-                let end = inner.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(inner.len());
-                let (name, rest) = inner.split_at(end);
-                let mut v = self.var(name);
-                match rest {
-                    "" => v,
-                    r if r.starts_with(":-") || r.starts_with('-') => {
-                        v.retain(|x| x != &HOLE.to_string());
-                        // What it is when nobody gives another.
-                        v.extend(named(n).into_iter().skip(1).flat_map(|c| self.eval(c)));
-                        v.push(HOLE.to_string());
-                        v
-                    }
-                    r if r.starts_with(":?") || r.starts_with('?') => v,
-                    _ => vec![HOLE.to_string()],
-                }
-            }
-            "command_substitution" => {
-                let mut l = vec![];
-                collect(n, "command", &mut l);
-                let words: Vec<Vec<Vec<String>>> = l.iter().map(|c| self.words(*c)).collect();
-                let name = |i: usize| {
-                    words.get(i).and_then(|w| w.first()).and_then(|w| w.first()).map(String::as_str)
-                };
-                match (name(0), name(1), words.len()) {
-                    (Some("cd"), Some("pwd"), 2) => {
-                        let to = words[0]
-                            .iter()
-                            .skip(1)
-                            .find(|w| !w.iter().any(|x| x.starts_with('-') || x.starts_with("CDPATH")));
-                        to.map(|w| {
-                            w.iter()
-                                .map(|x| self.full(x).and_then(|x| tidy(&x)).unwrap_or(HOLE.to_string()))
-                                .collect()
-                        })
-                        .unwrap_or(vec![HOLE.to_string()])
-                    }
-                    (Some("pwd"), None, 1) => vec![self.cwd.clone().unwrap_or(HOLE.to_string())],
-                    (Some("dirname"), None, 1) => words[0]
-                        .last()
-                        .map(|w| {
-                            w.iter()
-                                .map(|x| {
-                                    x.trim_end_matches('/')
-                                        .rsplit_once('/')
-                                        .map_or(HOLE.to_string(), |x| x.0.to_string())
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                    (Some("realpath"), None, 1) => words[0]
-                        .last()
-                        .map(|w| {
-                            w.iter()
-                                .map(|x| self.full(x).and_then(|x| tidy(&x)).unwrap_or(HOLE.to_string()))
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                    (Some("git"), None, 1)
-                        if words[0].len() == 3 && words[0][1..] == [["rev-parse"], ["--show-toplevel"]] =>
-                    {
-                        vec![ROOT.to_string()]
-                    }
-                    // The commands inside are read by themselves.
-                    _ => vec![HOLE.to_string()],
-                }
-            }
-            _ => vec![HOLE.to_string()],
-        }
-    }
-    fn var(&self, name: &str) -> Vec<String> {
-        if name == "0" && self.script || name == "BASH_SOURCE" {
-            return vec![format!("{ROOT}/{}", self.file)];
-        }
-        self.vars.get(name).map(|v| v.iter().cloned().collect()).unwrap_or_else(|| vec![HOLE.to_string()])
-    }
-    fn words(&self, c: T) -> Vec<Vec<String>> {
-        named(c)
-            .into_iter()
-            .filter(|x| {
-                !matches!(
-                    x.kind(),
-                    "variable_assignment" | "file_redirect" | "heredoc_redirect" | "herestring_redirect"
-                )
-            })
-            .map(|x| self.eval(x))
-            .collect()
-    }
-    /// The variable that holds the folder of a new checkout: `git worktree add "$folder" commit`.
-    fn checkout(&self, c: T, words: &[Vec<String>]) -> Option<String> {
-        let is = |i: usize, t: &str| words.get(i).is_some_and(|w| w == &[t]);
-        let add = (1..words.len()).find(|i| is(*i, "worktree") && is(i + 1, "add") && is(0, "git"))? + 2;
-        let nodes: Vec<T> = named(c)
-            .into_iter()
-            .filter(|x| {
-                !matches!(
-                    x.kind(),
-                    "variable_assignment" | "file_redirect" | "heredoc_redirect" | "herestring_redirect"
-                )
-            })
-            .collect();
-        let mut i = add;
-        while words.get(i)?.iter().any(|w| w.starts_with('-')) {
-            i += 1 + ["-b", "-B", "--reason"].iter().any(|f| is(i, f)) as usize;
-        }
-        let folder = self.t(*nodes.get(i)?).trim_matches('"').strip_prefix('$')?;
-        let folder = folder.strip_prefix('{').and_then(|f| f.strip_suffix('}')).unwrap_or(folder);
-        folder.chars().all(|c| c.is_alphanumeric() || c == '_').then(|| folder.to_string())
-    }
     fn say(&mut self, n: T) {
-        if !self.say {
-            return;
-        }
         let at = self.place(n);
-        for t in self.eval(n) {
+        for t in self.values.eval(n) {
             // `--flag=path`
             let t = t.split_once('=').filter(|(k, _)| k.starts_with('-')).map_or(t.as_str(), |x| x.1);
-            let Some(full) = self.full(t) else {
+            let Some(full) = self.values.full(t) else {
                 if t.contains('/') && !t.contains(HOLE) && self.tree.paths.contains(t) {
                     self.out.open.insert((t.to_string(), at.clone()));
                 }
@@ -234,127 +60,39 @@ impl Shell<'_> {
         }
     }
     fn walk(&mut self, n: T) {
+        self.values.take(n);
         match n.kind() {
-            "variable_assignment" => {
-                if let (Some(k), Some(v)) = (n.child_by_field_name("name"), n.child_by_field_name("value")) {
-                    let vals = if all(n).iter().any(|c| c.kind() == "+=") {
-                        vec![HOLE.to_string()]
-                    } else {
-                        self.eval(v)
-                    };
-                    let name = self.t(k).to_string();
-                    let e = self.vars.entry(name).or_default();
-                    e.extend(vals);
-                    if e.len() > MOST {
-                        *e = BTreeSet::from([HOLE.to_string()]);
-                    }
-                    self.say(v);
-                    self.walk(v);
-                }
-            }
+            "variable_assignment" => n.child_by_field_name("value").into_iter().for_each(|v| {
+                self.say(v);
+                self.walk(v);
+            }),
             "command" => {
-                let w = self.words(n);
-                if let Some(name) = self.checkout(n, &w) {
-                    self.vars.insert(name, BTreeSet::from([ROOT.to_string()]));
-                }
                 for c in named(n) {
                     if c.kind() != "variable_assignment" {
                         self.say(c);
                     }
                     self.walk(c);
                 }
-                if w.first().is_some_and(|x| x == &["cd".to_string()]) && !inside(n) {
-                    self.cwd = match w.get(1).map(Vec::as_slice) {
-                        Some([one]) => self.full(one).and_then(|x| tidy(&x)),
-                        _ => None,
-                    };
-                }
+                self.values.moved(n);
             }
-            "file_redirect" => {
-                if let Some(d) = n.child_by_field_name("destination") {
-                    self.say(d);
-                    self.walk(d);
-                }
-            }
-            "for_statement" => {
-                let name = n.child_by_field_name("variable").map(|v| self.t(v).to_string());
-                let vals: Vec<String> =
-                    n.children_by_field_name("value", &mut n.walk()).flat_map(|v| self.eval(v)).collect();
-                if let Some(name) = name {
-                    let e = self.vars.entry(name).or_default();
-                    e.extend(vals);
-                    if e.len() > MOST {
-                        *e = BTreeSet::from([HOLE.to_string()]);
-                    }
-                }
-                named(n).into_iter().for_each(|c| self.walk(c));
-            }
+            "file_redirect" => n.child_by_field_name("destination").into_iter().for_each(|d| {
+                self.say(d);
+                self.walk(d);
+            }),
             _ => named(n).into_iter().for_each(|c| self.walk(c)),
         }
     }
     fn read(&mut self, root: T) {
         // First what the variables may hold, then what is said with them.
-        let cwd = self.cwd.clone();
-        for say in [false, false, true] {
-            self.cwd = cwd.clone();
-            self.say = say;
-            self.walk(root);
-        }
+        self.values.settle(root);
+        self.walk(root);
     }
-}
-
-/// Whether what happens here ends with a subshell or a substitution.
-fn inside(n: T) -> bool {
-    let mut p = n.parent();
-    while let Some(x) = p {
-        if matches!(x.kind(), "command_substitution" | "subshell" | "pipeline" | "function_definition") {
-            return true;
-        }
-        p = x.parent();
-    }
-    false
-}
-fn collect<'t>(n: T<'t>, kind: &str, out: &mut Vec<T<'t>>) {
-    for c in named(n) {
-        if c.kind() == kind {
-            out.push(c);
-        } else {
-            collect(c, kind, out);
-        }
-    }
-}
-/// `root/a/..` as what it leads to.
-fn tidy(p: &str) -> Option<String> {
-    if let Some(r) = p.strip_prefix(ROOT) {
-        return if r.contains(HOLE) { Some(p.to_string()) } else { normal(r).map(|n| format!("{ROOT}/{n}")) };
-    }
-    if p.starts_with('/') && !p.contains(HOLE) {
-        normal(p).map(|n| format!("/{n}"))
-    } else {
-        Some(p.to_string())
-    }
-}
-
-fn bash(text: &str) -> tree_sitter::Tree {
-    let mut p = tree_sitter::Parser::new();
-    p.set_language(&tree_sitter_bash::LANGUAGE.into()).expect("the grammar fits the library");
-    p.parse(text, None).expect("a parse without a limit ends")
 }
 
 pub fn shell(tree: &Tree, file: &str, text: &str, out: &mut Named) -> Vec<(u32, u32)> {
-    let t = bash(text);
-    let mut s = Shell {
-        tree,
-        text,
-        file,
-        from: 1,
-        vars: BTreeMap::new(),
-        cwd: None,
-        copied: &[],
-        script: true,
-        say: false,
-        out,
-    };
+    let t = values::parse(text);
+    let values = Values { text, script: Some(file), file, vars: BTreeMap::new(), cwd: None };
+    let mut s = Shell { tree, values, from: 1, copied: &[], out };
     s.read(t.root_node());
     let mut left = vec![];
     crate::lower::unread(t.root_node(), &mut left);
@@ -646,27 +384,15 @@ pub fn dockerfile(tree: &Tree, file: &str, text: &str, context: &str, out: &mut 
                 l.sort_by_key(|x| std::cmp::Reverse(x.0.len()));
             }
             "RUN" | "ENTRYPOINT" | "CMD" => {
-                let t = bash(&s.text);
+                let t = values::parse(&s.text);
                 let held = stages.get(&now).cloned().unwrap_or_default();
-                let v = vars.iter().map(|(k, v)| (k.clone(), BTreeSet::from([v.clone()]))).collect();
-                Shell {
-                    tree,
-                    text: &s.text,
-                    file,
-                    from: s.line,
-                    vars: v,
-                    cwd: Some(cwd.clone()),
-                    copied: &held,
-                    script: false,
-                    say: false,
-                    out,
-                }
-                .read(t.root_node());
+                let vars = vars.iter().map(|(k, v)| (k.clone(), BTreeSet::from([v.clone()]))).collect();
+                let values = Values { text: &s.text, script: None, file, vars, cwd: Some(cwd.clone()) };
+                Shell { tree, values, from: s.line, copied: &held, out }.read(t.root_node());
             }
             _ => {}
         }
     }
-    let _ = child;
 }
 
 /// What an ignore file lets in or keeps out by its own name; a pattern over any folder names no file.

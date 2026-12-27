@@ -176,13 +176,12 @@ pub fn language(path: &Path) -> Option<Lang> {
 fn grammar(lang: Lang) -> Option<tree_sitter::Language> {
     Some(match lang {
         Lang::Known(lang) => lang.get_ts_language(),
-        Lang::Batch => tree_sitter_batch::LANGUAGE.into(),
         Lang::CMake => tree_sitter_cmake::LANGUAGE.into(),
         Lang::Containerfile => tree_sitter_containerfile::LANGUAGE.into(),
         Lang::PowerShell => tree_sitter_powershell::LANGUAGE.into(),
         Lang::Proto => tree_sitter_proto::LANGUAGE.into(),
         Lang::Toml => tree_sitter_toml_ng::LANGUAGE.into(),
-        Lang::Sql => return None,
+        Lang::Batch | Lang::Sql => return None,
     })
 }
 
@@ -211,17 +210,18 @@ pub fn known(lang: Lang, text: &[u8]) -> Arc<Vec<Holder>> {
 /// All that lines of a text can stand in, in its order.
 pub fn holders(lang: Lang, text: &[u8]) -> Vec<Holder> {
     let mut found = match grammar(lang) {
+        None if lang == Lang::Batch => labels(text),
         None => sql::statements(text),
         Some(grammar) => {
             let mut parser = Parser::new();
             parser.set_language(&grammar).expect("the language fits the parser it was built with");
-            let Some(tree) = parser.parse(text, None) else {
+            let readable = (lang == Lang::PowerShell).then(|| forma_shell::powershell::readable(text));
+            let Some(tree) = parser.parse(readable.as_deref().unwrap_or(text), None) else {
                 return Vec::new();
             };
             let root = tree.root_node();
             match lang {
                 Lang::Known(SupportLang::Json | SupportLang::Yaml) | Lang::Toml => keys::keys(root, text),
-                Lang::Batch => sections(root, text, "label", label),
                 Lang::Containerfile => sections(root, text, "from_instruction", stage),
                 _ => declared(lang, root, text),
             }
@@ -250,8 +250,18 @@ fn sections(root: Node, text: &[u8], kind: &str, name: fn(Node, &[u8]) -> Option
     found
 }
 
-fn label(node: Node, text: &[u8]) -> Option<String> {
-    Some(read(node, text))
+/// The labels of a batch file, that are its functions.
+fn labels(text: &[u8]) -> Vec<Holder> {
+    let found = forma_shell::batch::labels(&String::from_utf8_lossy(text)).into_iter();
+    let holder = |label: forma_shell::batch::Label| Holder {
+        name: label.name,
+        from: label.from,
+        first: label.first,
+        last: label.last,
+        function: true,
+        code: true,
+    };
+    found.map(holder).collect()
 }
 
 /// A stage by its name, or else by the image it begins with.

@@ -31,12 +31,12 @@ What is not known is written too:
 ## Ids
 
 An id is compared and never taken apart or shown. It is `<language>|<the compiler's own full name>`, with `cpp`, `go`, `cs`,
-`rust`, `lua` or `py`. Where that name can stand for several functions, `@@<file>:<line>` or `@@<file>` follows.
+`rust`, `lua`, `py`, `sh`, `ps` or `bat`. Where that name can stand for several functions, `@@<file>:<line>` or `@@<file>` follows.
 
 - C++: clang's USR and the place of the first declaration.
 - C#: the documentation id and the file, not the assembly: a file is often compiled into several programs and is one
   function in all of them. Of a type in several parts it is the file of ours with the shortest path.
-- Go: package and name, with the receiver. Rust: crate, path and name. Lua and Python: file and name.
+- Go: package and name, with the receiver. Rust: crate, path and name. Lua, Python and scripts: file and name.
 - An instance of a generic has the id of the function as it is written.
 - A lambda has an id of its own, and calls inside it count for the function around it.
 - Every id that an E, O or R names is declared by an F or N of some unit.

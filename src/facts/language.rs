@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 /// A language with a reader. What a unit is: for C++ a source, for Go a module, for C# a project, for Rust a crate or
-/// workspace, for Lua and Python a file. Its name is always the path of a file: of the source, or of the go.mod, .csproj or
+/// workspace, for the others a file. Its name is always the path of a file: of the source, or of the go.mod, .csproj or
 /// Cargo.toml.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Language {
@@ -18,13 +18,25 @@ pub enum Language {
     Rust,
     Lua,
     Python,
+    Shell,
+    PowerShell,
+    Batch,
     /// No language: what is tied by a registered name, in all of them. No file is its own, and it has one unit, the file
     /// the settings name.
     Names,
 }
 
-pub const LANGUAGES: [Language; 6] =
-    [Language::Cpp, Language::Go, Language::CSharp, Language::Rust, Language::Lua, Language::Python];
+pub const LANGUAGES: [Language; 9] = [
+    Language::Cpp,
+    Language::Go,
+    Language::CSharp,
+    Language::Rust,
+    Language::Lua,
+    Language::Python,
+    Language::Shell,
+    Language::PowerShell,
+    Language::Batch,
+];
 
 impl Language {
     /// Whose code is in a file.
@@ -36,6 +48,9 @@ impl Language {
             "rs" => Self::Rust,
             "lua" => Self::Lua,
             "py" => Self::Python,
+            "sh" | "bash" => Self::Shell,
+            "ps1" | "psm1" => Self::PowerShell,
+            "bat" | "cmd" => Self::Batch,
             _ => return None,
         })
     }
@@ -71,6 +86,9 @@ impl Language {
             Self::Rust => "Rust",
             Self::Lua => "Lua",
             Self::Python => "Python",
+            Self::Shell => "shell",
+            Self::PowerShell => "PowerShell",
+            Self::Batch => "batch",
             Self::Names => "names",
         }
     }
@@ -84,6 +102,9 @@ impl Language {
             Self::Rust => "rust",
             Self::Lua => "lua",
             Self::Python => "python",
+            Self::Shell => "shell",
+            Self::PowerShell => "powershell",
+            Self::Batch => "batch",
             Self::Names => "names",
         }
     }
@@ -95,7 +116,20 @@ impl Language {
 
     /// Whether its code can be read as it lies there, in any folder and without a build.
     pub(super) fn needs_no_build(self) -> bool {
-        matches!(self, Self::Lua | Self::Python)
+        matches!(self, Self::Lua | Self::Python) || self.is_shell()
+    }
+
+    /// Whether its functions are called by a command, that is looked up by its whole name.
+    pub(super) fn is_shell(self) -> bool {
+        matches!(self, Self::Shell | Self::PowerShell | Self::Batch)
+    }
+
+    /// Whether two names are one in this language.
+    pub(super) fn same(self, one: &str, other: &str) -> bool {
+        match self {
+            Self::PowerShell | Self::Batch => one.eq_ignore_ascii_case(other),
+            _ => one == other,
+        }
     }
 
     /// Whether a file can have code of this language in it that no reader sees: Python is often written into a script of
@@ -103,13 +137,14 @@ impl Language {
     pub(super) fn is_script(path: &Path) -> bool {
         path.extension()
             .and_then(|end| end.to_str())
-            .is_some_and(|end| ["sh", "bash", "cmd", "bat", "ps1", "yml", "yaml"].contains(&end))
+            .is_some_and(|end| ["sh", "bash", "cmd", "bat", "ps1", "psm1", "yml", "yaml"].contains(&end))
     }
 
     pub(super) fn comment(self) -> &'static str {
         match self {
             Self::Lua => "--",
-            Self::Python => "#",
+            Self::Python | Self::Shell | Self::PowerShell => "#",
+            Self::Batch => "::",
             _ => "//",
         }
     }
@@ -120,7 +155,9 @@ impl Language {
             Self::Go => name(file) == "go.mod",
             Self::Rust => name(file) == "Cargo.toml",
             Self::Lua => file.ends_with(".lua"),
-            Self::Python => file.ends_with(".py"),
+            Self::Python | Self::Shell | Self::PowerShell | Self::Batch => {
+                Self::of(Path::new(file)) == Some(self)
+            }
             Self::Cpp | Self::CSharp | Self::Names => false,
         };
         let mut found: Vec<&str> = files.filter(is_unit).collect();
@@ -136,7 +173,7 @@ impl Language {
     /// The units that have to look at a file no unit has read: those of the nearest folder above it. The readers tell of
     /// every such file, also of one the build leaves out, so it is looked at once.
     pub(super) fn homes<'a>(self, file: &str, units: &'a [String]) -> Vec<&'a str> {
-        if matches!(self, Self::Cpp | Self::Lua | Self::Python) {
+        if self == Self::Cpp || self.needs_no_build() {
             return Vec::new();
         }
         let here = |at: &str| -> Vec<&'a str> {
@@ -155,7 +192,7 @@ impl Language {
         match self {
             Self::Cpp | Self::Go | Self::Rust | Self::Names => false,
             Self::CSharp => !is_urgent,
-            Self::Lua | Self::Python => true,
+            _ => true,
         }
     }
 }

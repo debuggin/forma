@@ -1,5 +1,6 @@
 //! The files of a working tree, spelled as git spells them.
 use anyhow::{Context, Result, bail};
+pub use forma_shell::path::normal;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -73,19 +74,4 @@ fn text(b: Vec<u8>) -> String {
     let s = String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
     let s = s.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(s);
     if s.contains('\r') { s.replace("\r\n", "\n") } else { s }
-}
-
-/// `a/./b/../c` as `a/c`; nothing when it leaves the tree.
-pub fn normal(path: &str) -> Option<String> {
-    let mut out: Vec<&str> = vec![];
-    for p in path.split('/') {
-        match p {
-            "" | "." => {}
-            ".." => {
-                out.pop()?;
-            }
-            p => out.push(p),
-        }
-    }
-    Some(out.join("/"))
 }

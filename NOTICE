@@ -20,7 +20,7 @@ Built into the server, unchanged
   Cargo.lock names, each a crate tree-sitter-<language>: all under MIT, but
   those of Elixir and HCL under the Apache License 2.0. Among them, beside
   those of ast-grep: tree-sitter-cmake 0.7.6 (Uy Ha), tree-sitter-containerfile
-  0.9.2 and tree-sitter-batch 0.11.1 (WharfLab), tree-sitter-powershell 0.26.6
+  0.9.2 (WharfLab), tree-sitter-powershell 0.26.6
   (Airbus CERT), tree-sitter-proto 0.6.1 (Mohammad Ashar Khan) and
   tree-sitter-toml-ng 0.7.0
   (https://github.com/tree-sitter-grammars/tree-sitter-toml)

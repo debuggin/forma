@@ -12,6 +12,7 @@ reader is named in the answer as not known; the others go on.
 | `rust` | Rust | the outermost `Cargo.toml` | rustc, through cargo | Rust | the same Rust, and the dependencies on the disk |
 | `lua` | Lua | a file | its syntax | Rust | nothing |
 | `python` | Python | a file | Pyrefly 1.5.3 | Rust | Pyrefly |
+| `shell` | shell, PowerShell, batch | a file | its syntax | Rust | nothing |
 | `names` | what is tied by a name | its names file | syntax, SQLite, Postgres' parser | Rust, a C compiler | git |
 
 `lines` is the part that the readers written in Rust share.
@@ -28,6 +29,9 @@ for the others; a language that isn't in it is not read:
   "rust": { "program": "/opt/forma/forma-rust", "arguments": ["--all-features"] },
   "lua": { "program": "/opt/forma/forma-lua", "arguments": ["scripts/lib,scripts:scripts/jobs"] },
   "python": { "program": "/opt/forma/forma-python", "arguments": ["--pyrefly", "/opt/forma/pyrefly"] },
+  "shell": { "program": "/opt/forma/forma-shell" },
+  "powershell": { "program": "/opt/forma/forma-shell" },
+  "batch": { "program": "/opt/forma/forma-shell" },
   "names": { "program": "/opt/forma/forma-names", "file": "tools/names.json" }
 }
 ```
@@ -40,7 +44,7 @@ No answer waits for the names. The last reading is used, what has changed since 
 
 No reader fetches anything from the network.
 
-`FORMA_FOLDERS` names more folders, parted as those of PATH are, whose Lua and Python is read too: a repository of its own,
+`FORMA_FOLDERS` names more folders, parted as those of PATH are, whose Lua, Python and scripts are read too: a repository of its own,
 a folder in no repository, or one that git ignores in the tree that was built. Each has facts of its own.
 
 ## How the server calls one

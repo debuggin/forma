@@ -1,12 +1,8 @@
 //! What the readers of files share: a path that is being put together, and the names it stands for in the tree.
 use crate::sql::Place;
 use crate::tree::{Tree, normal};
+pub use forma_shell::path::{HOLE, ROOT};
 use std::collections::BTreeSet;
-
-/// The folder of the checkout, at the start of a text that is a path.
-pub const ROOT: char = '\u{1}';
-/// Something nobody knows beforehand.
-pub const HOLE: char = '\u{2}';
 
 #[derive(Default)]
 pub struct Named {

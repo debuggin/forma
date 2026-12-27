@@ -19,7 +19,7 @@ MADE = CLONE / "target" / "deploy"
 EXE = ".exe" if os.name == "nt" else ""
 # Each program: its compiler, the commands, where they leave it (a folder counts whole), and what to do without one.
 PYREFLY = "pyrefly"
-WITH_CARGO = ["forma", "forma-lua", "forma-names", "forma-python", "forma-rust"]
+WITH_CARGO = ["forma", "forma-lua", "forma-names", "forma-python", "forma-rust", "forma-shell"]
 CARGO = ["cargo", "build", "--release", "--locked", "--target-dir", str(MADE)]
 PIECES = [
     *(

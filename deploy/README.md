@@ -23,7 +23,7 @@ the server works without it, and names in its answers what it does not know.
 
 | Program | Needs |
 |---|---|
-| `forma`, `forma-lua`, `forma-names`, `forma-python`, `forma-rust` | Rust 1.96 or newer and a C compiler |
+| `forma`, `forma-lua`, `forma-names`, `forma-python`, `forma-rust`, `forma-shell` | Rust 1.96 or newer and a C compiler |
 | `pyrefly`, which `forma-python` asks | Rust; it is built from its makers' source, release 1.5.3, unless a `pyrefly` lies in the folder already |
 | `forma-go` | the Go that builds your code |
 | `forma-csharp` | the .NET SDK that builds your code |
@@ -52,7 +52,7 @@ FORMA_FOLDERS=/home/me/scripts
 | `FORMA_STORES` | An empty folder, where the server keeps who calls whom |
 | `FORMA_CPP`, `FORMA_COMMANDS` | The reader of C++, and the folder with the build's `compile_commands.json` |
 | `FORMA_READERS` | A file that names the other readers; [readers/README.md](../readers/README.md) tells its form |
-| `FORMA_FOLDERS` | More folders whose Lua and Python is read, parted as those of PATH are |
+| `FORMA_FOLDERS` | More folders whose Lua, Python and scripts are read, parted as those of PATH are |
 
 The folder in `FORMA_STORES` belongs to the tree that was built. When another tree is built, name it in `FORMA_BUILT` and say
 `run.sh PROGRAM anew`: what is the same in both is not read again, and what is not is forgotten or read anew.

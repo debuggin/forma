@@ -403,7 +403,11 @@ impl Graph {
         let seen: HashSet<(u32, u32)> =
             self.callers(function).iter().map(|edge| (edge.file, edge.line)).collect();
         let language = self.language_of(function);
-        let named = |call: &&Open| !call.pointer && call.what == word && self.language(call.file) == language;
+        let named = |call: &&Open| {
+            !call.pointer
+                && self.language(call.file) == language
+                && language.map_or(call.what == word, |language| language.same(&call.what, word))
+        };
         let templates: BTreeSet<String> = self
             .open
             .iter()
@@ -501,6 +505,7 @@ impl Graph {
     fn named_only(&self, function: u32) -> &'static str {
         match self.language_of(function) {
             Some(Language::Cpp) | None => " (takes its address)",
+            Some(Language::Batch) => " (goes there and does not come back)",
             Some(_) => " (names it without a call)",
         }
     }
@@ -515,7 +520,10 @@ impl Graph {
             .iter()
             .filter(|(file, _)| self.language(**file) == language)
             .flat_map(|(_, functions)| functions)
-            .any(|id| word(language, &self.functions[*id as usize].name) == name)
+            .any(|id| {
+                let own = word(language, &self.functions[*id as usize].name);
+                language.map_or(own == name, |language| language.same(own, name))
+            })
     }
 
     /// The name under which a function is exported from its library.
@@ -571,6 +579,9 @@ impl Graph {
         if it.flags.contains('l') {
             return "a lambda".to_string();
         }
+        if self.language_of(function).is_some_and(Language::is_shell) {
+            return it.name.clone();
+        }
         let name = it.name.replace("(anonymous namespace)::", "");
         last_two(&name).to_string()
     }
@@ -605,6 +616,7 @@ fn unsettled(language: Option<Language>) -> &'static str {
     match language {
         Some(Language::Cpp) | None => "which depends on the template's types",
         Some(Language::Lua | Language::Python) => "on a value that is only known when it runs",
+        Some(language) if language.is_shell() => "and which one that is shows only when it runs",
         Some(_) => "which the compiler has not understood",
     }
 }
@@ -620,6 +632,12 @@ fn closure(next: &std::collections::HashMap<u32, Vec<u32>>, from: u32) -> BTreeS
 
 /// The bare name, as it is written where it is called.
 fn word(language: Option<Language>, name: &str) -> &str {
+    // A command is called by its whole name; a method of PowerShell has its class before it.
+    match language {
+        Some(Language::Shell | Language::Batch) => return name,
+        Some(Language::PowerShell) => return name.rsplit('.').next().unwrap_or(name),
+        _ => {}
+    }
     // C# has a property's two functions as Name.get and Name.set; the word that is written is the property's.
     let property = name.strip_suffix(".get").or_else(|| name.strip_suffix(".set"));
     let name = property.filter(|_| language == Some(Language::CSharp)).unwrap_or(name);

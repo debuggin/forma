@@ -1,110 +1,127 @@
 # Running Forma
 
-Forma is one program for each machine, and every agent there asks the same one. It does not run in a container, because it
-reads the files where the agents work on them.
+Forma is one program on the machine, and every agent there asks the same one. It doesn't run in a container, because it reads
+the files where the agents work on them and asks the compilers that are there. These scripts build it, start it, and put it
+into the agents. They run on Windows, in the shell of Git, and on Linux, and need Python 3.11 or newer; on macOS nobody has
+tried them yet.
 
-| File | What it is for |
+| Script | What it does |
 |---|---|
-| `build.sh FOLDER` | Builds the server and the readers |
-| `run.sh PROGRAM` | Starts the server, unless it runs already, and puts in what `build.sh` has made |
-| `install.sh` | Puts the server and its hook into every agent on this machine, or takes them out |
-| `hooks.json` | The hooks for each agent |
-| `build.py`, `hooks/forma_start.py` | What does the work of `build.sh`, and of `run.sh` and the hook |
+| `build.sh FOLDER` | Builds the server and the readers into a folder of programs |
+| `run.sh PROGRAM [anew]` | Starts the server unless it runs already, and puts in what `build.sh` has made |
+| `install.sh show\|put\|out\|ask` | Puts the server and its hook into every agent on this machine, or takes them out |
+
+The rest is what these call.
+
+| Setting | Taken by | What it names |
+|---|---|---|
+| `FORMA_CREDENTIALS` | `run.sh`, `install.sh` | The folder with `token.txt` and `forma.env`; keep it outside any repository |
+| `FORMA_PROGRAM` | `install.sh` | The program `forma` in the folder of programs |
+
+Run all of it where the agents and the code are. For agents on Windows that is Windows, also when Docker and much else runs in
+WSL.
 
 ## Build
 
-```
-sh build.sh <the folder the programs run from>
+```sh
+sh build.sh <the folder of programs>
 ```
 
-The folder is outside the clone, because Windows does not replace a program that runs. What is built waits there in `new`
-until `run.sh` is said. A reader is built when its compiler is in the PATH. For every other one a line says what is missing;
-the server works without it, and names in its answers what it does not know.
+The folder lies outside the clone, because Windows doesn't replace a program that runs. What is built waits there in `new`
+until `run.sh` puts it in. A reader is built when its compiler is in the PATH, and for each other one a line says what is
+missing. The server works without it, and says in its answers what it doesn't know.
 
 | Program | Needs |
 |---|---|
-| `forma`, `forma-lua`, `forma-names`, `forma-python`, `forma-rust`, `forma-shell` | Rust 1.96 or newer and a C compiler |
-| `pyrefly`, which `forma-python` asks | Rust; it is built from its makers' source, release 1.5.3, unless a `pyrefly` lies in the folder already |
-| `forma-go` | the Go that builds your code |
-| `forma-csharp` | the .NET SDK that builds your code |
-| `forma-cpp` | CMake, a C++ compiler, and LLVM's archive of release 23.1 for this system, unpacked and named by `CMAKE_PREFIX_PATH` |
+| `forma`, `forma-rust`, `forma-lua`, `forma-python`, `forma-names`, `forma-shell` | Rust 1.96 or newer and a C compiler |
+| `pyrefly`, which `forma-python` asks | Rust; its source, release 1.5.3, is fetched from GitHub, unless a `pyrefly` lies in the folder already |
+| `forma-go` | The Go that builds your code |
+| `forma-csharp` | The .NET SDK that builds your code |
+| `forma-cpp` | CMake 3.28, a C++ compiler, and LLVM's archive of release 23.1 for this system, unpacked and named by `CMAKE_PREFIX_PATH` |
 
-The compilers read their own variables: CMake takes `CMAKE_GENERATOR` and `CMAKE_TOOLCHAIN_FILE`, for example.
+The compilers read variables of their own, such as `CMAKE_GENERATOR` for CMake.
 
 ## Settings
 
-A folder outside any repository holds them. Write a secret into its `token.txt`, for example with `openssl rand -hex 32`, and
-the rest into `forma.env`, a line for each; `${NAME}` is what a line above has set. Without `FORMA_BUILT` the server searches, and knows no callers.
+The folder in `FORMA_CREDENTIALS` holds two files of yours. `token.txt` is the secret that every request has to bring.
+`forma.env` has the rest, a line for each, and may be left out:
 
 ```
-FORMA_BUILT=/home/me/project
-FORMA_STORES=/home/me/forma/stores
-FORMA_CPP=/home/me/forma/forma-cpp
+FORMA_BUILT=/home/me/harbour
+FORMA_STORES=/home/me/forma-settings/stores
+FORMA_READERS=/home/me/forma-settings/readers.json
+FORMA_CPP=/home/me/forma-programs/forma-cpp
 FORMA_COMMANDS=${FORMA_BUILT}/build
-FORMA_READERS=/home/me/forma/readers.json
-FORMA_FOLDERS=/home/me/scripts
 ```
+
+Paths are whole, on Windows like `C:/Users/me/harbour`; `~` means nothing here. `${NAME}` is what a line above has set.
 
 | Name | What it says |
 |---|---|
-| `FORMA_LISTEN` | The address, `127.0.0.1:8771` when it is left out |
-| `FORMA_BUILT` | The working tree that was built. All other working trees of its repository are known with it |
-| `FORMA_STORES` | An empty folder, where the server keeps who calls whom |
-| `FORMA_CPP`, `FORMA_COMMANDS` | The reader of C++, and the folder with the build's `compile_commands.json` |
-| `FORMA_READERS` | A file that names the other readers; [readers/README.md](../readers/README.md) tells its form |
-| `FORMA_FOLDERS` | More folders whose Lua, Python and scripts are read, parted as those of PATH are |
+| `FORMA_LISTEN` | The address, `127.0.0.1:8771` when left out |
+| `FORMA_BUILT` | The folder of the repository whose code is to be known, the one in which it was built. All its other working trees are known with it. Without this line the server only searches, and knows no callers |
+| `FORMA_STORES` | A folder for what the readers have found. It belongs to `FORMA_BUILT`, is needed with it, and can be made again |
+| `FORMA_READERS` | The file that names the readers; [readers/README.md](../readers/README.md#setting-them-up) has its form |
+| `FORMA_CPP`, `FORMA_COMMANDS` | The reader of C and C++, and the folder with the build's `compile_commands.json`; both or neither |
+| `FORMA_FOLDERS` | More folders whose Lua, Python and scripts are read, parted as those of `PATH` are |
 
-The folder in `FORMA_STORES` belongs to the tree that was built. When another tree is built, name it in `FORMA_BUILT` and say
-`run.sh PROGRAM anew`: what is the same in both is not read again, and what is not is forgotten or read anew.
+For C# the reader has to be told once how the projects are built, after they were restored:
 
-Code that only another build takes, such as tests with a build of their own, has no callers and callees here. When a name
-that is asked for stands in it, the answer says so in the line `not seen`, with file and line.
+```sh
+<the folder of programs>/forma-csharp/forma-csharp commands <the working tree> <a folder>
+```
 
-For C#, say this once after the projects were restored, and again when a build has changed how they are built or another tree
-is named in `FORMA_BUILT`:
-`forma-csharp commands <the working tree> <the folder that readers.json names as commands>`.
+The folder is the one that `readers.json` names as `commands`. Say it again when a build has changed how the projects are
+built.
+
+After a change of the settings, `sh run.sh <the folder of programs>/forma anew` starts the server again with them. That goes
+for another `FORMA_BUILT` too: what is the same in both trees isn't read a second time. When you change the address, do it
+before `install.sh put`, or say `put` again, because the agents have it in their own settings.
 
 ## Start
 
-```
-FORMA_CREDENTIALS=<the folder with token.txt> sh run.sh <the folder of the programs>/forma
+```sh
+export FORMA_CREDENTIALS=<the folder with token.txt>
+sh run.sh <the folder of programs>/forma
 ```
 
-The server has no window, normal priority, and goes on when the shell or the session that started it ends. What it says goes
-into `forma.log` beside the token.
+When it says nothing, the server answers. It has no window, runs at normal priority, and goes on when the shell that started
+it ends. Beside the token lie then `forma.log`, with what the server says, and `forma.pid`, with the number of its process.
+To end it, end that process; its readers go with it on Windows and Linux.
 
-For a new version say `build.sh` and then `run.sh`. The running server answers what it was asked and ends, its readers with
-it, and the new one starts: an agent that asks in that second loses one answer at most. When the new one does not start, the
-old one is put back. After a change of the settings, `sh run.sh PROGRAM anew` starts the server again.
+For another version, say `build.sh` and then `run.sh`. The running server answers what it was asked and ends, the new one
+takes its place, and the programs from before go into the folder `old`. When the new one doesn't start, `run.sh` says why,
+puts the old one back and starts it, and what didn't start lies in `failed`.
 
 ## Put it into the agents
 
+```sh
+export FORMA_CREDENTIALS=<the folder with token.txt> FORMA_PROGRAM=<the folder of programs>/forma
+sh install.sh            # says what would change in which file, and changes nothing
+sh install.sh put        # changes it, then has each agent call the server and says which was answered
+sh install.sh ask        # only has each agent call
+sh install.sh out        # takes it out again
 ```
-export FORMA_CREDENTIALS=<that folder> FORMA_PROGRAM=<the program forma>
-sh install.sh            says what would change in which file, and changes nothing
-sh install.sh put        changes it, then makes each agent call the server and says which was answered
-sh install.sh out        takes it out again
-sh install.sh ask        only makes each agent call
-```
 
-Run it where the agents run, on Windows (in the shell of Git), Linux or macOS; it needs Python 3.11 or newer. Start the server
-before `put`, so that the agents can be asked. The program behind it is `deploy/agents.py` of
-[Pensum](https://github.com/debuggin/pensum), whose clone lies beside this one (`../pensum`); its README says which entries
-it makes. When Forma takes the place of another server, `sh install.sh put <name of that one>` takes the entries of that one
-out.
+Start the server first, so that the agents have somebody to ask. The program behind it is `deploy/agents.py` of
+[Pensum](https://github.com/debuggin/pensum), so a clone of Pensum has to lie beside this one, as `../pensum` seen from the
+root of the repository. Without it `install.sh` stops and names the path. Nothing else of Pensum is needed.
+[Pensum's page](https://github.com/debuggin/pensum/blob/main/deploy/README.md#put-it-into-the-agents) says which agents it
+finds, which files it changes, and how it takes the place of another server. All agents get the same token, since Forma only
+reads.
 
-## After a start of the machine
+Claude Code also gets a hook, `hooks/forma_start.py`. It starts the server when a session begins and none is there, because
+nothing starts Forma with the machine. When the server can't start, the agent is told so with the cause, and the session goes
+on. The hook knows both folders by their paths, so when you move one, say `put` again.
 
-Nothing starts Forma with the machine. The hook does it when a session of Claude Code begins, in about a second; when the
-server runs, it only looks. Of several sessions that begin at once one starts it, and the others wait for that. When the server cannot start, the
-agent is told so with the cause, and the session goes on.
+### The first session after a start of the machine
 
-Claude Code asks for its servers before the hook is done:
+Claude Code asks for its servers before the hook is done, so the first session may be too early:
 
-| The first session after a start of the machine | Has Forma |
+| Session | Has Forma |
 |---|---|
-| with a person at the keys | from two to four seconds after its beginning, if the server was there within about five |
-| `claude -p` | only when a slower server keeps it waiting; to be sure, run `run.sh` before |
-| Codex, Antigravity | not at all, they have no such hook: run `run.sh` before |
+| Claude Code with a person at the keys | From two to four seconds after its beginning |
+| `claude -p` | Only when something else keeps it waiting |
+| Codex, Antigravity | Not at all, since they have no such hook |
 
-Every later session has it from its beginning.
+To be sure, say `run.sh` first. Every later session has it from its beginning.

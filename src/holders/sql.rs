@@ -1,50 +1,16 @@
 //! The statements of an SQL file, as Postgres' own parser reads them.
 
 use super::Holder;
-use std::ffi::{CString, c_char, c_int, c_void};
-
-#[repr(C)]
-struct Statement {
-    location: c_int,
-    len: c_int,
-}
-
-#[repr(C)]
-struct Split {
-    statements: *mut *mut Statement,
-    count: c_int,
-    stderr_buffer: *mut c_char,
-    error: *mut c_void,
-}
-
-unsafe extern "C" {
-    fn pg_query_split_with_parser(input: *const c_char) -> Split;
-    fn pg_query_free_split_result(result: Split);
-}
-
 /// So many characters of a statement make its name at most.
 const LONGEST_NAME: usize = 60;
 
 /// Each statement with where it begins and ends. A file that Postgres cannot read has none.
 pub fn statements(text: &[u8]) -> Vec<Holder> {
-    let Ok(input) = CString::new(text) else { return Vec::new() };
-    let mut ranges = Vec::new();
-    // Safety: the library reads the text up to its end, and what it gives back is read before it is freed.
-    unsafe {
-        let split = pg_query_split_with_parser(input.as_ptr());
-        if split.error.is_null() {
-            for i in 0..split.count as usize {
-                let statement = &**split.statements.add(i);
-                ranges.push((statement.location as usize, (statement.location + statement.len) as usize));
-            }
-        }
-        pg_query_free_split_result(split);
-    }
     let line = |at: usize| text[..at].iter().filter(|sign| **sign == b'\n').count() + 1;
     let mut found = Vec::new();
     // Behind the statement before.
     let mut behind = 0;
-    for (start, end) in ranges {
+    for std::ops::Range { start, end } in forma_postgres::split(text) {
         let (start, comment) = begin(text, behind, start, end);
         let end = start + text[start..end].trim_ascii_end().len();
         let first = line(start);

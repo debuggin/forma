@@ -17,8 +17,8 @@ is used and offered nowhere as absent.
 SQL is read by the databases' own parsers. SQLite compiles each statement against the tables the code makes. Postgres' parser,
 from the crate `pg_query`, reads the statements, and the bodies of functions in PL/pgSQL.
 
-`cargo build --release -p forma-names` builds it, with a C compiler and nothing else: `build.rs` compiles the C sources of
-`pg_query` and leaves its Rust side out, which would need libclang. To run, it needs `git`.
+`cargo build --release -p forma-names` builds it, with a C compiler and nothing else: `parsers/postgres` compiles the C sources
+of `pg_query` and leaves its Rust side out, which would need libclang. To run, it needs `git`.
 
 ## The names file
 

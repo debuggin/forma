@@ -464,8 +464,8 @@ dependencies = [
  "ast-grep-core",
  "ast-grep-language",
  "axum",
- "cc",
  "forma-lines",
+ "forma-postgres",
  "grep-matcher",
  "grep-pcre2",
  "grep-regex",
@@ -473,7 +473,6 @@ dependencies = [
  "ignore",
  "libc",
  "papaya",
- "pg_query",
  "rayon",
  "rmcp",
  "rusqlite",
@@ -518,9 +517,8 @@ name = "forma-names"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "cc",
  "forma-lines",
- "pg_query",
+ "forma-postgres",
  "rayon",
  "rusqlite",
  "serde",
@@ -532,6 +530,15 @@ dependencies = [
  "tree-sitter-cpp",
  "tree-sitter-go",
  "tree-sitter-lua",
+]
+
+[[package]]
+name = "forma-postgres"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "pg_query",
+ "serde_json",
 ]
 
 [[package]]

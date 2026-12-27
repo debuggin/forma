@@ -7,7 +7,6 @@ mod golang;
 mod lower;
 mod lua;
 mod paths;
-mod pg;
 mod pgsql;
 mod scripts;
 mod settings;

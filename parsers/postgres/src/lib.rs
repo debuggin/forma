@@ -1,6 +1,20 @@
 //! Postgres' own parser, by the few functions of its C interface that are used here.
 use serde_json::Value;
-use std::ffi::{CStr, CString, c_char, c_int};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ops::Range;
+
+#[repr(C)]
+struct Statement {
+    location: c_int,
+    len: c_int,
+}
+#[repr(C)]
+struct Split {
+    statements: *mut *mut Statement,
+    count: c_int,
+    stderr_buffer: *mut c_char,
+    error: *mut c_void,
+}
 
 #[repr(C)]
 struct PgError {
@@ -23,6 +37,8 @@ struct PlpgsqlResult {
     error: *mut PgError,
 }
 unsafe extern "C" {
+    fn pg_query_split_with_parser(input: *const c_char) -> Split;
+    fn pg_query_free_split_result(result: Split);
     fn pg_query_parse(input: *const c_char) -> ParseResult;
     fn pg_query_free_parse_result(r: ParseResult);
     fn pg_query_parse_plpgsql(input: *const c_char) -> PlpgsqlResult;
@@ -37,6 +53,23 @@ unsafe fn read(t: *const c_char, e: *const PgError) -> Result<Value, String> {
         }
         serde_json::from_slice(CStr::from_ptr(t).to_bytes()).map_err(|e| e.to_string())
     }
+}
+/// Where each statement of a text begins and ends. A text that Postgres cannot read has none.
+pub fn split(text: &[u8]) -> Vec<Range<usize>> {
+    let Ok(input) = CString::new(text) else { return Vec::new() };
+    let mut ranges = Vec::new();
+    // Safety: the library reads the text up to its end, and what it gives back is read before it is freed.
+    unsafe {
+        let split = pg_query_split_with_parser(input.as_ptr());
+        if split.error.is_null() {
+            for i in 0..split.count as usize {
+                let one = &**split.statements.add(i);
+                ranges.push(one.location as usize..(one.location + one.len) as usize);
+            }
+        }
+        pg_query_free_split_result(split);
+    }
+    ranges
 }
 /// The statements of a text, as Postgres reads them.
 pub fn parse(sql: &str) -> Result<Value, String> {

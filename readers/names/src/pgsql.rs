@@ -1,7 +1,7 @@
 //! What a statement for Postgres creates, reads and writes, from the parser's own tree. Columns are looked up as Postgres does it:
 //! by the name a table has in the statement, from the innermost query outwards. The bodies of functions are read the same way.
-use crate::pg;
 use crate::sql::{Place, Text, Tok, tokens};
+use forma_postgres as pg;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 

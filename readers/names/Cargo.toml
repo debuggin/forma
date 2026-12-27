@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 anyhow = "1"
 forma-lines = { path = "../lines" }
+forma-postgres = { path = "../../parsers/postgres" }
 rayon = "1"
 rusqlite = { version = "0.37", features = ["bundled", "hooks", "functions"] }
 serde = { version = "1", features = ["derive"] }
@@ -19,16 +20,6 @@ tree-sitter-c-sharp = "0.23"
 tree-sitter-cpp = "0.23"
 tree-sitter-go = "0.25"
 tree-sitter-lua = "0.5"
-
-# Only its C sources are used, Postgres' own parser: build.rs compiles them and src/pg.rs declares the functions it calls.
-# Its Rust side would need libclang on every machine that builds this. The condition is never true, so cargo pins and
-# fetches it and never builds it.
-[target.'cfg(any())'.dependencies]
-pg_query = "=18.1.0"
-
-[build-dependencies]
-cc = { version = "1", features = ["parallel"] }
-serde_json = "1"
 
 [dev-dependencies]
 tempfile = "3"

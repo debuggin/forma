@@ -91,8 +91,14 @@ impl Tree {
 
     fn open(&self) -> Facts {
         let folder = self.store.with_file_name("out");
-        let readers =
-            Readers { all: vec![self.reader()], folder, built: self.root.clone(), places: Places::new(1) };
+        let readers = Readers {
+            all: vec![self.reader()],
+            names: None,
+            before: None,
+            folder,
+            built: self.root.clone(),
+            places: Places::new(1),
+        };
         Facts::open(&self.store, &self.root, Some(readers)).unwrap()
     }
 }
@@ -157,6 +163,7 @@ fn after_a_replacement_only_the_base_is_read() {
             root: tree.root.clone(),
             folder: folder.clone(),
             readers: vec![tree.reader()],
+            names: None,
             at_once: 1,
             folders: Vec::new(),
         };
@@ -186,7 +193,8 @@ fn named_folders_have_facts_of_their_own() {
     let reader = Reader { language: Language::Lua, ..tree.reader() };
     let folder = tree.store.with_file_name("stores");
     let folders = vec![hidden.clone(), far.clone()];
-    let base = Base { root: tree.root.clone(), folder, readers: vec![reader], at_once: 1, folders };
+    let base =
+        Base { root: tree.root.clone(), folder, readers: vec![reader], names: None, at_once: 1, folders };
     let trees = Trees::new(base).unwrap();
     let end = Instant::now() + Duration::from_secs(10);
     for folder in [&hidden, &far] {

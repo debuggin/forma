@@ -71,11 +71,13 @@ struct Changed<'a> {
 
 impl Files {
     /// Looks at every file; only one whose size or time is another is read. `known` are the files the units have read:
-    /// what a build made is hidden from git, and stands in the tree that was built.
-    pub fn look(&mut self, root: &Path, built: &Path, known: &Graph) {
+    /// what a build made is hidden from git, and stands in the tree that was built. `more` are others that count.
+    pub fn look(&mut self, root: &Path, built: &Path, known: &Graph, more: &[String]) {
         let mut found = self.list(root).unwrap_or_else(|| self.walk(root));
         let there: HashSet<String> = found.iter().map(|(path, ..)| path.clone()).collect();
-        let read = known.reads.keys().filter_map(|file| known.files.get(*file as usize));
+        let read: HashSet<&String> =
+            known.reads.keys().filter_map(|file| known.files.get(*file as usize)).chain(more).collect();
+        let read = read.into_iter();
         found.extend(read.filter(|path| !there.contains(*path)).filter_map(|path| {
             let meta =
                 std::fs::metadata(root.join(path)).or_else(|_| std::fs::metadata(built.join(path))).ok()?;
@@ -173,6 +175,11 @@ impl Files {
     /// that needs it, and is none of its own.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.now.iter().filter(|(_, stamp)| !stamp.ignored).map(|(path, _)| path.as_str())
+    }
+
+    /// The hash of a file as it is now, if it is there.
+    pub fn state(&self, file: &str) -> Option<&str> {
+        self.now.get(file).map(|stamp| stamp.sha256.as_str())
     }
 
     /// The units that have to be read anew. One unit of each changed file goes first: the file itself when it is one, or
@@ -368,7 +375,7 @@ mod tests {
         store.take("H\tgo.mod\t0\nH\tmade/go.mod\t0\nZ\tgo.mod\twhole\n".as_bytes()).unwrap();
         let read = Graph::load(&store, folder.path()).unwrap();
         let mut files = Files::default();
-        files.look(folder.path(), folder.path(), &read);
+        files.look(folder.path(), folder.path(), &read, &[]);
         assert!(files.now.contains_key("made/go.mod"));
         assert_eq!(Language::Go.units(files.names()), ["go.mod"]);
     }

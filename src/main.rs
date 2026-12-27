@@ -49,7 +49,7 @@ fn trees() -> Result<Option<Trees>> {
     let Some(root) = std::env::var_os(BUILT_VAR) else { return Ok(None) };
     let path = |name: &'static str| std::env::var_os(name).map(Into::into).context(name);
     let folder = path(STORES_VAR)?;
-    let mut readers = Vec::new();
+    let (mut readers, mut names) = (Vec::new(), None);
     // One of the two without the other is a mistake; without both C++ is not read.
     if std::env::var_os(CPP_VAR).is_some() || std::env::var_os(COMMANDS_VAR).is_some() {
         readers.push(Reader {
@@ -62,26 +62,31 @@ fn trees() -> Result<Option<Trees>> {
     }
     if let Some(file) = std::env::var_os(READERS_VAR) {
         let text = std::fs::read(&file).with_context(|| format!("{READERS_VAR} {}", file.display()))?;
-        readers.extend(others(&text).with_context(|| format!("{READERS_VAR} {}", file.display()))?);
+        let (others, one) = others(&text).with_context(|| format!("{READERS_VAR} {}", file.display()))?;
+        readers.extend(others);
+        names = one;
     }
     // A reader takes a processor and up to 1.5 GB, and builds run beside it.
     let at_once = std::thread::available_parallelism().map_or(4, usize::from).div_ceil(2);
     let folders = std::env::var_os(FOLDERS_VAR).unwrap_or_default();
     let folders = std::env::split_paths(&folders).filter(|folder| !folder.as_os_str().is_empty()).collect();
-    Trees::new(Base { root: root.into(), folder, readers, at_once, folders }).map(Some)
+    Trees::new(Base { root: root.into(), folder, readers, names, at_once, folders }).map(Some)
 }
 
+/// The readers of the languages, and the one for names with its file.
+type Others = (Vec<Reader>, Option<(Reader, String)>);
+
 /// The readers a settings file names: for each language its program, and with it, where it needs them, the folder of its
-/// commands, further arguments and what its environment has to have.
-fn others(text: &[u8]) -> Result<Vec<Reader>> {
+/// commands, further arguments and what its environment has to have. The one for names comes by itself, with its file.
+fn others(text: &[u8]) -> Result<Others> {
     let given: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(text)?;
-    let mut readers = Vec::new();
+    let (mut readers, mut names) = (Vec::new(), None);
     for (key, one) in &given {
-        let language =
-            LANGUAGES.into_iter().find(|language| language.key() == key && *language != Language::Cpp);
+        let mut all = LANGUAGES.into_iter().chain([Language::Names]);
+        let language = all.find(|language| language.key() == key && *language != Language::Cpp);
         let language = language.with_context(|| format!("there is no reader called {key}"))?;
         let one = one.as_object().with_context(|| format!("{key} is no object"))?;
-        let known = ["program", "commands", "arguments", "environment"];
+        let known = ["program", "commands", "arguments", "environment", "file"];
         if let Some(odd) = one.keys().find(|name| !known.contains(&name.as_str())) {
             bail!("{key} has {odd}; there are {}", known.join(", "));
         }
@@ -100,9 +105,15 @@ fn others(text: &[u8]) -> Result<Vec<Reader>> {
                 Ok((name.clone(), text(value).with_context(|| format!("{name} is no text"))?))
             })
             .collect::<Result<_>>()?;
-        readers.push(Reader { language, program: program.into(), database, arguments, environment });
+        let reader = Reader { language, program: program.into(), database, arguments, environment };
+        match (one.get("file").and_then(text), language) {
+            (Some(file), Language::Names) => names = Some((reader, file)),
+            (None, Language::Names) => bail!("{key} has no file"),
+            (Some(_), _) => bail!("{key} goes by no file"),
+            (None, _) => readers.push(reader),
+        }
     }
-    Ok(readers)
+    Ok((readers, names))
 }
 
 #[derive(Clone)]
@@ -227,11 +238,15 @@ mod tests {
     #[test]
     fn a_settings_file_names_readers() {
         let text = br#"{"go": {"program": "/r/go", "environment": {"PATH": "/go/bin"}},
-            "csharp": {"program": "/r/cs", "commands": "/c", "arguments": ["--others", "lib"]}}"#;
-        let readers = others(text).unwrap();
+            "csharp": {"program": "/r/cs", "commands": "/c", "arguments": ["--others", "lib"]},
+            "names": {"program": "/r/names", "file": "tools/names.json"}}"#;
+        let (readers, names) = others(text).unwrap();
         assert_eq!((readers[0].language, readers[0].environment.len()), (Language::Go, 1));
         assert_eq!((readers[1].language, readers[1].arguments.len()), (Language::CSharp, 2));
+        assert_eq!(names.unwrap().1, "tools/names.json");
         let wrong = [
+            (r#"{"names": {"program": "x"}}"#, "names has no file"),
+            (r#"{"go": {"program": "x", "file": "y"}}"#, "go goes by no file"),
             (r#"{"perl": {}}"#, "there is no reader called perl"),
             (r#"{"go": {}}"#, "go has no program"),
             (r#"{"go": {"program": "x", "command": "y"}}"#, "go has command; there are"),

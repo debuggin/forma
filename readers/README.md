@@ -27,12 +27,16 @@ for the others; a language that isn't in it is not read:
   "csharp": { "program": "/opt/forma/forma-csharp", "commands": "/var/forma/csharp", "arguments": ["--others", "third_party"] },
   "rust": { "program": "/opt/forma/forma-rust", "arguments": ["--all-features"] },
   "lua": { "program": "/opt/forma/forma-lua", "arguments": ["scripts/lib,scripts:scripts/jobs"] },
-  "python": { "program": "/opt/forma/forma-python", "arguments": ["--pyrefly", "/opt/forma/pyrefly"] }
+  "python": { "program": "/opt/forma/forma-python", "arguments": ["--pyrefly", "/opt/forma/pyrefly"] },
+  "names": { "program": "/opt/forma/forma-names", "file": "tools/names.json" }
 }
 ```
 
 `program` is needed. `commands` is the folder with the `compile_commands.json` and belongs to C# alone. `arguments` are the
-reader's own, and its README tells them. `environment` is added to what the server's own has.
+reader's own, and its README tells them. `environment` is added to what the server's own has. `file` belongs to `names` alone: its names file,
+by its path in the tree. When git ignores it, that of the built tree counts for all.
+
+No answer waits for the names. The last reading is used, what has changed since is said, and a new one is made behind it.
 
 No reader fetches anything from the network.
 

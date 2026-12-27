@@ -8,44 +8,77 @@ use std::path::Path;
 /// So many untouched places are given for one changed function, type or field.
 const PLACES: usize = 6;
 
-/// The lines a diff in git's form has changed, by file, counted as they are after the change.
-fn changed(diff: &str) -> BTreeMap<String, BTreeSet<usize>> {
-    let mut files: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-    let (mut file, mut line) = (None, 0);
+/// What a diff has done to one file.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Change {
+    /// The changed lines as they are counted after the change, and before it.
+    pub new: BTreeSet<usize>,
+    pub old: BTreeSet<usize>,
+    /// The lines after which new ones came in, as they are counted before the change.
+    pub after: BTreeSet<usize>,
+    /// The lines it has taken away.
+    pub taken: Vec<String>,
+    /// There is no file of this name any more.
+    pub is_gone: bool,
+}
+
+/// What a diff in git's form has changed, by file.
+pub(super) fn changes(diff: &str) -> BTreeMap<String, Change> {
+    let mut files: BTreeMap<String, Change> = BTreeMap::new();
+    let (mut file, mut before, mut line, mut was) = (None, None, 0, 0);
     // How much of the old and the new text a part still has; only outside of a part do lines name files.
     let (mut old, mut new) = (0usize, 0usize);
     for text in diff.lines() {
         if old == 0 && new == 0 {
-            if let Some(name) = text.strip_prefix("+++ ") {
+            let named = |name: &str, side: &str| {
                 let name = name.split('\t').next().unwrap_or(name).trim_matches('"');
-                file = (name != "/dev/null").then(|| name.strip_prefix("b/").unwrap_or(name).to_string());
+                (name != "/dev/null").then(|| name.strip_prefix(side).unwrap_or(name).to_string())
+            };
+            if let Some(name) = text.strip_prefix("--- ") {
+                before = named(name, "a/");
+            } else if let Some(name) = text.strip_prefix("+++ ") {
+                file = named(name, "b/");
+                if let (None, Some(gone)) = (&file, &before) {
+                    files.entry(gone.clone()).or_default().is_gone = true;
+                }
+            } else if let Some(name) = text.strip_prefix("rename from ") {
+                files.entry(name.trim_matches('"').to_string()).or_default().is_gone = true;
             } else if let Some(part) = text.strip_prefix("@@ -") {
                 let mut sides = part.split(' ');
-                (_, old) = side(sides.next());
+                (was, old) = side(sides.next());
+                let is_put_in = old == 0;
+                let after = was;
                 (line, new) = side(sides.next().and_then(|side| side.strip_prefix('+')));
                 // A part that only takes away names the line before.
                 line += usize::from(new == 0);
+                if let (true, Some(file)) = (is_put_in, &file) {
+                    files.entry(file.clone()).or_default().after.insert(after);
+                }
             }
             continue;
         }
-        let mark = |files: &mut BTreeMap<String, BTreeSet<usize>>| {
-            if let Some(file) = &file {
-                files.entry(file.clone()).or_default().insert(line);
-            }
-        };
+        let change = file.as_ref().map(|file| files.entry(file.clone()).or_default());
         match text.bytes().next() {
             Some(b'+') => {
-                mark(&mut files);
+                if let Some(change) = change {
+                    change.new.insert(line);
+                }
                 line += 1;
                 new = new.saturating_sub(1);
             }
             Some(b'-') => {
-                mark(&mut files);
+                if let Some(change) = change {
+                    change.new.insert(line);
+                    change.old.insert(was);
+                    change.taken.push(text[1..].to_string());
+                }
+                was += 1;
                 old = old.saturating_sub(1);
             }
             Some(b'\\') => {}
             _ => {
                 line += 1;
+                was += 1;
                 old = old.saturating_sub(1);
                 new = new.saturating_sub(1);
             }
@@ -63,7 +96,11 @@ fn side(text: Option<&str>) -> (usize, usize) {
 impl Graph {
     /// Which functions, types and fields this diff has changed that are used where it has changed nothing.
     pub fn untouched(&self, diff: &str) -> String {
-        let changed = changed(diff);
+        let changed: BTreeMap<String, BTreeSet<usize>> = changes(diff)
+            .into_iter()
+            .filter(|(_, change)| !change.is_gone)
+            .map(|(file, change)| (file, change.new))
+            .collect();
         let mut functions = BTreeSet::new();
         let mut things = BTreeSet::new();
         for (file, lines) in &changed {
@@ -116,6 +153,15 @@ impl Graph {
         format!(
             "changed: {all} functions, types and fields; {open} of them are used where nothing is changed\n{out}"
         )
+    }
+
+    /// The names under which functions are exported that a diff has changed.
+    pub(super) fn exports_in(&self, diff: &str) -> BTreeSet<&str> {
+        let functions = changes(diff).into_iter().flat_map(|(file, change)| {
+            let lines: Vec<usize> = change.new.into_iter().collect();
+            self.functions_at(Path::new(&file), &lines)
+        });
+        functions.flatten().filter_map(|function| self.exported(function)).collect()
     }
 
     /// Whether a unit has read this file without an error.
@@ -171,7 +217,13 @@ mod tests {
     fn lines_are_counted_as_they_are_after_the_change() {
         let diff = "diff --git a/x.h b/x.h\n--- a/x.h\n+++ b/x.h\n@@ -3,4 +3,4 @@ struct X {\n one\n-two\n+two and\n three\n\n\
                     @@ -20,2 +20,0 @@\n---- a\n-- b\ndiff --git a/y b/y\n--- a/y\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n";
-        let found = changed(diff);
-        assert_eq!(found, BTreeMap::from([("x.h".to_string(), BTreeSet::from([4, 21]))]));
+        let mut found = changes(diff);
+        let gone = found.remove("y").unwrap();
+        assert!(gone.is_gone && gone.new.is_empty());
+        let change = found.remove("x.h").unwrap();
+        assert_eq!((change.new, change.old), (BTreeSet::from([4, 21]), BTreeSet::from([4, 20, 21])));
+        assert!(change.after.is_empty());
+        assert_eq!(change.taken, ["two", "--- a", "- b"]);
+        assert!(found.is_empty());
     }
 }

@@ -21,6 +21,7 @@ fn main() -> anyhow::Result<()> {
             root: words[2].as_str().into(),
             folder: words[3].as_str().into(),
             readers: vec![cpp(&words[4], &words[5])],
+            names: None,
             at_once: words[6].parse()?,
             folders: Vec::new(),
         };
@@ -41,6 +42,8 @@ fn main() -> anyhow::Result<()> {
         // facts live STORE ROOT READER DATABASE FOLDER AT_ONCE: answers each line "file first last" of its input.
         let readers = Readers {
             all: vec![cpp(&words[4], &words[5])],
+            names: None,
+            before: None,
             folder: words[6].as_str().into(),
             built: words[3].as_str().into(),
             places: Places::new(words[7].parse()?),

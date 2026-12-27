@@ -1,7 +1,7 @@
 //! Makes the answer: the hits as lines, each under its file and its function. A function that has them all, or few
 //! that have, comes whole.
 
-use crate::calls::calls;
+use crate::calls::{calls, tied};
 use crate::find::{Counted, Finder, Found, Place};
 use crate::holders::{Holder, at, known, language};
 use anyhow::{Result, bail};
@@ -93,14 +93,21 @@ impl Question {
             }
             next += some.len();
         }
-        let whole = whole(&shown, next == files.len() && self.limit.is_none());
+        let all = next == files.len() && self.limit.is_none();
+        let whole = whole(&shown, all);
+        // Of a few hits it is worth to know who uses what is made there.
+        let few = all && shown.iter().map(|file| file.found.hits).sum::<usize>() <= FEW;
         // What finds no room any more, with its hits.
         let mut rest: Vec<Counted> = Vec::new();
         for (file, counted) in shown.iter().zip(files) {
             let left = if room == 0 || out.len() >= LONGEST {
                 file.found.hits
             } else {
-                file.write(out, &whole, &mut room)
+                let left = file.write(out, &whole, &mut room);
+                if few {
+                    file.tied(out, &whole);
+                }
+                left
             };
             if left > 0 {
                 rest.push(Counted { hits: left, ..counted.clone() });
@@ -147,6 +154,18 @@ fn whole(files: &[Shown], all: bool) -> Vec<(usize, Holder)> {
 }
 
 impl Shown {
+    /// Who uses by name what is made in the lines with hits, for those that no whole function has told of.
+    fn tied(&self, out: &mut String, whole: &[(usize, Holder)]) {
+        let hits = self.found.lines.iter().filter(|line| line.hit).map(|line| line.number);
+        let told = |line: &usize| {
+            at(&self.holders, *line).is_some_and(|holder| whole.iter().any(|(_, whole)| whole == holder))
+        };
+        let lines: Vec<usize> = hits.filter(|line| !told(line)).collect();
+        if let Some(tied) = (!lines.is_empty()).then(|| tied(&self.file, &lines)).flatten() {
+            writeln!(out, "{}", tied.trim_end()).unwrap();
+        }
+    }
+
     /// Writes the file with its hits and returns how many of them found no room.
     fn write(&self, out: &mut String, whole: &[(usize, Holder)], room: &mut usize) -> usize {
         writeln!(out, "{}", self.path).unwrap();

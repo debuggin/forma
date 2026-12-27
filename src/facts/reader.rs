@@ -26,6 +26,10 @@ pub(super) type Order = Vec<Stale>;
 /// The readers of the languages of one tree.
 pub struct Readers {
     pub all: Vec<Reader>,
+    /// The one that reads names, with the file that says what the project's interfaces are called, and the folder of a
+    /// tree whose last reading is a good beginning for this one.
+    pub names: Option<(Reader, String)>,
+    pub before: Option<PathBuf>,
     /// For what they write until it is taken into the store.
     pub folder: PathBuf,
     /// The tree whose build made the files that are not in git.

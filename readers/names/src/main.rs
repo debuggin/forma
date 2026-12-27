@@ -102,10 +102,23 @@ fn read() -> Result<()> {
 
 /// One unit is a whole tree, by the file that says what is particular about its names.
 fn unit_of(asked: &forma_lines::Asked, unit: &str) -> Result<String> {
-    let own = std::fs::read(Path::new(&asked.root).join(unit))?;
+    // Git may leave the file out, and then it stands only in the tree that was built.
+    let own = std::fs::read(Path::new(&asked.root).join(unit))
+        .or_else(|_| std::fs::read(Path::new(&asked.built).join(unit)))?;
     let project: Project = serde_json::from_slice(&own)?;
     let ours = |p: &str| !project.leave_out.iter().any(|l| p.starts_with(l));
-    let tree = tree::Tree::read(Path::new(&asked.root), |p| ours(p) && wanted(p))?;
+    let mut tree = tree::Tree::read(Path::new(&asked.root), forma_lines::has_names)?;
+    let mut told = forma_lines::Lines::default();
+    told.read(unit, &own);
+    for (path, sum) in &tree.sums {
+        told.say(&["H", path, sum]);
+    }
+    tree.texts.retain(|path, text| {
+        if !ours(path) {
+            told.say(&["S", path, "1", &text.lines().count().max(1).to_string()]);
+        }
+        ours(path)
+    });
     let schema = match tree.texts.get(&project.settings.schema) {
         Some(t) => Some(
             settings::Schema::read(&project.settings.schema, t)
@@ -188,11 +201,6 @@ fn unit_of(asked: &forma_lines::Asked, unit: &str) -> Result<String> {
         .collect();
     let texts = postgres_lines(&files, texts, &pieces, &mut lines);
     sql_lines(&texts, &pieces, &mut lines);
-    let mut told = forma_lines::Lines::default();
-    told.read(unit, &own);
-    for (path, sum) in &tree.sums {
-        told.say(&["H", path, sum]);
-    }
     for l in &lines.0 {
         told.say(&l.split('\t').collect::<Vec<_>>());
     }
@@ -202,31 +210,6 @@ fn unit_of(asked: &forma_lines::Asked, unit: &str) -> Result<String> {
 fn ending(p: &str) -> &str {
     p.rsplit('/').next().and_then(|n| n.rsplit_once('.')).map_or("", |x| x.1)
 }
-fn wanted(p: &str) -> bool {
-    matches!(
-        ending(p),
-        "lua"
-            | "cpp"
-            | "cc"
-            | "h"
-            | "hpp"
-            | "inc"
-            | "go"
-            | "mod"
-            | "cs"
-            | "json"
-            | "jsonc"
-            | "sql"
-            | "cmake"
-            | "sh"
-            | "bat"
-            | "cmd"
-            | "Dockerfile"
-            | "dockerignore"
-    ) || p.ends_with("CMakeLists.txt")
-        || p.ends_with("Dockerfile")
-}
-
 fn world(what: &str, tree: &tree::Tree, project: &Project, schema: Option<&settings::Schema>) -> Found {
     let w = &project.scripts;
     let host = |t: &str| {

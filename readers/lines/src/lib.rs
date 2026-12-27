@@ -5,6 +5,15 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+/// Whether a file is read for the names that tie code together. The server watches the same files.
+pub fn has_names(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let end = name.rsplit_once('.').map_or("", |(_, end)| end);
+    let code = ["cc", "cpp", "cs", "go", "h", "hpp", "inc", "lua", "mod", "sql"];
+    let lists = ["bat", "cmake", "cmd", "Dockerfile", "dockerignore", "json", "jsonc", "sh"];
+    code.contains(&end) || lists.contains(&end) || name == "CMakeLists.txt" || name.ends_with("Dockerfile")
+}
+
 /// The arguments every reader takes. What is no argument of these is the reader's own.
 pub struct Asked {
     /// The tree, as `whole` writes it.

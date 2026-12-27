@@ -3,6 +3,8 @@
 
 use crate::facts::Trees;
 use anyhow::{Context, Result, bail};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -19,6 +21,11 @@ pub fn calls(file: &Path, first: usize, last: usize) -> Option<String> {
     }
 }
 
+/// Who uses what is made in these lines of a file and known by a name, as a table or a setting.
+pub fn tied(file: &Path, lines: &[usize]) -> Option<String> {
+    TREES.get()?.of(file).ok()??.answer_lines(file, lines)
+}
+
 /// What was changed in the tree this path is in since a commit, and is used where nothing was changed.
 pub fn check(path: &Path, since: &str) -> Result<String> {
     let facts = TREES.get().context("no facts are kept here")?.of(path)?;
@@ -26,21 +33,52 @@ pub fn check(path: &Path, since: &str) -> Result<String> {
     if since.starts_with('-') {
         bail!("'{since}' is no commit");
     }
+    let words = ["-c", "core.quotepath=off", "diff", "-U0", "--no-color", "--no-ext-diff", since, "--"];
+    let told = git(facts.root(), &words)?;
+    let old = |files: &[&String]| contents(facts.root(), since, files).unwrap_or_default();
+    Ok(facts.untouched(&String::from_utf8_lossy(&told), &old))
+}
+
+/// Files as they were at a commit; one that was not there is left out.
+fn contents(root: &Path, since: &str, files: &[&String]) -> Result<HashMap<String, Vec<u8>>> {
+    let mut git = command(root, &["cat-file", "--batch"]);
+    let mut git = git.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let (mut to, from) = (git.stdin.take().context("git takes nothing")?, git.stdout.take());
+    let mut from = BufReader::new(from.context("git gives nothing")?);
+    let asked: String = files.iter().map(|file| format!("{since}:{file}\n")).collect();
+    // It answers while it is still being asked.
+    let writer = std::thread::spawn(move || to.write_all(asked.as_bytes()));
+    let mut found = HashMap::new();
+    for file in files {
+        let mut head = String::new();
+        from.read_line(&mut head)?;
+        let Some(size) =
+            head.trim_end().strip_suffix("missing").map_or(head.trim_end().rsplit(' ').next(), |_| None)
+        else {
+            continue;
+        };
+        let mut bytes = vec![0; size.parse::<usize>().context("git said something else")? + 1];
+        from.read_exact(&mut bytes)?;
+        bytes.pop();
+        found.insert(file.to_string(), bytes);
+    }
+    writer.join().ok().context("asking git")??;
+    git.wait()?;
+    Ok(found)
+}
+
+fn command(root: &Path, words: &[&str]) -> Command {
     let mut git = Command::new("git");
-    git.arg("-C").arg(facts.root()).args([
-        "-c",
-        "core.quotepath=off",
-        "diff",
-        "-U0",
-        "--no-color",
-        "--no-ext-diff",
-    ]);
-    git.args([since, "--"]).stdin(Stdio::null());
+    git.arg("-C").arg(root).args(words).stdin(Stdio::null());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut git, 0x0800_0000); // no window
-    let told = git.output().context("starting git")?;
+    git
+}
+
+fn git(root: &Path, words: &[&str]) -> Result<Vec<u8>> {
+    let told = command(root, words).output().context("starting git")?;
     if !told.status.success() {
         bail!("git: {}", String::from_utf8_lossy(&told.stderr).trim());
     }
-    Ok(facts.untouched(&String::from_utf8_lossy(&told.stdout)))
+    Ok(told.stdout)
 }

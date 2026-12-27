@@ -52,6 +52,7 @@ fn a_change_names_the_caller_it_did_not_touch() {
             arguments: Vec::new(),
             environment: Vec::new(),
         }],
+        names: None,
         at_once: 1,
         folders: Vec::new(),
     };

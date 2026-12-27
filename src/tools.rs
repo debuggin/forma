@@ -27,11 +27,12 @@ regular expression cannot say, such as calls over several lines. The answer has 
 
 /// Said of grep when the compilers' facts are there.
 const WITH_CALLS: &str = " Such a function comes with who calls it, what it calls and how far a change of it reaches, as the \
-compiler knows it; a type with who builds it and where its fields are written and read.";
+compiler knows it; a type with who builds it and where its fields are written and read. What is tied by a registered name \
+and no call is told apart from that: a script and the function of its host, a statement and its table, a setting, a file.";
 
 const CHECK_CHANGE: &str = "\
 After an edit: names each function, type and field you have changed that is called or used in places you have not \
-touched, with file and line, as the compiler knows it. Take it before you call a change done; what a search by name \
+touched, with file and line, as the compiler knows it, and who is tied to it by a registered name. Take it before you call a change done; what a search by name \
 overlooks stands here.";
 
 /// Claude Code and Antigravity show an agent only the names of the tools at first, unless a tool has this mark.

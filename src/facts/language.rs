@@ -18,6 +18,9 @@ pub enum Language {
     Rust,
     Lua,
     Python,
+    /// No language: what is tied by a registered name, in all of them. No file is its own, and it has one unit, the file
+    /// the settings name.
+    Names,
 }
 
 pub const LANGUAGES: [Language; 6] =
@@ -51,6 +54,7 @@ impl Language {
     /// Whether a change of this file can change what a reader tells.
     pub(super) fn counts(path: &Path) -> bool {
         Self::of(path).or_else(|| Self::builds(path)).is_some()
+            || path.to_str().is_some_and(forma_lines::has_names)
     }
 
     /// The language of a unit.
@@ -67,6 +71,7 @@ impl Language {
             Self::Rust => "Rust",
             Self::Lua => "Lua",
             Self::Python => "Python",
+            Self::Names => "names",
         }
     }
 
@@ -79,6 +84,7 @@ impl Language {
             Self::Rust => "rust",
             Self::Lua => "lua",
             Self::Python => "python",
+            Self::Names => "names",
         }
     }
 
@@ -115,7 +121,7 @@ impl Language {
             Self::Rust => name(file) == "Cargo.toml",
             Self::Lua => file.ends_with(".lua"),
             Self::Python => file.ends_with(".py"),
-            Self::Cpp | Self::CSharp => false,
+            Self::Cpp | Self::CSharp | Self::Names => false,
         };
         let mut found: Vec<&str> = files.filter(is_unit).collect();
         if self == Self::Rust {
@@ -147,7 +153,7 @@ impl Language {
     /// free again for what an answer waits for, and Go and Rust have few units.
     pub(super) fn reads_many(self, is_urgent: bool) -> bool {
         match self {
-            Self::Cpp | Self::Go | Self::Rust => false,
+            Self::Cpp | Self::Go | Self::Rust | Self::Names => false,
             Self::CSharp => !is_urgent,
             Self::Lua | Self::Python => true,
         }

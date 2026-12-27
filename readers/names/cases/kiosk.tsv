@@ -123,6 +123,7 @@ G	sql	stock.name	offers	at:host/stock.cpp:4	host/stock.cpp	4
 G	sql	stock.name	uses	at:host/stock.cpp:5	host/stock.cpp	5	reads
 G	sql	stock.name	uses	at:host/stock.cpp:9	host/stock.cpp	9	writes
 G	sql	stock.price	uses	at:host/stock.cpp:11	host/stock.cpp	11	reads
+S	old/gone.lua	1	1
 U	at:host/CMakeLists.txt:3	host/CMakeLists.txt	3	file absent host/gone.cpp
 U	at:host/host.cpp:78	host/host.cpp	78	setting absent shop.hours.lunch
 U	at:host/pack.sh:7	host/pack.sh	7	file /host/....sh

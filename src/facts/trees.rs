@@ -14,6 +14,8 @@ pub struct Base {
     pub root: PathBuf,
     pub folder: PathBuf,
     pub readers: Vec<Reader>,
+    /// The one that reads names, with the file of the tree that says what the project's interfaces are called.
+    pub names: Option<(Reader, String)>,
     /// So many readers at once, for all trees together.
     pub at_once: usize,
     /// Folders beside it whose code needs no build, as scripts: in git or not, and also where git ignores them.
@@ -126,7 +128,9 @@ impl Trees {
             reader.database = Some(own);
         }
         let (built, places) = (home.root.clone(), self.places.clone());
-        Facts::open(&store, root, Some(Readers { all: readers, folder, built, places }))
+        let names = self.base.names.clone().filter(|_| is_built);
+        let before = (!is_base).then(|| self.base.folder.join("base"));
+        Facts::open(&store, root, Some(Readers { all: readers, names, before, folder, built, places }))
     }
 }
 

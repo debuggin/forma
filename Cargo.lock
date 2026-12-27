@@ -465,6 +465,7 @@ dependencies = [
  "ast-grep-language",
  "axum",
  "cc",
+ "forma-lines",
  "grep-matcher",
  "grep-pcre2",
  "grep-regex",

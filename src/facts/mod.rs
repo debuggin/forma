@@ -9,6 +9,7 @@ mod diff;
 mod files;
 mod graph;
 mod language;
+mod names;
 mod places;
 mod reader;
 pub mod store;
@@ -22,12 +23,15 @@ pub use trees::{Base, Trees};
 
 use anyhow::Result;
 use files::Files;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use store::Store;
+
+/// Gives the bytes of files as they were before a change, of those that were there.
+pub type Old<'a> = dyn Fn(&[&String]) -> HashMap<String, Vec<u8>> + 'a;
 
 /// An agent waits this long at most for what has changed.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -40,6 +44,7 @@ pub struct Facts {
     /// The readers there are, each with the units its compile database names, when it goes by one.
     readers: Vec<(Reader, Option<Vec<String>>)>,
     reader: Option<Sender<reader::Order>>,
+    names: Option<names::Watch>,
 }
 
 /// What the answers and the reading both know.
@@ -77,6 +82,10 @@ impl Facts {
         let built = readers.as_ref().map_or(root, |readers| &readers.built).to_path_buf();
         let all = readers.iter().flat_map(|readers| &readers.all);
         let all = all.map(|one| Ok((one.clone(), one.listed(root)?))).collect::<Result<_>>()?;
+        let names = readers.as_ref().and_then(|readers| {
+            let (before, places) = (readers.before.as_deref(), readers.places.clone());
+            Some(names::Watch::new(readers.names.clone()?, (root, &built), &readers.folder, before, places))
+        });
         let reader = readers.map(|readers| {
             let (order, orders) = channel();
             let shared = shared.clone();
@@ -85,13 +94,38 @@ impl Facts {
                 .spawn(move || readers.serve(store, &shared, &orders))
                 .map(|_| order)
         });
-        Ok(Self { shared, files: Mutex::default(), built, readers: all, reader: reader.transpose()? })
+        Ok(Self { shared, files: Mutex::default(), built, readers: all, reader: reader.transpose()?, names })
     }
 
     /// Of the function written in these lines of a file: who calls it, what it calls, how far a change reaches and what
     /// of that is not known. Of a type: who builds and names it, and where its fields are written and read. Nothing
-    /// when no compiler has told of either there, but for why it could not.
+    /// when no compiler has told of either there, but for why it could not. After that what is tied to it by name.
     pub fn answer(&self, file: &Path, first: usize, last: usize) -> Option<String> {
+        let mut out = self.by_calls(file, first, last).unwrap_or_default();
+        if let (Some(names), Some(path)) = (self.known(), self.path(file)) {
+            out += &names.answer(&self.graph(), &path, first, last);
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
+    /// Who uses what is made in these lines and known by a name, as a table or a setting.
+    pub fn answer_lines(&self, file: &Path, lines: &[usize]) -> Option<String> {
+        self.renew(&|_| false);
+        let out = self.known()?.answer_lines(&self.graph(), &self.path(file)?, lines);
+        (!out.is_empty()).then_some(out)
+    }
+
+    fn known(&self) -> Option<names::Known> {
+        self.names.as_ref().map(names::Watch::known)
+    }
+
+    /// The path of a file from the root.
+    fn path(&self, file: &Path) -> Option<String> {
+        Some(file.strip_prefix(&self.shared.root).ok()?.to_string_lossy().replace('\\', "/"))
+    }
+
+    fn by_calls(&self, file: &Path, first: usize, last: usize) -> Option<String> {
+        let changed = self.renew(&|one| Some(one) == Language::of(file));
         let language = Language::of(file)?;
         if self.reader.is_some() && !self.readers.iter().any(|(known, _)| known.language == language) {
             return Some(format!(
@@ -99,7 +133,6 @@ impl Facts {
                 language.name()
             ));
         }
-        let changed = self.renew(&|one| one == language);
         let graph = self.graph();
         let function = graph.function_at(file, first, last).map(|function| graph.answer(function));
         let answer =
@@ -115,10 +148,15 @@ impl Facts {
     }
 
     /// Which functions, types and fields a diff in git's form has changed that are used where it has changed nothing. The
-    /// diff has to lead to the files as they are now.
-    pub fn untouched(&self, diff: &str) -> String {
+    /// diff has to lead to the files as they are now; `old` gives files as they were before.
+    pub fn untouched(&self, diff: &str, old: &Old) -> String {
         let changed = self.renew(&|_| true);
-        self.graph().untouched(diff) + &changed.unwrap_or_default()
+        let graph = self.graph();
+        let mut out = graph.untouched(diff);
+        if let Some(names) = self.known() {
+            out += &names.untouched(&graph, &diff::changes(diff), &graph.exports_in(diff), old);
+        }
+        out + &changed.unwrap_or_default()
     }
 
     /// For each line of a file the name of the innermost function it stands in.
@@ -149,7 +187,11 @@ impl Facts {
             let graph = self.graph();
             let stale = {
                 let mut files = self.files.lock().unwrap_or_else(|broken| broken.into_inner());
-                files.look(&shared.root, &self.built, &graph);
+                let more = self.names.as_ref().map(names::Watch::files).unwrap_or_default();
+                files.look(&shared.root, &self.built, &graph, &more);
+                if let Some(names) = &self.names {
+                    names.renew(&files);
+                }
                 let readable = |(reader, listed): &(Reader, Option<Vec<String>>)| {
                     let language = reader.language;
                     let units = listed.clone().unwrap_or_else(|| language.units(files.names()));

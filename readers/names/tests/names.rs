@@ -65,7 +65,7 @@ fn a_file_that_is_read_is_told_with_its_hash() {
     for file in ["names.json", "scripts/day.lua", "host/table.h", "settings/schema.jsonc", "Dockerfile"] {
         assert!(read.contains(&file), "{file}");
     }
-    assert!(!read.contains(&"old/gone.lua"), "it is left out");
+    assert!(read.contains(&"old/gone.lua") && told.contains("S\told/gone.lua\t1\t1\n"), "it is left out");
     let hash = forma_lines::sha256(&std::fs::read(project.path().join("open.bat")).unwrap());
     assert!(told.contains(&format!("H\topen.bat\t{hash}\n")));
 }

@@ -486,7 +486,7 @@ impl Graph {
         }
     }
 
-    fn more<'a>(&self, out: &mut String, files: impl Iterator<Item = &'a str>) {
+    pub(super) fn more<'a>(&self, out: &mut String, files: impl Iterator<Item = &'a str>) {
         let mut parts: BTreeMap<String, usize> = BTreeMap::new();
         for file in files {
             *parts.entry(part(file)).or_default() += 1;
@@ -516,6 +516,35 @@ impl Graph {
             .filter(|(file, _)| self.language(**file) == language)
             .flat_map(|(_, functions)| functions)
             .any(|id| word(language, &self.functions[*id as usize].name) == name)
+    }
+
+    /// The name under which a function is exported from its library.
+    pub(super) fn exported(&self, function: u32) -> Option<&str> {
+        let it = &self.functions[function as usize];
+        it.flags.contains('c').then(|| word(None, &it.name))
+    }
+
+    /// Where the function is that is exported under this name.
+    pub(super) fn export(&self, name: &str) -> Option<String> {
+        let mut all = (0..self.functions.len() as u32).filter(|id| self.exported(*id) == Some(name));
+        let id = all.find(|id| self.functions[*id as usize].flags.contains('d'))?;
+        Some(format!("{}:{}", self.file_of(id), self.functions[id as usize].first))
+    }
+
+    /// A function by the line it begins in, with its name where a compiler has told of it.
+    pub(super) fn place(&self, file: &str, line: u32) -> String {
+        match self.functions_at(Path::new(file), &[line as usize])[..] {
+            [Some(id)] => format!("{} {file}:{line}", self.short(id)),
+            _ => format!("{file}:{line}"),
+        }
+    }
+
+    /// The names of the functions these lines stand in, as far as a compiler has told of them.
+    pub(super) fn around(&self, file: &str, lines: &BTreeSet<u32>) -> String {
+        let lines: Vec<usize> = lines.iter().map(|line| *line as usize).collect();
+        let around = self.functions_at(Path::new(file), &lines).into_iter().flatten();
+        let names: BTreeSet<String> = around.map(|id| self.short(id)).collect();
+        if names.is_empty() { String::new() } else { format!(" {}", few(&names)) }
     }
 
     fn file_of(&self, function: u32) -> &str {
@@ -630,7 +659,7 @@ fn part(file: &str) -> String {
     if folder.is_empty() { ".".to_string() } else { folder }
 }
 
-fn places(lines: &BTreeSet<u32>) -> String {
+pub(super) fn places(lines: &BTreeSet<u32>) -> String {
     let named: Vec<String> = lines.iter().take(PLACES).map(u32::to_string).collect();
     named.join(",") + &some(lines.len().saturating_sub(PLACES), " and ", " more")
 }
@@ -644,6 +673,6 @@ pub(super) fn number(count: usize, what: &str) -> String {
     format!("{count} {what}{}", if count == 1 { "" } else { "s" })
 }
 
-fn some(count: usize, before: &str, after: &str) -> String {
+pub(super) fn some(count: usize, before: &str, after: &str) -> String {
     if count == 0 { String::new() } else { format!("{before}{count}{after}") }
 }

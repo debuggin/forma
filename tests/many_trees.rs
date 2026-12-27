@@ -123,6 +123,7 @@ impl World {
                 arguments: Vec::new(),
                 environment: Vec::new(),
             }],
+            names: None,
             at_once: AT_ONCE,
             folders: Vec::new(),
         })

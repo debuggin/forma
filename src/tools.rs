@@ -74,6 +74,7 @@ pub fn tools() -> Vec<Tool> {
                 "glob": glob,
                 "type": list("Only files of this type, as in cpp, cs, go, lua, py, rust, sql, json"),
                 "-i": yes("Ignore case"),
+                "-n": yes("Line numbers; they are always there"),
                 "-A": count("Lines to show after each hit"),
                 "-B": count("Lines to show before each hit"),
                 "-C": count("Lines to show before and after each hit"),

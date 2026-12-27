@@ -171,6 +171,9 @@ fn context_and_patterns_over_lines_and_looking_ahead() {
     let tree = tree(&[("a.txt", "1\n2\nword one\n4\n5\n6\n7\nword two\n9\n")]);
     let answer = ask(&tree, "grep", json!({ "pattern": "word", "-B": 1, "-A": 1 })).unwrap();
     assert!(answer.ends_with("a.txt\n2-2\n3:word one\n4-4\n--\n7-7\n8:word two\n9-9\n"), "{answer}");
+    // Agents give it from habit.
+    let answer = ask(&tree, "grep", json!({ "pattern": "one", "-n": true })).unwrap();
+    assert!(answer.ends_with("a.txt\n3:word one\n"), "{answer}");
     let answer = ask(&tree, "grep", json!({ "pattern": "one\\n4", "multiline": true })).unwrap();
     assert!(answer.ends_with("a.txt\n3:word one\n4:4\n"), "{answer}");
     let answer = ask(&tree, "grep", json!({ "pattern": "word (?!one)" })).unwrap();

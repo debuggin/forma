@@ -1,0 +1,16 @@
+[package]
+name = "forma-rust"
+version = "0.1.0"
+edition = "2024"
+description = "Tells who calls whom in Rust, from rustc's own trees"
+license = "MIT"
+publish = false
+
+[dependencies]
+anyhow = "1"
+forma-lines = { path = "../lines" }
+ignore = "=0.4.35"
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+tempfile = "3"

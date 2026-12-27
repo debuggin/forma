@@ -1,3 +1,10 @@
+[workspace]
+members = ["readers/lines", "readers/lua", "readers/rust"]
+
+[patch.crates-io]
+# 0.5.0 with one change, told in NOTICE.
+tree-sitter-lua = { path = "grammars/lua" }
+
 [package]
 name = "forma"
 version = "0.1.0"
@@ -56,6 +63,11 @@ tempfile = "3"
 
 [profile.release]
 debug = 1
+
+# It plays a reader itself, so it has a main of its own.
+[[test]]
+name = "readers"
+harness = false
 
 [[bin]]
 name = "forma"

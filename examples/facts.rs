@@ -1,6 +1,16 @@
 //! For trials: facts take STORE FILE... | facts ask STORE ROOT NAME...
-use forma::facts::{Base, Facts, Graph, Places, Reader, Trees, store::Store};
+use forma::facts::{Base, Facts, Graph, Language, Places, Reader, Readers, Trees, store::Store};
 use std::{fs::File, io::BufReader, path::Path, time::Instant};
+
+fn cpp(program: &str, database: &str) -> Reader {
+    Reader {
+        language: Language::Cpp,
+        program: program.into(),
+        database: Some(database.into()),
+        arguments: Vec::new(),
+        environment: Vec::new(),
+    }
+}
 
 fn main() -> anyhow::Result<()> {
     let words: Vec<String> = std::env::args().collect();
@@ -10,9 +20,9 @@ fn main() -> anyhow::Result<()> {
         let base = Base {
             root: words[2].as_str().into(),
             folder: words[3].as_str().into(),
-            program: words[4].as_str().into(),
-            database: words[5].as_str().into(),
+            readers: vec![cpp(&words[4], &words[5])],
             at_once: words[6].parse()?,
+            folders: Vec::new(),
         };
         let trees = Trees::new(base)?;
         for line in std::io::stdin().lines() {
@@ -29,14 +39,13 @@ fn main() -> anyhow::Result<()> {
     }
     if words[1] == "live" {
         // facts live STORE ROOT READER DATABASE FOLDER AT_ONCE: answers each line "file first last" of its input.
-        let reader = Reader {
-            program: words[4].as_str().into(),
-            database: words[5].as_str().into(),
+        let readers = Readers {
+            all: vec![cpp(&words[4], &words[5])],
             folder: words[6].as_str().into(),
+            built: words[3].as_str().into(),
             places: Places::new(words[7].parse()?),
         };
-        let facts =
-            Facts::open(Path::new(&words[2]), Path::new(&words[3]), Path::new(&words[3]), Some(reader))?;
+        let facts = Facts::open(Path::new(&words[2]), Path::new(&words[3]), Some(readers))?;
         println!("open in {:.1?}\n.", start.elapsed());
         for line in std::io::stdin().lines() {
             let line = line?;

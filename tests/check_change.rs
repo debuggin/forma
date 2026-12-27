@@ -2,7 +2,7 @@
 
 use forma::calls::TREES;
 use forma::facts::{
-    Base, Trees,
+    Base, Language, Reader, Trees,
     store::{Store, state},
 };
 use forma::tools::{call, tools};
@@ -45,9 +45,15 @@ fn a_change_names_the_caller_it_did_not_touch() {
     let base = Base {
         root: root.clone(),
         folder: stores.clone(),
-        program: "none".into(),
-        database: stores,
+        readers: vec![Reader {
+            language: Language::Cpp,
+            program: "none".into(),
+            database: Some(stores),
+            arguments: Vec::new(),
+            environment: Vec::new(),
+        }],
         at_once: 1,
+        folders: Vec::new(),
     };
     assert!(!tools().iter().any(|tool| tool.name == "check_change"), "without facts there is no such tool");
     assert!(TREES.set(Trees::new(base).unwrap()).is_ok());
@@ -56,10 +62,10 @@ fn a_change_names_the_caller_it_did_not_touch() {
         call("check_change", args.as_object().unwrap(), &AtomicBool::new(false))
             .map_err(|error| format!("{error:#}"))
     };
-    // The facts are of the edited file, so before the edit it is one that has changed; there is no reader to read it.
+    // The facts are of the edited file, so before the edit it is one that has changed; the reader that would read it is not there.
     let before = ask(json!({ "path": root })).unwrap();
     assert!(before.starts_with("changed: 0 functions, types and fields; 0 of them"), "{before}");
-    assert!(before.ends_with("not read yet: 1 source whose files have changed (a.cpp)\n"), "{before}");
+    assert!(before.contains("\nnot read as it is now: a.cpp: starting none: "), "{before}");
     std::fs::write(root.join("a.cpp"), edited).unwrap();
     assert_eq!(
         ask(json!({ "path": root.join("a.cpp") })).unwrap(),

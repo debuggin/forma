@@ -394,3 +394,9 @@ fn a_content_is_parsed_once_and_a_changed_one_anew() {
     let script = language(Path::new("a.lua")).unwrap();
     assert_eq!(*known(script, before.as_bytes()), holders(script, before.as_bytes()));
 }
+
+#[test]
+fn a_lua_text_that_looks_like_a_comment() {
+    let text = "local a = f(\"--[[\")\nfunction one()\n  return '--[[' .. \"\\n--[[ x\"\nend\n--[[ a\ncomment ]]\nfunction two()\nend\n";
+    assert_eq!(read("a.lua", text), ["one 2-4", "two 7-8"]);
+}

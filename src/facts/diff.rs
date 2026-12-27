@@ -92,12 +92,10 @@ impl Graph {
         for thing in &things {
             let uses = self.uses_of(*thing).iter();
             let places = uses.filter(|one| !functions.contains(&one.source) && !touched(one.file, one.line));
-            let name = &self.things[thing].name;
-            let name = name.rsplitn(3, "::").take(2).collect::<Vec<_>>();
-            let name = name.into_iter().rev().collect::<Vec<_>>().join("::");
+            let name = super::answer::last_two(&self.things[thing].name);
             open += usize::from(self.tell(
                 &mut out,
-                &name,
+                name,
                 "used",
                 places.map(|one| (one.source, one.file, one.line)).collect(),
             ));

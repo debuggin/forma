@@ -1,6 +1,7 @@
 //! Puts into few lines what a graph says of one function.
 
-use super::graph::{Edge, Function, Graph, Kind, NONE, Use, Way, Why};
+use super::graph::{Edge, Function, Graph, Kind, NONE, Open, Use, Way, Why};
+use super::language::Language;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -65,19 +66,22 @@ impl Graph {
 
     /// All functions of this name; the types and namespaces it stands in may be left out from the left.
     pub fn named(&self, name: &str) -> Vec<u32> {
-        let ends = format!("::{name}");
+        let ends = |whole: &str| {
+            let before = whole.strip_suffix(name);
+            before.is_some_and(|before| before.is_empty() || before.ends_with([':', '.']))
+        };
         let all = self.in_file.values().flatten().copied();
         let mut found: Vec<u32> = all
             .filter(|id| {
                 let it = &self.functions[*id as usize];
-                (it.name == name || it.name.ends_with(&ends)) && !it.flags.contains(['l', 'i'])
+                ends(&it.name) && !it.flags.contains(['l', 'i'])
             })
             .collect();
         found.sort_unstable();
         found
     }
 
-    fn number(&self, file: &Path) -> Option<u32> {
+    pub(super) fn number(&self, file: &Path) -> Option<u32> {
         let file = file.strip_prefix(&self.root).unwrap_or(file).to_string_lossy().replace('\\', "/");
         self.files.iter().position(|known| *known == file).map(|at| at as u32)
     }
@@ -101,15 +105,24 @@ impl Graph {
         let of = |way: Way| uses.iter().filter(move |one| one.way == way);
         self.used(&mut out, "built", of(Way::Builds));
         self.used(&mut out, "named", of(Way::Names));
-        let inside = format!("{}::", it.name);
+        // The name of a field after that of its type, when the field is written in the type itself.
+        let inside = |field: &'_ str| -> Option<usize> {
+            let rest = field.strip_prefix(it.name.as_str())?;
+            let own = rest.trim_start_matches([':', '.']);
+            (own.len() < rest.len() && parts(own).len() == 1).then_some(field.len() - own.len())
+        };
         let fields = self.things_in[&it.file].iter().filter(|field| {
             let field = &self.things[field];
             (it.line as usize..=last).contains(&(field.line as usize))
                 && !field.is_type
-                && field.name.strip_prefix(&inside).is_some_and(|rest| !rest.contains("::"))
+                && inside(&field.name).is_some()
         });
+        let name = |field: &u32| {
+            let whole = self.things[field].name.as_str();
+            &whole[inside(whole).unwrap_or_default()..]
+        };
         let mut fields: Vec<(&str, &[Use])> =
-            fields.map(|field| (&self.things[field].name[inside.len()..], self.uses_of(*field))).collect();
+            fields.map(|field| (name(field), self.uses_of(*field))).collect();
         let left = fields.len().saturating_sub(FIELDS);
         fields.truncate(FIELDS);
         for (name, uses) in fields {
@@ -137,7 +150,7 @@ impl Graph {
         if left > 0 {
             writeln!(out, " and {} more", number(left, "field")).unwrap();
         }
-        self.unseen_word(&mut out, word(&it.name), it.file, (it.line, last as u32), &HashSet::new());
+        self.unseen_word(&mut out, word(None, &it.name), it.file, (it.line, last as u32), &HashSet::new());
         out
     }
 
@@ -192,7 +205,7 @@ impl Graph {
             let caller = callers.entry((is_test(file), file, source.first, edge.source)).or_default();
             caller.lines.insert(edge.line);
             caller.how.insert(match edge.kind {
-                Kind::Names => " (takes its address)",
+                Kind::Names => self.named_only(function),
                 Kind::Lambda => " (it is written there)",
                 Kind::Virtual if how.is_empty() => " (virtual)",
                 _ => how,
@@ -215,7 +228,14 @@ impl Graph {
         if !library.is_empty() {
             writeln!(out, " also by {}", others(&library)).unwrap();
         }
+        // Of C++ nothing is told of what a library asks for; there a type is that of a pointer and not a method's name.
         let types = self.types.get(&function).map_or(&[][..], Vec::as_slice);
+        let for_others: BTreeSet<String> = match self.language_of(function) {
+            Some(Language::Cpp) | None => BTreeSet::new(),
+            // There the type says no more than that it is a value.
+            Some(Language::Python) => types.iter().filter(|name| !name.contains(' ')).cloned().collect(),
+            Some(_) => types.iter().cloned().collect(),
+        };
         let through: BTreeSet<String> = self
             .open
             .iter()
@@ -223,7 +243,18 @@ impl Graph {
             .map(|call| format!("{}:{}", self.files[call.file as usize], call.line))
             .collect();
         if !through.is_empty() {
-            writeln!(out, " may be called through a pointer of its type at {}", few(&through)).unwrap();
+            let how = match self.language_of(function) {
+                Some(Language::Python) => "it is also taken as a value, and may be the one that is called",
+                _ => "may be called through a pointer of its type",
+            };
+            writeln!(out, " {how} at {}", few(&through)).unwrap();
+        }
+        if !for_others.is_empty() {
+            let who = match self.language_of(function) {
+                Some(Language::Python) => "Python or code of others",
+                _ => "code of others",
+            };
+            writeln!(out, " {who} may call it as {}", few(&for_others)).unwrap();
         }
     }
 
@@ -273,7 +304,7 @@ impl Graph {
                 write!(out, " or what overrides it: {}{more}", names.join(", ")).unwrap();
             }
             if kinds.len() == 1 && kinds.contains(&Kind::Names) {
-                out.push_str(" (takes its address)");
+                out.push_str(self.named_only(function));
             }
             out.push('\n');
         }
@@ -292,19 +323,22 @@ impl Graph {
         let here = self.open.partition_point(|call| call.source < function);
         let mut told = BTreeSet::new();
         for call in self.open[here..].iter().take_while(|call| call.source == function) {
-            if !told.insert((call.pointer, &call.what)) || told.len() > PLACES {
-                continue;
-            }
-            if !call.pointer {
-                writeln!(
-                    out,
-                    " not settled: line {} calls {}, which depends on the template's types",
-                    call.line, call.what
-                )
-                .unwrap();
-                continue;
-            }
             let reached = self.of_type.get(&call.what).map_or(&[][..], Vec::as_slice);
+            let (language, pointer) = (self.language_of(function), call.pointer);
+            let ours = match language {
+                Some(Language::Cpp) | None => true,
+                // What a library's interface or function type leads to is ours only when a function of ours is told to fit.
+                _ if pointer => !reached.is_empty(),
+                _ => self.is_a_name(language, &call.what),
+            };
+            if !ours || !told.insert((call.pointer, &call.what)) || told.len() > PLACES {
+                continue;
+            }
+            if !pointer {
+                let why = unsettled(language);
+                writeln!(out, " not settled: line {} calls {}, {why}", call.line, call.what).unwrap();
+                continue;
+            }
             let names: BTreeSet<String> = reached.iter().map(|id| self.short(*id)).collect();
             let what = if names.is_empty() {
                 "what it holds is not known".to_string()
@@ -365,10 +399,11 @@ impl Graph {
     }
 
     fn not_known(&self, out: &mut String, function: u32, it: &Function) {
-        let word = word(&it.name);
+        let word = word(self.language(it.file), &it.name);
         let seen: HashSet<(u32, u32)> =
             self.callers(function).iter().map(|edge| (edge.file, edge.line)).collect();
-        let named = |call: &&super::graph::Open| !call.pointer && call.what == word;
+        let language = self.language_of(function);
+        let named = |call: &&Open| !call.pointer && call.what == word && self.language(call.file) == language;
         let templates: BTreeSet<String> = self
             .open
             .iter()
@@ -376,8 +411,12 @@ impl Graph {
             .map(|call| format!("{}:{}", self.files[call.file as usize], call.line))
             .collect();
         if !templates.is_empty() {
-            writeln!(out, "not settled: a template calls something named {word} at {}", few(&templates))
-                .unwrap();
+            let what = if language == Some(Language::Cpp) {
+                "a template calls something"
+            } else {
+                "something is called that is"
+            };
+            writeln!(out, "not settled: {what} named {word} at {}", few(&templates)).unwrap();
         }
         self.unseen_word(out, word, it.file, (it.first, it.last), &seen);
         let parts = self.skipped.get(&it.file).into_iter().flatten();
@@ -401,7 +440,8 @@ impl Graph {
     ) {
         let own = |file: u32, line: u32| file == home && (lines.0..=lines.1).contains(&line);
         let mut texts: BTreeMap<Why, BTreeSet<String>> = BTreeMap::new();
-        for (why, file, line) in self.unseen_places(word) {
+        let Some(language) = self.language(home) else { return };
+        for (why, file, line) in self.unseen_places(language, word) {
             if !own(file, line) && !seen.contains(&(file, line)) {
                 texts.entry(why).or_default().insert(format!("{}:{line}", self.files[file as usize]));
             }
@@ -411,6 +451,7 @@ impl Graph {
                 Why::NoReader => "files not read by any unit of this build",
                 Why::Errors => "files read only with errors",
                 Why::LeftOut => "lines this build leaves out",
+                Why::InScript => "scripts of the shell with Python in them",
             };
             writeln!(out, "not seen: {word} also stands in {why}: {}", few(&places)).unwrap();
         }
@@ -456,6 +497,27 @@ impl Graph {
         }
     }
 
+    /// Said of a place that takes a function as a value and does not call it.
+    fn named_only(&self, function: u32) -> &'static str {
+        match self.language_of(function) {
+            Some(Language::Cpp) | None => " (takes its address)",
+            Some(_) => " (names it without a call)",
+        }
+    }
+
+    fn language_of(&self, function: u32) -> Option<Language> {
+        self.language(self.functions[function as usize].file)
+    }
+
+    /// Whether any function of the language has this name.
+    fn is_a_name(&self, language: Option<Language>, name: &str) -> bool {
+        self.in_file
+            .iter()
+            .filter(|(file, _)| self.language(**file) == language)
+            .flat_map(|(_, functions)| functions)
+            .any(|id| word(language, &self.functions[*id as usize].name) == name)
+    }
+
     fn file_of(&self, function: u32) -> &str {
         let file = self.functions[function as usize].file;
         if file == NONE { "" } else { &self.files[file as usize] }
@@ -481,18 +543,40 @@ impl Graph {
             return "a lambda".to_string();
         }
         let name = it.name.replace("(anonymous namespace)::", "");
-        // Only the parts outside of <> and () count.
-        let (mut depth, mut cuts) = (0i32, Vec::new());
-        for (at, c) in name.char_indices() {
-            match c {
-                '<' | '(' => depth += 1,
-                '>' | ')' => depth -= 1,
-                ':' if depth == 0 && name[at..].starts_with("::") => cuts.push(at + 2),
-                _ => {}
+        last_two(&name).to_string()
+    }
+}
+
+/// Where the parts of a name begin, a type, a namespace or the name itself: after `::`, `.` or `:`. What stands in <> or
+/// () is within one part.
+fn parts(name: &str) -> Vec<usize> {
+    let (mut depth, mut begins) = (0i32, vec![0]);
+    let bytes = name.as_bytes();
+    for (at, c) in name.char_indices() {
+        match c {
+            '<' | '(' => depth += 1,
+            '>' | ')' => depth -= 1,
+            ':' | '.' if depth == 0 && at > 0 && !matches!(bytes.get(at + 1), None | Some(b':' | b'.')) => {
+                begins.push(at + 1);
             }
+            _ => {}
         }
-        let from = if cuts.len() >= 2 { cuts[cuts.len() - 2] } else { 0 };
-        name[from..].to_string()
+    }
+    begins
+}
+
+/// The name with the type it stands in.
+pub(super) fn last_two(name: &str) -> &str {
+    let begins = parts(name);
+    &name[begins[begins.len().saturating_sub(2)]..]
+}
+
+/// Why a call by a name alone has no target.
+fn unsettled(language: Option<Language>) -> &'static str {
+    match language {
+        Some(Language::Cpp) | None => "which depends on the template's types",
+        Some(Language::Lua | Language::Python) => "on a value that is only known when it runs",
+        Some(_) => "which the compiler has not understood",
     }
 }
 
@@ -506,9 +590,13 @@ fn closure(next: &std::collections::HashMap<u32, Vec<u32>>, from: u32) -> BTreeS
 }
 
 /// The bare name, as it is written where it is called.
-fn word(name: &str) -> &str {
-    let name = name.split(['<', '(']).next().unwrap_or(name);
-    name.rsplit("::").next().unwrap_or(name).trim_start_matches('~')
+fn word(language: Option<Language>, name: &str) -> &str {
+    // C# has a property's two functions as Name.get and Name.set; the word that is written is the property's.
+    let property = name.strip_suffix(".get").or_else(|| name.strip_suffix(".set"));
+    let name = property.filter(|_| language == Some(Language::CSharp)).unwrap_or(name);
+    let last = *parts(name).last().expect("a name has a part");
+    let last = name[last..].trim_start_matches('~');
+    last.split(['<', '(']).next().unwrap_or(last)
 }
 
 fn is_coroutine_part(name: &str) -> bool {
@@ -525,8 +613,14 @@ pub(super) fn others(names: &BTreeSet<&str>) -> String {
 }
 
 pub(super) fn is_test(file: &str) -> bool {
-    file.split('/')
-        .any(|part| part == "tests" || part == "test" || part.starts_with("test_") || part.contains("_test."))
+    file.split('/').any(|part| {
+        part == "tests"
+            || part == "test"
+            || part.starts_with("test_")
+            || part.contains("_test.")
+            || part.ends_with(".Tests")
+            || part.ends_with("Tests.cs")
+    })
 }
 
 /// The folder by which a place is counted.

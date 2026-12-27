@@ -161,11 +161,15 @@ fn a_function_of_one_name_in_two_programs() {
 fn without_a_reader_a_changed_file_is_named() {
     let tree = Tree::new(&[("a.cpp", "one")]);
     tree.take(&(tree.state("a.cpp") + &function("work", "a.cpp", 1, 1, "d") + "Z\ta.cpp\twhole\n"));
-    let facts = Facts::open(&tree.store(), &tree.root(), &tree.root(), None).unwrap();
+    let facts = Facts::open(&tree.store(), &tree.root(), None).unwrap();
     let answer = || facts.answer(&tree.root().join("a.cpp"), 1, 1).unwrap();
     assert_eq!(answer(), "called by nothing the compiler sees\n");
     std::fs::write(tree.root().join("a.cpp"), "other").unwrap();
-    assert!(answer().ends_with("not read yet: 1 source whose files have changed (a.cpp)\n"), "{}", answer());
+    assert!(
+        answer().ends_with("not read yet: 1 source whose files or reader have changed (a.cpp)\n"),
+        "{}",
+        answer()
+    );
 }
 
 #[test]
@@ -179,7 +183,7 @@ fn a_type_with_its_builders_and_fields() {
         + "R\tcpp|make\tcpp|T@size\twrites\ta.cpp\t2\nR\tcpp|make\tcpp|T@size\treads\ta.cpp\t3\n"
         + "Z\ta.cpp\twhole\n";
     tree.take(&told);
-    let facts = Facts::open(&tree.store(), &tree.root(), &tree.root(), None).unwrap();
+    let facts = Facts::open(&tree.store(), &tree.root(), None).unwrap();
     assert_eq!(
         facts.answer(&tree.root().join("a.h"), 1, 4).unwrap(),
         "built in 1 function:\n a.cpp:2 space::make\nnamed in 1 function:\n a.cpp:2 space::make\n \
@@ -214,6 +218,76 @@ fn a_diff_names_who_depends_on_it_untouched() {
          T::size is used by 1 function unchanged:\n b.cpp:7 space::far\n\
          not seen: changed, and no compiler has told of them: run.lua\n"
     );
+}
+
+#[test]
+fn each_language_in_its_own_words() {
+    let tree = Tree::new(&[("a.go", ""), ("b.go", "// get\nget()\n"), ("c.cs", "get()\n"), ("d.lua", "")]);
+    let told = tree.state("a.go")
+        + "F\tgo|x/deep.Box.get\ta.go\t1\t2\td\tdeep.Box.get\tfunc()\nI\tgo|x/deep.Box.get\tio.Reader.Read\n"
+        + "F\tgo|x/deep.use\ta.go\t4\t9\td\tdeep.use\tfunc()\n"
+        + "E\tgo|x/deep.use\tgo|x/deep.Box.get\tnames\ta.go\t5\t-\n"
+        + "P\tgo|x/deep.use\ta.go\t6\tio.Reader.Read\nP\tgo|x/deep.use\ta.go\t7\tio.Writer.Write\n"
+        + "Z\tgo.mod\twhole\n"
+        + &tree.state("d.lua")
+        + "F\tlua|d.lua|M:run\td.lua\t1\t3\td\tM:run\tfunction M:run()\n"
+        + "U\tlua|d.lua|M:run\td.lua\t2\trun\nU\tlua|d.lua|M:run\td.lua\t2\tsub\n"
+        + "Z\td.lua\twhole\n";
+    let graph = tree.take(&told);
+    let get = asked(&graph, "Box.get");
+    assert!(get.contains("a.go:5 deep.use (names it without a call)\n"), "{get}");
+    assert!(get.contains(" may be called through a pointer of its type at a.go:6\n"), "{get}");
+    assert!(get.contains(" code of others may call it as io.Reader.Read\n"), "{get}");
+    assert!(
+        get.contains("not seen: get also stands in files not read by any unit of this build: b.go:2\n"),
+        "{get}"
+    );
+    let user = asked(&graph, "use");
+    assert!(user.contains("line 6 calls through io.Reader.Read; it can hold Box.get\n"), "{user}");
+    assert!(!user.contains("Writer"), "nothing of ours fits it: {user}");
+    let run = asked(&graph, "M:run");
+    assert!(run.contains("line 2 calls run, on a value that is only known when it runs\n"), "{run}");
+    assert!(run.contains("not settled: something is called that is named run at d.lua:2\n"), "{run}");
+    assert!(!run.contains("calls sub"), "no function here is called so: {run}");
+}
+
+#[test]
+fn python_says_what_only_a_run_decides() {
+    let tree =
+        Tree::new(&[("a.py", ""), ("run.sh", "python - <<X\nimport a\na.work()\nX\n"), ("b.sh", "work\n")]);
+    let told = tree.state("a.py")
+        + "F\tpy|a.py|work\ta.py\t1\t2\td\ta.work\tdef work()\nI\tpy|a.py|work\ta value\n"
+        + "F\tpy|a.py|Box.__len__\ta.py\t4\t5\td\ta.Box.__len__\tdef __len__(self)\nI\tpy|a.py|Box.__len__\t__len__\n"
+        + "F\tpy|a.py|use\ta.py\t7\t9\td\ta.use\tdef use(what)\nP\tpy|a.py|use\ta.py\t8\ta value\n"
+        + "Z\ta.py\twhole\n";
+    let graph = tree.take(&told);
+    let work = asked(&graph, "a.work");
+    assert!(
+        work.contains(" it is also taken as a value, and may be the one that is called at a.py:8\n"),
+        "{work}"
+    );
+    assert!(
+        work.contains("not seen: work also stands in scripts of the shell with Python in them: run.sh:3\n"),
+        "{work}"
+    );
+    let user = asked(&graph, "a.use");
+    assert!(user.contains("not settled: line 8 calls through a value; it can hold a.work\n"), "{user}");
+    assert!(asked(&graph, "Box.__len__").contains(" Python or code of others may call it as __len__\n"));
+}
+
+#[test]
+fn a_function_no_reader_has_understood_says_so() {
+    let tree = Tree::new(&[("a.go", "a\nb\nc\nd\n"), ("b.go", "b\n"), ("c.go", "c\n")]);
+    let told = tree.state("a.go")
+        + "S\ta.go\t3\t4\nZ\tgo.mod\twhole\n"
+        + &tree.state("b.go")
+        + "Z\tb/go.mod\terrors\n";
+    let graph = tree.take(&told);
+    let why = |file: &str, first, last| graph.why_unknown(&tree.root().join(file), first, last);
+    assert_eq!(why("a.go", 1, 2), None);
+    assert_eq!(why("a.go", 4, 4), Some("this build leaves these lines out"));
+    assert_eq!(why("b.go", 1, 1), Some("the compiler found errors here and did not come to an end"));
+    assert_eq!(why("c.go", 1, 1), Some("this file is not read by any unit of this build"));
 }
 
 #[test]

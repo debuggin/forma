@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
 use axum::response::{IntoResponse, Response};
 use forma::calls::TREES;
-use forma::facts::{Base, Trees};
+use forma::facts::{Base, LANGUAGES, Language, Reader, Trees};
 use forma::tools::{INSTRUCTIONS, call, tools};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListToolsResult,
@@ -33,20 +33,76 @@ const LISTEN_VAR: &str = "FORMA_LISTEN";
 const LISTEN: &str = "127.0.0.1:8771";
 
 /// The tree that was built; facts are kept of it and of all other working trees of its repository. Without it there are
-/// none. With it go a folder for the facts, the C++ reader, and the folder of the build's compile_commands.json.
+/// none. With it goes a folder for the facts.
 const BUILT_VAR: &str = "FORMA_BUILT";
 const STORES_VAR: &str = "FORMA_STORES";
+/// The C++ reader and the folder of the build's compile_commands.json.
 const CPP_VAR: &str = "FORMA_CPP";
 const COMMANDS_VAR: &str = "FORMA_COMMANDS";
+/// A file that names the readers of the other languages; readers/README.md tells its form.
+const READERS_VAR: &str = "FORMA_READERS";
+/// Folders beside the tree that was built, with scripts that need no build, parted as those of PATH are.
+const FOLDERS_VAR: &str = "FORMA_FOLDERS";
 
 /// The facts these settings ask for.
 fn trees() -> Result<Option<Trees>> {
     let Some(root) = std::env::var_os(BUILT_VAR) else { return Ok(None) };
     let path = |name: &'static str| std::env::var_os(name).map(Into::into).context(name);
-    let (folder, program, database) = (path(STORES_VAR)?, path(CPP_VAR)?, path(COMMANDS_VAR)?);
+    let folder = path(STORES_VAR)?;
+    let mut readers = Vec::new();
+    // One of the two without the other is a mistake; without both C++ is not read.
+    if std::env::var_os(CPP_VAR).is_some() || std::env::var_os(COMMANDS_VAR).is_some() {
+        readers.push(Reader {
+            language: Language::Cpp,
+            program: path(CPP_VAR)?,
+            database: Some(path(COMMANDS_VAR)?),
+            arguments: Vec::new(),
+            environment: Vec::new(),
+        });
+    }
+    if let Some(file) = std::env::var_os(READERS_VAR) {
+        let text = std::fs::read(&file).with_context(|| format!("{READERS_VAR} {}", file.display()))?;
+        readers.extend(others(&text).with_context(|| format!("{READERS_VAR} {}", file.display()))?);
+    }
     // A reader takes a processor and up to 1.5 GB, and builds run beside it.
     let at_once = std::thread::available_parallelism().map_or(4, usize::from).div_ceil(2);
-    Trees::new(Base { root: root.into(), folder, program, database, at_once }).map(Some)
+    let folders = std::env::var_os(FOLDERS_VAR).unwrap_or_default();
+    let folders = std::env::split_paths(&folders).filter(|folder| !folder.as_os_str().is_empty()).collect();
+    Trees::new(Base { root: root.into(), folder, readers, at_once, folders }).map(Some)
+}
+
+/// The readers a settings file names: for each language its program, and with it, where it needs them, the folder of its
+/// commands, further arguments and what its environment has to have.
+fn others(text: &[u8]) -> Result<Vec<Reader>> {
+    let given: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(text)?;
+    let mut readers = Vec::new();
+    for (key, one) in &given {
+        let language =
+            LANGUAGES.into_iter().find(|language| language.key() == key && *language != Language::Cpp);
+        let language = language.with_context(|| format!("there is no reader called {key}"))?;
+        let one = one.as_object().with_context(|| format!("{key} is no object"))?;
+        let known = ["program", "commands", "arguments", "environment"];
+        if let Some(odd) = one.keys().find(|name| !known.contains(&name.as_str())) {
+            bail!("{key} has {odd}; there are {}", known.join(", "));
+        }
+        let text = |value: &serde_json::Value| value.as_str().map(String::from);
+        let program = one.get("program").and_then(text).with_context(|| format!("{key} has no program"))?;
+        let database = one.get("commands").and_then(text).map(Into::into);
+        if database.is_some() != language.has_database() {
+            bail!("{key} {} commands", if language.has_database() { "has no" } else { "goes by no" });
+        }
+        let arguments = one.get("arguments").and_then(|all| all.as_array()).into_iter().flatten();
+        let arguments =
+            arguments.map(|word| text(word).context("an argument is no text")).collect::<Result<_>>()?;
+        let environment = one.get("environment").and_then(|all| all.as_object()).into_iter().flatten();
+        let environment = environment
+            .map(|(name, value)| {
+                Ok((name.clone(), text(value).with_context(|| format!("{name} is no text"))?))
+            })
+            .collect::<Result<_>>()?;
+        readers.push(Reader { language, program: program.into(), database, arguments, environment });
+    }
+    Ok(readers)
 }
 
 #[derive(Clone)]
@@ -162,4 +218,29 @@ async fn told_to_stop() {
     }
     #[cfg(not(unix))]
     tokio::signal::ctrl_c().await.expect("the signal can be waited for");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_settings_file_names_readers() {
+        let text = br#"{"go": {"program": "/r/go", "environment": {"PATH": "/go/bin"}},
+            "csharp": {"program": "/r/cs", "commands": "/c", "arguments": ["--others", "lib"]}}"#;
+        let readers = others(text).unwrap();
+        assert_eq!((readers[0].language, readers[0].environment.len()), (Language::Go, 1));
+        assert_eq!((readers[1].language, readers[1].arguments.len()), (Language::CSharp, 2));
+        let wrong = [
+            (r#"{"perl": {}}"#, "there is no reader called perl"),
+            (r#"{"go": {}}"#, "go has no program"),
+            (r#"{"go": {"program": "x", "command": "y"}}"#, "go has command; there are"),
+            (r#"{"csharp": {"program": "x"}}"#, "csharp has no commands"),
+            (r#"{"lua": {"program": "x", "commands": "y"}}"#, "lua goes by no commands"),
+        ];
+        for (text, says) in wrong {
+            let error = format!("{:#}", others(text.as_bytes()).unwrap_err());
+            assert!(error.contains(says), "{error}");
+        }
+    }
 }

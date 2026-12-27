@@ -3,25 +3,33 @@
 
 use super::reader::DATABASE;
 use super::store::Store;
-use super::{Facts, Places, Reader};
+use super::{Facts, Language, Places, Reader, Readers};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// The tree that was built, by whose compile database all others are read, and the folder the facts are kept in.
+/// The tree that was built, by whose compile databases all others are read, and the folder the facts are kept in.
 pub struct Base {
     pub root: PathBuf,
     pub folder: PathBuf,
-    pub program: PathBuf,
-    pub database: PathBuf,
+    pub readers: Vec<Reader>,
     /// So many readers at once, for all trees together.
     pub at_once: usize,
+    /// Folders beside it whose code needs no build, as scripts: in git or not, and also where git ignores them.
+    pub folders: Vec<PathBuf>,
+}
+
+/// A folder that is named in the settings. Other working trees of its repository, if it is in one, begin with its facts.
+struct Home {
+    root: PathBuf,
+    repository: Option<PathBuf>,
 }
 
 pub struct Trees {
     base: Base,
-    repository: PathBuf,
+    /// The tree that was built comes first.
+    homes: Vec<Home>,
     places: Places,
     open: Mutex<HashMap<PathBuf, Arc<Facts>>>,
 }
@@ -30,28 +38,47 @@ impl Trees {
     pub fn new(mut base: Base) -> Result<Self> {
         base.root = plain(&base.root.canonicalize()?);
         std::fs::create_dir_all(&base.folder)?;
-        let repository =
+        let own =
             repository(&base.root).with_context(|| format!("{} is no git tree", base.root.display()))?;
+        let mut homes = vec![Home { root: base.root.clone(), repository: Some(own) }];
+        for folder in &base.folders {
+            let root = folder.canonicalize().with_context(|| folder.display().to_string())?;
+            let root = plain(&root);
+            // What only lies in a repository, and is not its root, has no other working trees.
+            let repository = root.join(".git").exists().then(|| repository(&root)).flatten();
+            homes.push(Home { root, repository });
+        }
         let places = Places::new(base.at_once);
-        Ok(Self { base, repository, places, open: Mutex::default() })
+        Ok(Self { base, homes, places, open: Mutex::default() })
     }
 
-    /// The facts on the tree a file is in. None when it is in no tree of this repository.
+    /// The facts on the tree or named folder a file is in. None when it is in none of them.
     pub fn of(&self, file: &Path) -> Result<Option<Arc<Facts>>> {
-        let Some(root) = file.ancestors().find(|folder| folder.join(".git").exists()) else {
-            return Ok(None);
-        };
-        let root = plain(&root.canonicalize()?);
+        let there = file.ancestors().find_map(|part| part.canonicalize().ok()).map(|part| plain(&part));
+        let Some(there) = there else { return Ok(None) };
+        let tree = there.ancestors().find(|folder| folder.join(".git").exists());
+        let within = self.homes.iter().filter(|home| there.starts_with(&home.root));
+        let nearest = within.max_by_key(|home| home.root.components().count());
+        // A working tree can stand in a folder of another one.
+        let nearest =
+            nearest.filter(|home| tree.is_none_or(|tree| tree == home.root || !tree.starts_with(&home.root)));
+        let root = nearest.map(|home| home.root.as_path()).or(tree);
+        let Some(root) = root.map(Path::to_path_buf) else { return Ok(None) };
         let mut open = self.open.lock().unwrap_or_else(|broken| broken.into_inner());
         if let Some(facts) = open.get(&root) {
             return Ok(Some(facts.clone()));
         }
-        if repository(&root).as_ref() != Some(&self.repository) {
-            return Ok(None);
-        }
-        let facts = Arc::new(self.begin(&root)?);
+        let home = nearest.or_else(|| {
+            let own = repository(&root)?;
+            self.homes.iter().find(|home| home.repository.as_ref() == Some(&own))
+        });
+        let Some(home) = home else { return Ok(None) };
+        let facts = Arc::new(self.begin(home, &root)?);
         // A tree that is gone takes its facts with it.
-        let gone: Vec<PathBuf> = open.keys().filter(|root| !root.join(".git").exists()).cloned().collect();
+        let is_gone = |root: &PathBuf| {
+            !root.exists() || !self.homes.iter().any(|home| home.root == *root) && !root.join(".git").exists()
+        };
+        let gone: Vec<PathBuf> = open.keys().filter(|root| is_gone(root)).cloned().collect();
         for root in gone {
             open.remove(&root);
         }
@@ -59,25 +86,47 @@ impl Trees {
         Ok(Some(facts))
     }
 
-    fn begin(&self, root: &Path) -> Result<Facts> {
-        let base = self.base.folder.join("base.db");
-        let is_base = root == self.base.root;
-        let name = root.to_string_lossy().replace(|c: char| !c.is_alphanumeric(), "_");
-        let folder = if is_base { self.base.folder.join("base") } else { self.base.folder.join(name) };
+    fn begin(&self, home: &Home, root: &Path) -> Result<Facts> {
+        let is_built = home.root == self.base.root;
+        let is_base = root == home.root;
+        let named = |root: &Path| {
+            let name = root.to_string_lossy().replace(|c: char| !c.is_alphanumeric(), "_");
+            self.base.folder.join(name)
+        };
+        let folder = if is_built && is_base { self.base.folder.join("base") } else { named(root) };
         std::fs::create_dir_all(&folder)?;
-        let store = if is_base { base } else { folder.join("facts.db") };
+        let base =
+            if is_built { self.base.folder.join("base.db") } else { named(&home.root).join("facts.db") };
+        let store = if is_base { base.clone() } else { folder.join("facts.db") };
         if !is_base {
-            if !store.exists() {
-                Store::open(&self.base.folder.join("base.db"))?.copy(&store)?;
+            // Also one that is older than the base: when a reader has been replaced, only the base has to be read again.
+            let now: Vec<(Language, Option<String>)> =
+                self.base.readers.iter().map(|reader| (reader.language, reader.identity())).collect();
+            let is_now = |unit: &str, reader: &str| {
+                let language = Language::of_unit(unit);
+                now.iter().any(|(one, now)| Some(*one) == language && now.as_deref() == Some(reader))
+            };
+            if let Some(folder) = base.parent() {
+                std::fs::create_dir_all(folder)?;
             }
-            let text = std::fs::read_to_string(self.base.database.join(DATABASE))
-                .with_context(|| format!("reading {} in {}", DATABASE, self.base.database.display()))?;
-            std::fs::write(folder.join(DATABASE), moved(&text, &self.base.root, root)?)?;
+            if !store.exists() || Store::count(&store, is_now)? < Store::count(&base, is_now)? {
+                Store::open(&base)?.copy(&store)?;
+            }
         }
-        let database = if is_base { self.base.database.clone() } else { folder.clone() };
-        let reader =
-            Reader { program: self.base.program.clone(), database, folder, places: self.places.clone() };
-        Facts::open(&store, root, &self.base.root, Some(reader))
+        let mut readers = self.base.readers.clone();
+        // Only one tree was built.
+        readers.retain(|reader| is_built || reader.language.needs_no_build());
+        for reader in readers.iter_mut().filter(|_| !is_base) {
+            let Some(database) = &reader.database else { continue };
+            let text = std::fs::read_to_string(database.join(DATABASE))
+                .with_context(|| format!("reading {} in {}", DATABASE, database.display()))?;
+            let own = folder.join(reader.language.key());
+            std::fs::create_dir_all(&own)?;
+            std::fs::write(own.join(DATABASE), moved(&text, &self.base.root, root)?)?;
+            reader.database = Some(own);
+        }
+        let (built, places) = (home.root.clone(), self.places.clone());
+        Facts::open(&store, root, Some(Readers { all: readers, folder, built, places }))
     }
 }
 

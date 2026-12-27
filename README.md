@@ -57,6 +57,8 @@ C compiler, on Windows, Linux or macOS.
 | `src/find.rs` | Finds the hits, with the parts of ripgrep and ast-grep |
 | `src/holders/` | Reads what the lines of a file stand in, and where each part ends |
 | `src/show.rs` | Writes the answer |
-| `src/calls.rs` | The place where callers and callees come in; there are none yet |
+| `src/calls.rs` | The place where callers and callees come in |
+| `src/facts/` | Keeps who calls whom for each working tree, and answers from it |
+| `readers/` | The programs that tell it, one for each language; `readers/README.md` says how to build and name them |
 | `src/tools.rs` | What an agent reads about the tools, and their arguments |
 | `src/main.rs` | The server |

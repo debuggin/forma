@@ -1,14 +1,16 @@
-//! Has units read by the program of their language, in a thread of its own that also keeps the store.
+//! Has units read by the programs of their languages, in a thread of its own that also keeps the store.
 
 use super::files::Stale;
 use super::graph::Graph;
+use super::language::{Language, Reader};
 use super::places::{Claim, Ours, Place, Places, Reading, tie};
 use super::store::Store;
-use super::{Shared, Unread};
+use super::{Failed, Shared, Unread};
 use anyhow::{Context, Result, anyhow, bail};
+use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
@@ -21,17 +23,19 @@ pub(super) const DATABASE: &str = "compile_commands.json";
 
 pub(super) type Order = Vec<Stale>;
 
-/// The program that reads C++, and the folder with the compile database it reads by.
-pub struct Reader {
-    pub program: PathBuf,
-    pub database: PathBuf,
-    /// For what it writes until it is taken into the store.
+/// The readers of the languages of one tree.
+pub struct Readers {
+    pub all: Vec<Reader>,
+    /// For what they write until it is taken into the store.
     pub folder: PathBuf,
+    /// The tree whose build made the files that are not in git.
+    pub built: PathBuf,
     pub places: Places,
 }
 
 /// One running program with the units it reads.
 struct Running {
+    language: Language,
     child: Child,
     out: PathBuf,
     units: Vec<Open>,
@@ -51,9 +55,10 @@ impl Open {
 }
 
 impl Reader {
-    /// The sources in the tree that the compile database names.
-    pub(super) fn units(&self, root: &Path) -> Result<Vec<String>> {
-        let path = self.database.join(DATABASE);
+    /// The units its compile database names. None when it has no database.
+    pub(super) fn listed(&self, root: &Path) -> Result<Option<Vec<String>>> {
+        let Some(database) = &self.database else { return Ok(None) };
+        let path = database.join(DATABASE);
         let text = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         let commands: Vec<serde_json::Value> = serde_json::from_slice(&text)?;
         let root = root.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_string() + "/";
@@ -65,9 +70,11 @@ impl Reader {
             .collect();
         units.sort();
         units.dedup();
-        Ok(units)
+        Ok(Some(units))
     }
+}
 
+impl Readers {
     pub(super) fn serve(&self, mut store: Store, shared: &Shared, orders: &Receiver<Order>) {
         let mut open: Vec<Open> = Vec::new();
         let mut running: Vec<Running> = Vec::new();
@@ -86,7 +93,7 @@ impl Reader {
             }
             new.extend(orders.try_iter().flatten());
             for unit in new {
-                if unit.is_gone() {
+                if unit.is_gone {
                     match store.forget(&unit.unit) {
                         Ok(()) => read.push(unit),
                         Err(error) => failed(shared, &[&unit], &error),
@@ -100,13 +107,22 @@ impl Reader {
                 }
             }
             open.sort_by_key(|one| !one.is_urgent());
-            // One program for each unit: a place is soon free again for what an answer waits for.
             while let Some(place) = open.first().and_then(|one| self.places.take(one.is_urgent())) {
-                let one = open.remove(0);
+                let (language, is_urgent) = (open[0].unit.language, open[0].is_urgent());
+                let mut units = Vec::new();
+                let mut at = 0;
+                while at < open.len() {
+                    let is_with = units.is_empty() || language.reads_many(is_urgent);
+                    if is_with && open[at].unit.language == language {
+                        units.push(open.remove(at));
+                    } else {
+                        at += 1;
+                    }
+                }
                 count += 1;
-                match self.start(&shared.root, count, &one.unit) {
-                    Ok((child, out)) => running.push(Running { child, out, units: vec![one], _place: place }),
-                    Err(error) => give_up(shared, &[one], &error),
+                match self.start(&shared.root, count, &units) {
+                    Ok((child, out)) => running.push(Running { language, child, out, units, _place: place }),
+                    Err(error) => give_up(shared, &units, &error),
                 }
             }
             let mut done = Vec::new();
@@ -121,7 +137,7 @@ impl Reader {
             elsewhere.retain(|(unit, reading)| {
                 let taken = match reading.told() {
                     None => return true,
-                    Some(Ok(lines)) => store.take(lines.as_slice()).map(|_| ()),
+                    Some(Ok(lines)) => store.take_from(&unit.reader, lines.as_slice()).map(|_| ()),
                     Some(Err(why)) => Err(anyhow!("{why}")),
                 };
                 match taken {
@@ -155,7 +171,7 @@ impl Reader {
                     let mut unread = lock(shared);
                     for unit in read {
                         unread.waiting.remove(&unit.unit);
-                        unread.failed.retain(|(name, _)| *name != unit.unit);
+                        unread.failed.retain(|one| one.unit != unit.unit);
                     }
                     shared.read.notify_all();
                 }
@@ -164,22 +180,21 @@ impl Reader {
         }
     }
 
-    fn start(&self, root: &Path, count: usize, unit: &Stale) -> Result<(Child, PathBuf)> {
+    fn start(&self, root: &Path, count: usize, units: &[Open]) -> Result<(Child, PathBuf)> {
         let own = std::process::id();
         let list = self.folder.join(format!("{own}.{count}.list"));
         let out = self.folder.join(format!("{own}.{count}.tsv"));
-        std::fs::write(&list, format!("{}\n", unit.unit))?;
-        let mut root = root.to_string_lossy().replace('\\', "/");
-        if !root.ends_with('/') {
-            root.push('/');
-        }
-        let mut command = Command::new(&self.program);
-        command.arg(&self.database).arg(root).arg(&out).arg("these").arg(&list);
+        let names: String = units.iter().map(|one| one.unit.unit.clone() + "\n").collect();
+        std::fs::write(&list, names)?;
+        let language = units[0].unit.language;
+        let reader = self.all.iter().find(|reader| reader.language == language);
+        let reader = reader.with_context(|| format!("no reader for {}", language.name()))?;
+        let mut command = reader.command(root, &self.built, &list, &out);
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(File::create(out.with_extension("err"))?);
         tie(&mut command);
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // no window
-        let child = command.spawn().with_context(|| format!("starting {}", self.program.display()))?;
+        let child = command.spawn().with_context(|| format!("starting {}", reader.program.display()))?;
         Ok((child, out))
     }
 }
@@ -189,21 +204,43 @@ impl Running {
         let ended = self.child.wait()?;
         if !ended.success() {
             let said = std::fs::read_to_string(self.out.with_extension("err")).unwrap_or_default();
-            bail!("the reader ended with {ended} and said: {}", said.trim());
+            let said = said.trim();
+            let said = if said.is_empty() { format!("it ended with {ended}") } else { said.to_string() };
+            bail!("the reader of {} says: {said}", self.language.name());
         }
         let lines = std::fs::read(&self.out)?;
-        let taken = store.take(lines.as_slice())?;
+        let taken = store.take_from(&self.units[0].unit.reader, lines.as_slice())?;
         if taken != self.units.len() {
             bail!("the reader told of {taken} units and not of {}", self.units.len());
         }
-        for ours in self.units.iter().filter_map(|one| one.ours.as_ref()) {
-            ours.tell(|| Ok(lines.clone()));
+        let mut each = by_unit(&lines);
+        for (one, ours) in self.units.iter().filter_map(|one| Some((one, one.ours.as_ref()?))) {
+            ours.tell(|| {
+                each.remove(one.unit.unit.as_str())
+                    .map(<[u8]>::to_vec)
+                    .ok_or_else(|| "nothing was told of it".into())
+            });
         }
         std::fs::remove_file(&self.out)?;
         std::fs::remove_file(self.out.with_extension("list"))?;
         std::fs::remove_file(self.out.with_extension("err"))?;
         Ok(())
     }
+}
+
+/// What a reader wrote, for each unit: its last line names it.
+fn by_unit(lines: &[u8]) -> HashMap<&str, &[u8]> {
+    let (mut found, mut from, mut at) = (HashMap::new(), 0, 0);
+    for line in lines.split_inclusive(|byte| *byte == b'\n') {
+        at += line.len();
+        if let Some(unit) =
+            line.strip_prefix(b"Z\t").and_then(|rest| rest.split(|byte| *byte == b'\t').next())
+        {
+            found.insert(std::str::from_utf8(unit).unwrap_or_default(), &lines[from..at]);
+            from = at;
+        }
+    }
+    found
 }
 
 fn lock(shared: &Shared) -> MutexGuard<'_, Unread> {
@@ -218,14 +255,16 @@ fn give_up(shared: &Shared, units: &[Open], error: &anyhow::Error) {
     failed(shared, &units.iter().map(|one| &one.unit).collect::<Vec<_>>(), error);
 }
 
-/// They stay unread until their files change again; the answers name them.
+/// They stay unread until something of them changes; the answers name them with the reason.
 fn failed(shared: &Shared, units: &[&Stale], error: &anyhow::Error) {
     let names: Vec<&str> = units.iter().map(|unit| unit.unit.as_str()).collect();
     tracing::error!("not read: {}: {error:#}", names.join(", "));
     let mut unread = lock(shared);
     for unit in units {
         unread.waiting.remove(&unit.unit);
-        unread.failed.push((unit.unit.clone(), unit.state.clone()));
+        unread.failed.retain(|one| one.unit != unit.unit);
+        let why = format!("{error:#}").lines().next().unwrap_or_default().to_string();
+        unread.failed.push(Failed { unit: unit.unit.clone(), state: unit.state.clone(), why });
     }
     shared.read.notify_all();
 }

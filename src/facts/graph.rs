@@ -1,5 +1,6 @@
 //! All functions and their calls in memory, made from the store. It never changes: after a reading a new one is made.
 
+use super::language::Language;
 use super::store::Store;
 use anyhow::Result;
 use rayon::prelude::*;
@@ -91,10 +92,14 @@ pub(super) enum Why {
     NoReader,
     Errors,
     LeftOut,
+    /// A script of the shell with code of Python in it.
+    InScript,
 }
 
 pub(super) struct Unit {
     pub path: String,
+    /// Which reader has read it, by its identity.
+    pub reader: String,
     /// How many files it reads.
     pub reads: usize,
 }
@@ -244,12 +249,16 @@ impl Graph {
             add(&mut skipped, row.get(0)?, (row.get(1)?, row.get(2)?));
         }
         let mut units: Vec<Unit> = Vec::new();
-        let mut find = conn.prepare("SELECT id, path FROM units")?;
+        let mut find = conn.prepare("SELECT id, path, reader FROM units")?;
         let mut rows = find.query([])?;
         while let Some(row) = rows.next()? {
             let id = row.get::<_, usize>(0)?;
-            units.resize_with(units.len().max(id + 1), || Unit { path: String::new(), reads: 0 });
-            units[id].path = row.get(1)?;
+            units.resize_with(units.len().max(id + 1), || Unit {
+                path: String::new(),
+                reader: String::new(),
+                reads: 0,
+            });
+            (units[id].path, units[id].reader) = (row.get(1)?, row.get(2)?);
         }
         let mut reads: HashMap<u32, Vec<(String, Vec<u32>)>> = HashMap::new();
         let mut find = conn.prepare("SELECT unit, file, sha256 FROM reads")?;
@@ -311,11 +320,15 @@ impl Graph {
         let mut unseen = Vec::new();
         for entry in ignore::WalkBuilder::new(&self.root).hidden(false).build().flatten() {
             let path = entry.path();
-            let Some(relative) = path.strip_prefix(&self.root).ok().filter(|_| is_source(path)) else {
+            let is_script = Language::is_script(path);
+            let Some(relative) =
+                path.strip_prefix(&self.root).ok().filter(|_| is_script || Language::of(path).is_some())
+            else {
                 continue;
             };
             let relative = relative.to_string_lossy().replace('\\', "/");
             let why = match whole.get(&relative) {
+                None if is_script => Why::InScript,
                 None => Why::NoReader,
                 Some(false) => Why::Errors,
                 Some(true) if known.get(&relative).is_some_and(|file| self.skipped.contains_key(file)) => {
@@ -331,15 +344,33 @@ impl Graph {
             unseen.push((file, why, entry.into_path()));
         }
         let read = unseen.into_par_iter().filter_map(|(file, why, path)| {
-            let text = std::fs::read(path).ok()?;
-            Some(Unseen { file, why, text: String::from_utf8_lossy(&text).into_owned() })
+            let text = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
+            (why != Why::InScript || text.contains("python")).then_some(Unseen { file, why, text })
         });
         self.unseen = read.collect();
         Ok(())
     }
 
-    /// The lines of unseen text where this word stands outside of a comment.
-    pub(super) fn unseen_places(&self, word: &str) -> Vec<(Why, u32, u32)> {
+    /// Why nothing is known of these lines: no reader has understood them.
+    pub fn why_unknown(&self, file: &Path, first: usize, last: usize) -> Option<&'static str> {
+        let file = self.number(file)?;
+        let why = self.unseen.iter().find(|unseen| unseen.file == file)?.why;
+        let meets = |(from, to): &(u32, u32)| *from as usize <= last && first <= *to as usize;
+        Some(match why {
+            Why::NoReader => "this file is not read by any unit of this build",
+            Why::Errors => "the compiler found errors here and did not come to an end",
+            Why::LeftOut if self.skipped.get(&file)?.iter().any(meets) => "this build leaves these lines out",
+            Why::LeftOut | Why::InScript => return None,
+        })
+    }
+
+    /// Whose code a file has.
+    pub(super) fn language(&self, file: u32) -> Option<Language> {
+        Language::of(Path::new(self.files.get(file as usize)?))
+    }
+
+    /// The lines of unseen text of one language where this word stands outside of a comment.
+    pub(super) fn unseen_places(&self, language: Language, word: &str) -> Vec<(Why, u32, u32)> {
         let part = |c: char| c.is_alphanumeric() || c == '_';
         let in_file = |unseen: &Unseen| {
             let (text, mut places) = (&unseen.text, Vec::new());
@@ -355,13 +386,22 @@ impl Graph {
                     let mut parts = self.skipped.get(&unseen.file).into_iter().flatten();
                     parts.any(|(first, last)| (*first..=*last).contains(&line))
                 };
-                if !text[begins..at].contains("//") && (unseen.why != Why::LeftOut || left_out()) {
+                if !text[begins..at].contains(language.comment())
+                    && (unseen.why != Why::LeftOut || left_out())
+                {
                     places.push((unseen.why, unseen.file, line));
                 }
             }
             places
         };
-        if word.is_empty() { Vec::new() } else { self.unseen.par_iter().flat_map_iter(in_file).collect() }
+        if word.is_empty() {
+            return Vec::new();
+        }
+        let ours = |unseen: &&Unseen| match unseen.why {
+            Why::InScript => language == Language::Python,
+            _ => self.language(unseen.file) == Some(language),
+        };
+        self.unseen.par_iter().filter(ours).flat_map_iter(in_file).collect()
     }
 
     pub(super) fn callers(&self, function: u32) -> &[Edge] {
@@ -441,12 +481,6 @@ fn things(
     uses.dedup();
     things.retain(|id, _| !named.contains_key(id));
     Ok((things, uses))
-}
-
-/// A file of a language that has a reader.
-pub(super) fn is_source(path: &Path) -> bool {
-    let ends = ["c", "cc", "cpp", "cxx", "h", "hh", "hpp", "inl"];
-    path.extension().and_then(|end| end.to_str()).is_some_and(|end| ends.contains(&end))
 }
 
 fn put<T: Clone>(all: &mut Vec<T>, id: u32, value: T, empty: T) {

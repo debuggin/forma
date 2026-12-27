@@ -1,7 +1,7 @@
 //! Many agents in as many working trees: how many readers run at once, how often one content is read, and what is left
 //! of them when the server is killed. This program is its own reader and its own server, so it runs on every system.
 
-use forma::facts::{Base, Facts, Trees, store::state};
+use forma::facts::{Base, Facts, Language, Reader, Trees, store::state};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Barrier};
@@ -116,9 +116,15 @@ impl World {
         Trees::new(Base {
             root: self.tree(0),
             folder: self.folder.join("stores"),
-            program: std::env::current_exe().unwrap(),
-            database: self.folder.join("stores"),
+            readers: vec![Reader {
+                language: Language::Cpp,
+                program: std::env::current_exe().unwrap(),
+                database: Some(self.folder.join("stores")),
+                arguments: Vec::new(),
+                environment: Vec::new(),
+            }],
             at_once: AT_ONCE,
+            folders: Vec::new(),
         })
         .unwrap()
     }

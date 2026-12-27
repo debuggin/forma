@@ -10,10 +10,10 @@ use std::io::BufRead;
 use std::path::Path;
 
 /// Raised when the tables change. The facts can be read anew at any time, so an older store is made afresh.
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 
 const TABLES: &str = "
-CREATE TABLE units(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, whole INTEGER NOT NULL) STRICT;
+CREATE TABLE units(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, whole INTEGER NOT NULL, reader TEXT NOT NULL) STRICT;
 CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE) STRICT;
 CREATE TABLE reads(unit INTEGER NOT NULL, file INTEGER NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY(unit, file)) STRICT, WITHOUT ROWID;
 CREATE INDEX reads_of_file ON reads(file);
@@ -69,23 +69,52 @@ struct Unit {
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
+        Self::remove_if(path, |version| version != 0 && version != VERSION)?;
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         // The facts can be read anew, so a lost last write costs time and nothing else.
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA cache_size=-65536; PRAGMA temp_store=MEMORY;")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version == 0 {
             conn.execute_batch(&format!("BEGIN; {TABLES} PRAGMA user_version = {VERSION}; COMMIT;"))?;
-        } else if version != VERSION {
-            bail!(
-                "{} has tables of version {version}, this program needs {VERSION}: delete it, it is made anew",
-                path.display()
-            );
         }
         Ok(Self { conn })
     }
 
+    /// Deletes a store whose tables have such a version.
+    fn remove_if(path: &Path, wrong: impl Fn(i64) -> bool) -> Result<()> {
+        if !path.exists() {
+            return Ok(());
+        }
+        let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        drop(conn);
+        if wrong(version) {
+            for end in ["", "-wal", "-shm"] {
+                let part = std::path::PathBuf::from(format!("{}{end}", path.display()));
+                if part.exists() {
+                    std::fs::remove_file(&part).with_context(|| format!("deleting {}", part.display()))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// How many units the readers there are now have read; `is_now` says it of a unit and its reader.
+    pub(super) fn count(path: &Path, is_now: impl Fn(&str, &str) -> bool) -> Result<usize> {
+        let store = Self::open(path)?;
+        let mut find = store.conn.prepare("SELECT path, reader FROM units")?;
+        let units = find.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let units: Vec<(String, String)> = units.collect::<Result<_, _>>()?;
+        Ok(units.iter().filter(|(unit, reader)| is_now(unit, reader)).count())
+    }
+
     /// Takes in what a reader wrote: each unit's facts take the place of those it told before. Returns how many units.
     pub fn take(&mut self, lines: impl BufRead) -> Result<usize> {
+        self.take_from("", lines)
+    }
+
+    /// The same, and keeps which reader it was.
+    pub(super) fn take_from(&mut self, reader: &str, lines: impl BufRead) -> Result<usize> {
         let mut unit = Unit::default();
         let mut count = 0;
         let mut names = Names::default();
@@ -105,7 +134,7 @@ impl Store {
                     continue;
                 }
                 ["Z", path, state] => {
-                    std::mem::take(&mut unit).keep(&tx, &mut names, path, state == "whole")?;
+                    std::mem::take(&mut unit).keep(&tx, &mut names, path, reader, state == "whole")?;
                     count += 1;
                     if count % 50 == 0 {
                         tx.commit()?;
@@ -123,6 +152,8 @@ impl Store {
 
     /// Writes all facts into a new file.
     pub fn copy(&self, to: &Path) -> Result<()> {
+        // What was written beside an earlier one would be taken for the new one's.
+        Self::remove_if(to, |_| true)?;
         let part = to.with_extension("part");
         if part.exists() {
             std::fs::remove_file(&part)?;
@@ -134,7 +165,7 @@ impl Store {
     /// A source that is gone takes with it what only it told.
     pub fn forget(&mut self, unit: &str) -> Result<()> {
         let tx = self.conn.transaction()?;
-        Unit::default().keep(&tx, &mut Names::default(), unit, false)?;
+        Unit::default().keep(&tx, &mut Names::default(), unit, "", false)?;
         tx.execute("DELETE FROM units WHERE path = ?1", [unit])?;
         Ok(tx.commit()?)
     }
@@ -180,10 +211,10 @@ fn number(
 }
 
 impl Unit {
-    fn keep(self, tx: &Transaction, names: &mut Names, path: &str, whole: bool) -> Result<()> {
+    fn keep(self, tx: &Transaction, names: &mut Names, path: &str, reader: &str, whole: bool) -> Result<()> {
         let unit: i64 = tx
-            .prepare_cached("INSERT INTO units(path, whole) VALUES (?1, ?2) ON CONFLICT(path) DO UPDATE SET whole = ?2 RETURNING id")?
-            .query_row(params![path, whole], |row| row.get(0))?;
+            .prepare_cached("INSERT INTO units(path, whole, reader) VALUES (?1, ?2, ?3) ON CONFLICT(path) DO UPDATE SET whole = ?2, reader = ?3 RETURNING id")?
+            .query_row(params![path, whole, reader], |row| row.get(0))?;
         let mut before: Vec<i64> = tx
             .prepare_cached("SELECT piece FROM holds WHERE unit = ?1")?
             .query_map([unit], |row| row.get(0))?

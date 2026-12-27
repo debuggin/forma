@@ -8,19 +8,21 @@ mod answer;
 mod diff;
 mod files;
 mod graph;
+mod language;
 mod places;
 mod reader;
 pub mod store;
 mod trees;
 
 pub use graph::Graph;
+pub use language::{LANGUAGES, Language, Reader};
 pub use places::Places;
-pub use reader::Reader;
+pub use reader::Readers;
 pub use trees::{Base, Trees};
 
 use anyhow::Result;
 use files::Files;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
@@ -33,10 +35,10 @@ const PATIENCE: Duration = Duration::from_secs(20);
 pub struct Facts {
     shared: Arc<Shared>,
     files: Mutex<Files>,
-    /// The tree whose build made the headers that are not in git.
+    /// The tree whose build made the files that are not in git.
     built: PathBuf,
-    /// The sources the compile database names.
-    units: Vec<String>,
+    /// The readers there are, each with the units its compile database names, when it goes by one.
+    readers: Vec<(Reader, Option<Vec<String>>)>,
     reader: Option<Sender<reader::Order>>,
 }
 
@@ -52,14 +54,19 @@ struct Shared {
 struct Unread {
     /// Units that are being read or wait for it.
     waiting: BTreeSet<String>,
-    /// Units the reader could not read in the state they have, with that state.
-    failed: Vec<(String, String)>,
+    failed: Vec<Failed>,
+}
+
+/// A unit that could not be read in the state it has.
+struct Failed {
+    unit: String,
+    state: String,
+    why: String,
 }
 
 impl Facts {
-    /// The facts on the tree at `root`, kept in the file `store`; `built` is the tree that has the headers a build
-    /// makes, most often the same. Without a reader a changed file is only named.
-    pub fn open(store: &Path, root: &Path, built: &Path, reader: Option<Reader>) -> Result<Self> {
+    /// The facts on the tree at `root`, kept in the file `store`. Without readers a changed file is only named.
+    pub fn open(store: &Path, root: &Path, readers: Option<Readers>) -> Result<Self> {
         let store = Store::open(store)?;
         let shared = Arc::new(Shared {
             root: root.to_path_buf(),
@@ -67,35 +74,42 @@ impl Facts {
             unread: Mutex::default(),
             read: Condvar::new(),
         });
-        let units = reader.as_ref().map(|reader| reader.units(root)).transpose()?.unwrap_or_default();
-        let reader = reader.map(|reader| {
+        let built = readers.as_ref().map_or(root, |readers| &readers.built).to_path_buf();
+        let all = readers.iter().flat_map(|readers| &readers.all);
+        let all = all.map(|one| Ok((one.clone(), one.listed(root)?))).collect::<Result<_>>()?;
+        let reader = readers.map(|readers| {
             let (order, orders) = channel();
             let shared = shared.clone();
             std::thread::Builder::new()
                 .name("facts".into())
-                .spawn(move || reader.serve(store, &shared, &orders))
+                .spawn(move || readers.serve(store, &shared, &orders))
                 .map(|_| order)
         });
-        Ok(Self {
-            shared,
-            files: Mutex::default(),
-            built: built.to_path_buf(),
-            units,
-            reader: reader.transpose()?,
-        })
+        Ok(Self { shared, files: Mutex::default(), built, readers: all, reader: reader.transpose()? })
     }
 
     /// Of the function written in these lines of a file: who calls it, what it calls, how far a change reaches and what
     /// of that is not known. Of a type: who builds and names it, and where its fields are written and read. Nothing
-    /// when no compiler has told of either there.
+    /// when no compiler has told of either there, but for why it could not.
     pub fn answer(&self, file: &Path, first: usize, last: usize) -> Option<String> {
-        let changed = self.renew();
+        let language = Language::of(file)?;
+        if self.reader.is_some() && !self.readers.iter().any(|(known, _)| known.language == language) {
+            return Some(format!(
+                "callers and callees are not known: no reader for {} is set up\n",
+                language.name()
+            ));
+        }
+        let changed = self.renew(&|one| one == language);
         let graph = self.graph();
         let function = graph.function_at(file, first, last).map(|function| graph.answer(function));
         let answer =
             function.or_else(|| graph.type_at(file, first, last).map(|id| graph.answer_type(id, last)));
         match (answer, changed) {
             (Some(answer), Some(changed)) => Some(answer + &changed),
+            (None, None) => {
+                let why = graph.why_unknown(file, first, last)?;
+                Some(format!("callers and callees are not known: {why}\n"))
+            }
             (answer, changed) => answer.or(changed),
         }
     }
@@ -103,13 +117,13 @@ impl Facts {
     /// Which functions, types and fields a diff in git's form has changed that are used where it has changed nothing. The
     /// diff has to lead to the files as they are now.
     pub fn untouched(&self, diff: &str) -> String {
-        let changed = self.renew();
+        let changed = self.renew(&|_| true);
         self.graph().untouched(diff) + &changed.unwrap_or_default()
     }
 
     /// For each line of a file the name of the innermost function it stands in.
     pub fn functions_at(&self, file: &Path, lines: &[usize]) -> Vec<Option<String>> {
-        self.renew();
+        self.renew(&|language| Some(language) == Language::of(file));
         let graph = self.graph();
         graph
             .functions_at(file, lines)
@@ -127,15 +141,22 @@ impl Facts {
         self.shared.graph.read().unwrap_or_else(|broken| broken.into_inner()).clone()
     }
 
-    /// Has read anew what has changed, and says what of it is not read yet.
-    fn renew(&self) -> Option<String> {
+    /// Has read anew what has changed, and says what of it is not read yet in the languages that are asked for. Only for
+    /// these an answer waits.
+    fn renew(&self, asked: &dyn Fn(Language) -> bool) -> Option<String> {
         let shared = &self.shared;
         let (stale, mut unread) = loop {
             let graph = self.graph();
             let stale = {
                 let mut files = self.files.lock().unwrap_or_else(|broken| broken.into_inner());
                 files.look(&shared.root, &self.built, &graph);
-                files.stale(&graph, &self.units)
+                let readable = |(reader, listed): &(Reader, Option<Vec<String>>)| {
+                    let language = reader.language;
+                    let units = listed.clone().unwrap_or_else(|| language.units(files.names()));
+                    files::Readable { language, units, reader: reader.identity() }
+                };
+                let languages: Vec<files::Readable> = self.readers.iter().map(readable).collect();
+                files.stale(&graph, &languages)
             };
             if stale.is_empty() {
                 return None;
@@ -150,7 +171,7 @@ impl Facts {
         if let Some(reader) = &self.reader {
             let new = |unit: &&files::Stale| {
                 !unread.waiting.contains(&unit.unit)
-                    && !unread.failed.contains(&(unit.unit.clone(), unit.state.clone()))
+                    && !unread.failed.iter().any(|one| one.unit == unit.unit && one.state == unit.state)
             };
             let mut order: Vec<files::Stale> = stale.iter().filter(new).cloned().collect();
             if !order.is_empty() {
@@ -160,31 +181,43 @@ impl Facts {
                 let _ = reader.send(order);
             }
             let until = Instant::now() + PATIENCE;
-            let first =
-                |unread: &Unread| stale.iter().any(|unit| unit.first && unread.waiting.contains(&unit.unit));
+            let first = |unread: &Unread| {
+                let mut wanted = stale.iter().filter(|unit| unit.first && asked(unit.language));
+                wanted.any(|unit| unread.waiting.contains(&unit.unit))
+            };
             while first(&unread) && Instant::now() < until {
                 let left = until.saturating_duration_since(Instant::now());
                 unread =
                     shared.read.wait_timeout(unread, left).unwrap_or_else(|broken| broken.into_inner()).0;
             }
         }
-        let open: Vec<&files::Stale> = stale
-            .iter()
+        let of = stale.iter().filter(|unit| asked(unit.language));
+        let why = |unit: &files::Stale| unread.failed.iter().find(|one| one.unit == unit.unit);
+        let (failed, open): (Vec<&files::Stale>, Vec<&files::Stale>) = of
             .filter(|unit| {
-                self.reader.is_none()
-                    || unread.waiting.contains(&unit.unit)
-                    || unread.failed.iter().any(|(name, _)| *name == unit.unit)
+                self.reader.is_none() || unread.waiting.contains(&unit.unit) || why(unit).is_some()
             })
-            .collect();
-        if open.is_empty() {
-            return None;
+            .partition(|unit| !unread.waiting.contains(&unit.unit) && why(unit).is_some());
+        let mut out = String::new();
+        if !open.is_empty() {
+            let because: BTreeSet<&str> = open.iter().map(|unit| unit.because.as_str()).collect();
+            let because: Vec<&str> = because.into_iter().take(4).collect();
+            out += &format!(
+                "not read yet: {} whose files or reader have changed ({})\n",
+                answer::number(open.len(), "source"),
+                because.join(", ")
+            );
         }
-        let because: BTreeSet<&str> = open.iter().map(|unit| unit.because.as_str()).collect();
-        let because: Vec<&str> = because.into_iter().take(4).collect();
-        Some(format!(
-            "not read yet: {} whose files have changed ({})\n",
-            answer::number(open.len(), "source"),
-            because.join(", ")
-        ))
+        // Most often many have one reason.
+        let mut reasons: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for unit in failed {
+            reasons.entry(&why(unit).expect("it failed").why).or_default().push(&unit.unit);
+        }
+        for (why, units) in reasons {
+            let more = if units.len() > 2 { format!(" and {} more", units.len() - 2) } else { String::new() };
+            out +=
+                &format!("not read as it is now: {}{more}: {why}\n", units[..units.len().min(2)].join(", "));
+        }
+        (!out.is_empty()).then_some(out)
     }
 }

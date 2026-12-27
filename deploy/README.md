@@ -152,11 +152,11 @@ Run `put` again whenever the token changes, and restart sessions that are alread
 change. If this server replaces another MCP server, `sh install.sh put <name of that server>` also removes that server's
 entries; `out` does not bring them back.
 
-Each agent also gets a hook, `hooks/forma_start.py`. Nothing starts Forma when the machine boots, so the hook starts
-the server at the beginning of a session if it isn't running yet. If the server can't start, the agent is told so, along
-with the reason, and the session continues. The hook stores the absolute paths of this clone and of `~/.forma`, so run
-`put` again if you move either of them. Codex runs a new or changed hook only after you have looked at it there
-with `/hooks`.
+Each agent also gets a hook, `hooks/forma_start.py`. Nothing starts Forma when the machine boots, so the hook starts the
+server at the beginning of a session if it isn't running yet. If the server can't start, the agent is told so, along
+with the reason, and the session continues. `put` copies the hook into the settings folder of each agent and writes the
+absolute path of `~/.forma` into it, so run `put` again if you move that folder. Codex runs a new or changed hook only
+after you have looked at it there with `/hooks`.
 
 ### The first session after a reboot
 

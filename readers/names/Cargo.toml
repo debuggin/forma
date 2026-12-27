@@ -1,6 +1,6 @@
 [package]
 name = "forma-names"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "Tells what is tied by a registered name: script bindings, C exports, SQL, settings and files"
 license = "MIT"

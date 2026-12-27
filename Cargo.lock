@@ -458,7 +458,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "forma"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "ast-grep-core",
@@ -495,7 +495,7 @@ dependencies = [
 
 [[package]]
 name = "forma-lines"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "sha2",
@@ -503,7 +503,7 @@ dependencies = [
 
 [[package]]
 name = "forma-lua"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "forma-lines",
@@ -514,7 +514,7 @@ dependencies = [
 
 [[package]]
 name = "forma-names"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "forma-lines",
@@ -534,7 +534,7 @@ dependencies = [
 
 [[package]]
 name = "forma-postgres"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cc",
  "pg_query",
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "forma-python"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "forma-lines",
@@ -555,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "forma-rust"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "forma-lines",

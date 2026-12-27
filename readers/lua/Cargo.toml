@@ -1,6 +1,6 @@
 [package]
 name = "forma-lua"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "Tells who calls whom in Lua, as far as its syntax settles it"
 license = "MIT"

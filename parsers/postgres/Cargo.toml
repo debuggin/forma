@@ -1,6 +1,6 @@
 [package]
 name = "forma-postgres"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "Postgres' own parser, by the few functions of its C interface that forma and its readers use"
 license = "MIT"

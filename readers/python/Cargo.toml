@@ -1,6 +1,6 @@
 [package]
 name = "forma-python"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "Tells who calls whom in Python, from what Pyrefly settles"
 license = "MIT"

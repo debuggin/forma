@@ -7,12 +7,11 @@ tree-sitter-lua = { path = "grammars/lua" }
 
 [package]
 name = "forma"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "MCP server that searches code for agents and shows each hit in its function"
 license = "MIT"
-keywords = ["mcp", "code", "search", "agents"]
-categories = ["development-tools"]
+publish = false
 
 [dependencies]
 anyhow = "1"

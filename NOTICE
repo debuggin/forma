@@ -1,23 +1,58 @@
-Forma began as symgraph 2026.12.5 by Graham Brooks (https://github.com/grahambrooks/symgraph, commit be94f65), licensed
-under MIT (see LICENSE). Its table of what declares a function or type in each language lives on in src/holders.rs. It
-has been changed since and goes its own way.
+Forma
 
-Built in, unchanged: the parts of ripgrep 16.0.0 by Andrew Gallant (grep-searcher, grep-regex, grep-matcher, grep-pcre2,
-ignore, globset; Unlicense OR MIT) and of ast-grep 0.51.3 by Herrington Darkholme (ast-grep-core, ast-grep-language; MIT).
+Origin
+Forma began as symgraph 2026.12.5 by Graham Brooks
+(https://github.com/grahambrooks/symgraph, commit be94f65), licensed under the
+MIT License. That code is the first commit of this repository. Its table of
+what declares a function or a type in each language lives on in
+src/holders/mod.rs. The rest has been changed since and goes its own way.
+LICENSE holds the licence, which holds for the changes too.
 
-Also built in, unchanged: libpg_query with the parser of PostgreSQL, from the crate pg_query 18.1.0 (MIT,
-https://github.com/pganalyze/pg_query.rs). libpg_query is under the BSD 3-Clause License, Copyright (c) 2015 Lukas Fittl,
-Copyright (c) 2016-2023 Duboce Labs, Inc. (pganalyze); the code of PostgreSQL in it under the PostgreSQL License, Portions
-Copyright (c) 1996-2026 The PostgreSQL Global Development Group, Portions Copyright (c) 1994 The Regents of the University
-of California. And the grammars, all MIT: tree-sitter-cmake 0.7.6 (Uy Ha), tree-sitter-containerfile 0.9.2 and
-tree-sitter-batch 0.11.1 (WharfLab), tree-sitter-powershell 0.26.6 (Airbus CERT), tree-sitter-proto 0.6.1 (Mohammad Ashar
-Khan) and tree-sitter-toml-ng 0.7.0 (https://github.com/tree-sitter-grammars/tree-sitter-toml).
-In libpg_query are also upb, Copyright (c) 2008 Google Inc. (BSD 3-Clause), utf8_range, Copyright (c) 2019 Yibo Cai and
-2022 Google LLC (MIT), and xxHash, Copyright (c) 2012-2020 Yann Collet (BSD 2-Clause).
+Built into the server, unchanged
+- The parts of ripgrep 16.0.0 by Andrew Gallant (grep-searcher, grep-regex,
+  grep-matcher, grep-pcre2, ignore, globset), under the Unlicense or MIT
+  (https://github.com/BurntSushi/ripgrep)
+- PCRE2, under a BSD licence (https://github.com/PCRE2Project/pcre2)
+- The parts of ast-grep 0.51.3 by Herrington Darkholme (ast-grep-core,
+  ast-grep-language), under MIT (https://github.com/ast-grep/ast-grep)
+- Tree-sitter by Max Brunsfeld and its contributors, under MIT
+  (https://github.com/tree-sitter/tree-sitter), with the grammars that
+  Cargo.lock names, each a crate tree-sitter-<language>: all under MIT, but
+  those of Elixir and HCL under the Apache License 2.0. Among them, beside
+  those of ast-grep: tree-sitter-cmake 0.7.6 (Uy Ha), tree-sitter-containerfile
+  0.9.2 and tree-sitter-batch 0.11.1 (WharfLab), tree-sitter-powershell 0.26.6
+  (Airbus CERT), tree-sitter-proto 0.6.1 (Mohammad Ashar Khan) and
+  tree-sitter-toml-ng 0.7.0
+  (https://github.com/tree-sitter-grammars/tree-sitter-toml)
+- SQLite, in the public domain (https://sqlite.org)
+- libpg_query with the parser of PostgreSQL, from the crate pg_query 18.1.0
+  (MIT, https://github.com/pganalyze/pg_query.rs). libpg_query is under the BSD
+  3-Clause License, Copyright (c) 2015 Lukas Fittl, Copyright (c) 2016-2023
+  Duboce Labs, Inc. (pganalyze). The code of PostgreSQL in it is under the
+  PostgreSQL License, Portions Copyright (c) 1996-2026 The PostgreSQL Global
+  Development Group, Portions Copyright (c) 1994 The Regents of the University
+  of California. In it are also upb, Copyright (c) 2008 Google Inc. (BSD
+  3-Clause), utf8_range, Copyright (c) 2019 Yibo Cai and 2022 Google LLC (MIT),
+  and xxHash, Copyright (c) 2012-2020 Yann Collet (BSD 2-Clause)
+- The other Rust libraries that Cargo.lock names, each under its own licence
 
-Built in with one change: tree-sitter-lua 0.5.0 by Munif Tanjim (MIT), in grammars/lua. A quoted text that begins with --[[
-was taken for a comment; now the scanner is told when a quoted text stands open (grammar.js, src/scanner.c; src/parser.c was
-generated anew with tree-sitter 0.27.2). The nodes of the tree are the same.
+Built in with one change
+- tree-sitter-lua 0.5.0 by Munif Tanjim, under MIT, in grammars/lua with its
+  licence. A quoted text that begins with --[[ was taken for a comment; now the
+  scanner is told when a quoted text stands open (grammar.js, src/scanner.c;
+  src/parser.c was generated anew with tree-sitter 0.27.2). The nodes of the
+  tree are the same.
 
-Started beside it, unchanged, and not part of it: Pyrefly 1.5.3 by Meta Platforms (https://github.com/facebook/pyrefly; MIT),
-which readers/python asks who calls whom in Python.
+Built into the readers
+- C++: clang and LLVM 23.1, under the Apache License 2.0 with LLVM Exceptions
+  (https://llvm.org)
+- Go: golang.org/x/tools, x/mod and x/sync by the Go authors, under a BSD
+  licence (https://go.dev)
+- C#: nothing. It uses Roslyn, under MIT (https://github.com/dotnet/roslyn), as
+  it comes with the .NET SDK on the machine
+
+Started beside it, unchanged, and not part of it
+- Pyrefly 1.5.3 by Meta Platforms, under MIT
+  (https://github.com/facebook/pyrefly), which the reader of Python asks
+- git, and the Go, .NET and Rust tools that are on the machine, each by the
+  readers that need it

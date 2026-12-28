@@ -23,6 +23,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tracing::{Level, info};
@@ -174,9 +175,10 @@ impl ServerHandler for FormaServer {
         let gone = Arc::new(AtomicBool::new(false));
         let _unwanted = Unwanted(gone.clone());
         let search = tokio::task::spawn_blocking(move || {
+            let start = Instant::now();
             let answer = call(&request.name, &args, &gone);
             // So the next answer is of the files as they are now.
-            update(paths(&args));
+            update(paths(&args), Some(start));
             answer
         });
         let answer = tokio::select! {
@@ -209,7 +211,7 @@ async fn answer(State(door): State<Arc<Door>>, request: Request) -> Response {
             Ok(folder) => {
                 let folder = PathBuf::from(String::from_utf8_lossy(&folder).trim());
                 if folder.is_absolute() {
-                    update(vec![folder]);
+                    update(vec![folder], None);
                 }
                 StatusCode::ACCEPTED.into_response()
             }
@@ -238,7 +240,7 @@ async fn main() -> Result<()> {
         // Nobody else sets it.
         let _ = TREES.set(projects);
         // Other trees begin with what is known of these.
-        update(named);
+        update(named, None);
     }
     let listen = std::env::var(LISTEN_VAR).unwrap_or_else(|_| LISTEN.to_string());
     let listen: SocketAddr = listen.parse().with_context(|| format!("{LISTEN_VAR} {listen}"))?;

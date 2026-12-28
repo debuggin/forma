@@ -368,7 +368,7 @@ fn update_alone(folder: &Path) {
     let world = World { folder: folder.to_path_buf(), _kept: None };
     assert!(TREES_KEPT.set(Projects { open: vec![world.trees()], ..Projects::default() }).is_ok());
     let was = std::fs::read_to_string(world.tree(1).join("a.h")).unwrap();
-    let wish = || forma::calls::update(vec![world.tree(1).join("a.h"), world.tree(1)]);
+    let wish = || forma::calls::update(vec![world.tree(1).join("a.h"), world.tree(1)], None);
     for _ in 0..10 {
         wish();
     }
@@ -386,7 +386,7 @@ fn update_alone(folder: &Path) {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!((world.read(&was), world.read(second)), (UNITS, UNITS), "each content is read once");
     // One of no project is passed over.
-    forma::calls::update(vec![std::env::temp_dir()]);
+    forma::calls::update(vec![std::env::temp_dir()], None);
 }
 
 fn serve(folder: &Path) {

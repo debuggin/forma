@@ -67,6 +67,8 @@ struct Shared {
     files: Mutex<Files>,
     graph: RwLock<Arc<Graph>>,
     unread: Mutex<Unread>,
+    /// When the files were last looked at, by the beginning of it.
+    looked: Mutex<Option<Instant>>,
     /// Told whenever fewer units wait.
     read: Condvar,
 }
@@ -95,6 +97,7 @@ impl Facts {
             files: Mutex::default(),
             graph: RwLock::new(Arc::new(Graph::load(&store, root, &built)?)),
             unread: Mutex::default(),
+            looked: Mutex::default(),
             read: Condvar::new(),
         });
         let mut all = Vec::new();
@@ -256,6 +259,13 @@ impl Facts {
             .collect()
     }
 
+    /// Whether somebody has looked at the files since then and nothing is left to read.
+    pub fn is_up_to_date(&self, since: Instant) -> bool {
+        let looked = *self.shared.looked.lock().unwrap_or_else(|broken| broken.into_inner());
+        let unread = self.shared.unread.lock().unwrap_or_else(|broken| broken.into_inner());
+        looked.is_some_and(|looked| looked >= since) && unread.waiting.is_empty()
+    }
+
     /// Reads what has changed, and what changes meanwhile, and returns when all is read. No answer waits for this.
     pub fn update(&self) {
         let start = Instant::now();
@@ -305,7 +315,9 @@ impl Facts {
             let (stale, held) = {
                 let mut files = shared.files.lock().unwrap_or_else(|broken| broken.into_inner());
                 let last = self.names.as_ref().map(names::Watch::last).unwrap_or_default();
+                let start = Instant::now();
                 files.look(&shared.root, &self.built, &graph, last.files());
+                *shared.looked.lock().unwrap_or_else(|broken| broken.into_inner()) = Some(start);
                 if let Some(names) = &self.names {
                     names.renew(&files);
                 }

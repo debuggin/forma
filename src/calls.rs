@@ -101,13 +101,18 @@ pub fn until() -> Instant {
 static UPDATING: Mutex<BTreeMap<PathBuf, bool>> = Mutex::new(BTreeMap::new());
 
 /// Has read what has changed in the trees these paths are in, and returns at once. For each tree one update runs at a
-/// time: a wish that comes meanwhile joins it.
-pub fn update(paths: Vec<PathBuf>) {
+/// time: a wish that comes meanwhile joins it. Where a question that began at `since` has looked at the files itself, there
+/// is nothing to do.
+pub fn update(paths: Vec<PathBuf>, since: Option<Instant>) {
     let Some(projects) = TREES.get() else { return };
     let updating = || UPDATING.lock().unwrap_or_else(|broken| broken.into_inner());
     std::thread::spawn(move || {
         let roots: BTreeSet<PathBuf> = paths.iter().filter_map(|path| projects.root(path)).collect();
         for root in roots {
+            let facts = projects.loaded(&root).flatten();
+            if since.zip(facts).is_some_and(|(since, facts)| facts.is_up_to_date(since)) {
+                continue;
+            }
             {
                 let mut updating = updating();
                 if let Some(again) = updating.get_mut(&root) {

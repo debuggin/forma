@@ -370,7 +370,8 @@ fn git_grep_searches_what_git_keeps() {
 #[test]
 fn use_the_offered_read_in_the_same_call_as_another_search() {
     let tree = tree(&[("a b's.cpp", &long("long_one", 3000)), ("b.cpp", &long("other", 4))]);
-    let answer = ask(&tree, "grep", json!({"pattern":"word", "head_limit":2})).unwrap();
+    let args = json!({"path":tree.path(), "pattern":"word", "head_limit":2});
+    let answer = call("grep", args.as_object().unwrap(), &AtomicBool::new(false)).unwrap();
     assert!(answer.contains(" in long_one 1-3000\n") && answer.contains("4-}\n"), "{answer}");
     let read = answer.lines().find_map(|s| s.strip_prefix(" searches: ")).unwrap();
     let both = typed(&tree, &[&format!("{read}; rg other b.cpp")]);

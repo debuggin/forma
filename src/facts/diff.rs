@@ -1,6 +1,6 @@
 //! What a change has touched and who depends on it without being touched: where an overlooked place would be.
 
-use super::answer::{innermost, word};
+use super::answer::{Location, Place, innermost, word};
 use super::graph::{Graph, Kind, Lines, Why};
 use super::states::Told;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -246,6 +246,18 @@ impl Graph {
         // Who uses what is as it was may not fit any more, also when something else was changed there.
         let is_changed =
             |source: u32, state: State| state == State::Now && changed.functions.contains_key(&source);
+        // The call and the function it stands in may have been read from different files or states.
+        let here = |source: u32| {
+            let mut at = self.location(source);
+            let it = &self.functions[source as usize];
+            if let Some(change) = changes.get(at.file)
+                && self.state(it.file, it.told, both) == State::Was
+            {
+                at.first = change.now(at.first as usize) as u32;
+                at.last = change.now(at.last as usize) as u32;
+            }
+            at
+        };
         let mut out = String::new();
         let mut open = 0;
         let mut told: HashSet<(u32, u32)> = HashSet::new();
@@ -264,13 +276,14 @@ impl Graph {
                 == Some(super::Language::TypeScript)
                 && callers.iter().any(|edge| edge.kind == Kind::Names);
             let how = if names { "used" } else { "called" };
-            open += usize::from(self.tell(&mut out, &self.short(*function), *state, how, places));
+            let name = self.location(*function).full();
+            open += usize::from(self.tell(&mut out, &name, *state, how, places, here));
         }
         for (thing, state) in &changed.things {
             let uses = self.uses_of(*thing).iter().filter(|one| !is_changed(one.source, *state));
             let places = uses.filter_map(|one| place(one.source, one.file, one.line, one.told)).collect();
             let name = super::answer::last_two(&self.things[thing].name);
-            open += usize::from(self.tell(&mut out, name, *state, "used", places));
+            open += usize::from(self.tell(&mut out, name, *state, "used", places, here));
         }
         out += &self.with_errors(changes, changed, &told);
         let there = changes.iter().filter(|(_, change)| !change.is_gone).map(|(file, _)| file.as_str());
@@ -354,13 +367,14 @@ impl Graph {
         if !self.reads.contains_key(&file) || here.any(|why| why == Why::NoReader) { NOBODY } else { None }
     }
 
-    fn tell(
-        &self,
+    fn tell<'a>(
+        &'a self,
         out: &mut String,
         name: &str,
         state: State,
         how: &str,
         places: BTreeSet<(u32, u32, u32)>,
+        here: impl Fn(u32) -> Location<'a>,
     ) -> bool {
         if places.is_empty() {
             return false;
@@ -382,14 +396,13 @@ impl Graph {
         writeln!(out, "{name} is {how} by {} unchanged:", super::answer::number(sources.len(), "function"))
             .unwrap();
         // Those of one function stand together, tests last.
-        let mut places: BTreeMap<(bool, &str, u32), BTreeSet<u32>> = BTreeMap::new();
+        let mut places: BTreeMap<Place<'_>, BTreeSet<u32>> = BTreeMap::new();
         for (source, file, line) in ours {
             let file = self.files[file as usize].as_str();
-            places.entry((super::answer::is_test(file), file, source)).or_default().insert(line);
+            let first = self.functions[source as usize].first;
+            places.entry((super::answer::is_test(file), file, first, source)).or_default().insert(line);
         }
-        let places = places.iter().map(|((_, file, source), lines)| {
-            (*file, format!("{} {}", super::answer::places(lines), self.short(*source)))
-        });
+        let places = places.iter().map(|((_, file, _, source), lines)| here(*source).at(file, lines));
         super::answer::by_file(out, places);
         if !others.is_empty() {
             writeln!(out, " also by {}", super::answer::others(&others)).unwrap();

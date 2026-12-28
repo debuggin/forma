@@ -149,7 +149,7 @@ fn a_replaced_reader_reads_again() {
     std::thread::sleep(Duration::from_secs(1)); // whatever was asked for has been read
     // While the server runs, and before it starts.
     tree.tells(&(WORK.to_string() + USER));
-    until(&facts, &tree.root, "a.go:3 a.user");
+    until(&facts, &tree.root, "a.go:3-3 a.user @3");
     std::thread::sleep(Duration::from_secs(1));
     drop(facts);
     tree.tells(WORK);
@@ -205,7 +205,8 @@ fn after_a_replacement_only_the_base_is_read() {
     let other = tree.others(&["other"]).remove(0);
     let folder = tree.store.with_file_name("stores");
     let runs = || std::fs::read_to_string(tree.program.with_file_name("runs")).unwrap();
-    for (facts, says) in [(WORK.to_string(), "called by nothing"), (WORK.to_string() + USER, "a.go:3 a.user")]
+    for (facts, says) in
+        [(WORK.to_string(), "called by nothing"), (WORK.to_string() + USER, "a.go:3-3 a.user @3")]
     {
         tree.tells(&facts);
         let base = Base {

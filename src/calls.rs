@@ -22,8 +22,22 @@ pub static OPENING: AtomicBool = AtomicBool::new(false);
 /// Only the installed server has the helper that sets up readers. It takes one tree at a time.
 pub static SETUP: OnceLock<Sender<PathBuf>> = OnceLock::new();
 
-/// A session asks about the whole tree. Searches in known projects need setup only for a new language.
+/// A session asks about the whole tree. A search asks about the languages of the hits.
 pub fn discover(paths: &[PathBuf], hits: Option<&[Counted]>) {
+    discover_if(paths, |path, known| {
+        hits.is_none_or(|hits| {
+            let mut here = hits.iter().filter(|hit| hit.path.starts_with(path));
+            here.any(|hit| Language::of(&hit.path).is_some_and(|key| !known.contains(&key)))
+        })
+    });
+}
+
+/// A read names its input files even if a later filter drops all their lines.
+pub fn discover_files(paths: &[PathBuf]) {
+    discover_if(paths, |path, known| Language::of(path).is_some_and(|key| !known.contains(&key)));
+}
+
+fn discover_if(paths: &[PathBuf], needs: impl Fn(&Path, &BTreeSet<Language>) -> bool) {
     let Some(setup) = SETUP.get() else { return };
     for path in paths {
         let Some(root) = working_tree(path) else { continue };
@@ -31,11 +45,8 @@ pub fn discover(paths: &[PathBuf], hits: Option<&[Counted]>) {
         if known.is_none() && TREES.get().is_some_and(|projects| projects.excluded(&root)) {
             continue;
         }
-        if let (Some(hits), Some(known)) = (hits, known) {
-            let mut here = hits.iter().filter(|hit| hit.path.starts_with(path));
-            if !here.any(|hit| Language::of(&hit.path).is_some_and(|key| !known.contains(&key))) {
-                continue;
-            }
+        if known.as_ref().is_some_and(|known| !needs(path, known)) {
+            continue;
         }
         let _ = setup.send(root);
     }

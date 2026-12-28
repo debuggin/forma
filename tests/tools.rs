@@ -56,16 +56,13 @@ src/a.cpp
 }
 
 #[test]
-fn a_hit_in_settings_stands_under_its_keys() {
+fn a_hit_in_settings_is_a_plain_numbered_line() {
     let mut text = String::from("{\n  \"tools\": [\n    {\n      \"name\": \"word\"");
     text.push_str(&",\n      \"x\": 1".repeat(200));
     text.push_str("\n    }\n  ]\n}\n");
     let tree = tree(&[("a.json", &text)]);
     let answer = ask(&tree, "grep", json!({ "pattern": "word" })).unwrap();
-    assert_eq!(
-        answer,
-        "1 hit in 1 file, from ROOT\na.json\n in tools[0] 3-205\n4:      \"name\": \"word\",\n"
-    );
+    assert_eq!(answer, "1 hit in 1 file, from ROOT\na.json\n4:      \"name\": \"word\",\n");
 }
 
 #[test]
@@ -79,10 +76,8 @@ fn only_code_comes_whole() {
     let want = "\
 3 hits in 3 files, from ROOT
 a.sql
- in CREATE TABLE a 1-4
 2:    word int,
 b.md
- in Box 1-5
 3:A word.
 c.go
  in word 3-5
@@ -94,15 +89,15 @@ c.go
 }
 
 #[test]
-fn long_or_many_functions_come_as_lines() {
+fn long_and_many_functions_come_whole_when_they_fit() {
     let one = long("one", 200);
     let short: String = (0..5).map(|i| long(&format!("f{i}"), 3)).collect();
     let tree = tree(&[("a.cpp", &one), ("b/b.cpp", &short)]);
     let answer = ask(&tree, "grep", json!({ "pattern": "word", "glob": "a.cpp" })).unwrap();
-    assert_eq!(answer, "1 hit in 1 file, from ROOT\na.cpp\n in one 1-200\n1:void one() { // word\n");
+    assert!(answer.contains(" in one 1-200\n") && answer.contains("200-}\n"), "{answer}");
     let answer = ask(&tree, "grep", json!({ "pattern": "word", "glob": "b/*.cpp" })).unwrap();
     assert_eq!(answer.lines().filter(|line| line.contains("word")).count(), 5);
-    assert!(!answer.contains("x();"), "{answer}");
+    assert_eq!(answer.matches("x();").count(), 5);
 }
 
 #[test]
@@ -207,14 +202,11 @@ fn a_piece_of_syntax_over_several_lines_counts_once() {
 }
 
 #[test]
-fn a_long_line_is_cut_around_its_hit() {
+fn a_long_line_comes_whole_when_it_fits() {
     let line = format!("{}word{}", "ä".repeat(5000), "b".repeat(5000));
     let tree = tree(&[("a.json", &line)]);
     let answer = ask(&tree, "grep", json!({ "pattern": "word" })).unwrap();
-    assert!(
-        answer.len() < 600 && answer.contains("word") && answer.contains("of 15004 characters]"),
-        "{answer}"
-    );
+    assert!(answer.ends_with(&format!("1:{line}\n")), "{}", answer.len());
 }
 
 #[test]
@@ -374,4 +366,128 @@ fn git_grep_searches_what_git_keeps() {
     assert!(want.iter().all(|want| told.contains(want)) && !told.contains("new.go"), "{told}");
     let told = typed(&folder, &["git grep -n word HEAD -- src", "git log -n 1"]);
     assert!(told.contains("'HEAD' is no path here") && told.contains("'git log' is not read here"), "{told}");
+}
+
+#[test]
+fn use_the_offered_read_in_the_same_call_as_another_search() {
+    let tree = tree(&[("a b's.cpp", &long("long_one", 3000)), ("b.cpp", &long("other", 4))]);
+    let args = json!({"path":tree.path(), "pattern":"word", "head_limit":2});
+    let answer = call("grep", args.as_object().unwrap(), &AtomicBool::new(false)).unwrap();
+    assert!(answer.contains(" in long_one 1-3000\n") && answer.contains("4-}\n"), "{answer}");
+    let read = answer.lines().find_map(|s| s.strip_prefix(" searches: ")).unwrap();
+    let both = typed(&tree, &[&format!("{read}; rg other b.cpp")]);
+    assert!(both.contains("2:    x();") && both.contains(" in other 1-4\n"), "{both}");
+    assert!(both.len() <= forma::show::LONGEST);
+}
+
+#[test]
+fn a_limit_selects_hits_and_keeps_the_definition() {
+    let tree = tree(&[("a.cpp", &(long("one", 8) + &long("two", 12)))]);
+    let answer = ask(&tree, "grep", json!({"pattern":"word", "head_limit":1})).unwrap();
+    assert!(
+        answer.contains("8-}\n") && !answer.contains("two") && answer.contains("Not shown: 1 hit"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn pipes_see_the_requested_text_in_order_before_any_annotation() {
+    let tree =
+        tree(&[("f.cpp", "void test() {\n    one();\n    two();\n}\n"), ("f.log", "a\nb\nc\nd\ne\nf")]);
+    let result = typed(
+        &tree,
+        &[
+            "sed -n '2,3p' f.cpp | grep -v one | cut -c5-7",
+            "grep -n -C1 two f.cpp | grep '^2-' | cut -c1-9",
+            "cat f.log | tail -n +2 | head -3 | sed -n 2p",
+            "tail -3 f.log | wc -l",
+            "Get-Content f.cpp | Select-Object -Skip 1 -First 1",
+            "head -0 f.cpp",
+        ],
+    );
+    assert!(result.contains(" in test 1-4\n") && result.contains("\n3:two\n"), "{result}");
+    assert!(result.contains("\n2:    one\n"), "{result}");
+    assert!(result.contains("\n3:c\n") && result.contains("wc -l\n2\n"), "{result}");
+    assert!(result.contains("\n2:    one();\n") && !result.contains("void test"), "{result}");
+    assert!(!result.contains("Not searched") && !result.contains("4:}"), "{result}");
+}
+
+#[test]
+fn lists_run_no_shell_and_distinguish_no_match_from_an_empty_success() {
+    let tree = tree(&[("src/f.txt", "alpha\nbeta\n")]);
+    let result = typed(
+        &tree,
+        &[
+            "cd src && grep none f.txt && cat f.txt; head -1 f.txt",
+            "cat src/f.txt | grep -Ev 'alpha|beta' | head && tail -1 src/f.txt",
+            "cat src/f.txt | sort; cat src/f.txt > bad",
+            "cat $(touch bad)",
+            "sed -n 2p src/f.txt; no_such_thing",
+        ],
+    );
+    assert!(result.contains("Skipped after &&") && result.contains("1:alpha\n"), "{result}");
+    assert_eq!(result.matches("2:beta\n").count(), 2, "{result}");
+    assert!(
+        result.contains("redirection")
+            && result.contains("within the command")
+            && result.contains("no_such_thing"),
+        "{result}"
+    );
+    assert!(!tree.path().join("bad").exists());
+}
+#[test]
+fn a_suggestion_never_displaces_a_hit() {
+    let many: String = (0..200).map(|i| long(&format!("function_{i}"), 30)).collect();
+    let tree = tree(&[("many.cpp", &many)]);
+    let answer = ask(&tree, "grep", json!({"pattern":"word"})).unwrap();
+    assert_eq!(answer.matches("// word").count(), 200);
+    assert!(answer.len() <= forma::show::LONGEST);
+    assert!(!answer.contains("Not shown:"));
+}
+
+#[test]
+fn count_and_filter_the_stream_with_its_original_prefixes() {
+    let tree = tree(&[("a.txt", "aba\nb\naba"), ("b.txt", "b\n")]);
+    let out = typed(
+        &tree,
+        &[
+            "grep -nc a a.txt b.txt | tail -1",
+            "grep -q missing a.txt && cat a.txt; cat a.txt | grep -c a",
+            "wc -l a.txt b.txt | tail -1",
+            "grep -n a b.txt a.txt a.txt | cut -d: -f2 | wc -l",
+            "sed -n '2p;2p' a.txt | wc -l",
+            "nl -ba a.txt | sed -n '2p' | cut -f2",
+            "head -c 4 a.txt | wc -l",
+        ],
+    );
+    assert!(out.contains("tail -1\nb.txt:0\n") && out.contains("Skipped after &&"), "{out}");
+    assert!(out.contains("grep -c a\n2\n") && out.contains("tail -1\n3 total\n"), "{out}");
+    assert!(out.contains("wc -l\n4\n") && out.contains("wc -l\n2\n"), "{out}");
+    assert!(out.contains("\n2:b\n") && out.ends_with("wc -l\n1\n"), "{out}");
+}
+
+#[test]
+fn a_flag_that_changes_the_input_to_a_pipe_cannot_be_ignored() {
+    let tree = tree(&[("a.txt", "    word\n")]);
+    for command in ["rg --trim word a.txt", "rg --sort path word a.txt", "grep --color word a.txt"] {
+        let out = typed(&tree, &[&format!("{command} | grep '^word'")]);
+        assert!(out.contains("Not searched:") && out.contains(command.split_whitespace().nth(1).unwrap()));
+    }
+    let out = typed(&tree, &["rg --color never word a.txt | grep '    word'"]);
+    assert!(out.contains("\n1:    word\n"), "{out}");
+}
+
+#[test]
+fn a_read_carries_only_the_lines_left_after_the_last_stage() {
+    let tree = tree(&[("a.txt", "aa\nβeta\nbb\ncd\n")]);
+    let out = typed(
+        &tree,
+        &[
+            "cat a.txt | tail -n +2 | head -n -1 | cut -c1,3- | grep -F β",
+            "grep -n b a.txt | cut -c3- | grep '^bb$'",
+            "cat a.txt | sed -n '2,$p' | grep -v b | tail -1",
+        ],
+    );
+    assert!(out.contains("\n2:βta\n") && out.contains("\n3:bb\n") && out.ends_with("4:cd\n"), "{out}");
+    assert!(!out.contains("\n1:"), "{out}");
 }

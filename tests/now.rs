@@ -89,7 +89,7 @@ fn a_caller_whose_file_is_gone_calls_no_more() {
     let trees = Trees::new(&unit("user", USER, "E\tlua|user\tlua|kept\tcall\tuser.lua\t2\t-\n"));
     trees.put("built", "user.lua", USER);
     let kept = |tree: &str| asked(&trees.facts(tree), &trees.root(tree).join("kept.lua"));
-    assert!(kept("built").starts_with("called by 1:\n user.lua:2 user\n"), "{}", kept("built"));
+    assert!(kept("built").starts_with("called by 1:\n user.lua:1-3 user @2\n"), "{}", kept("built"));
     assert!(!trees.root("tree").join("user.lua").exists());
     assert!(kept("tree").starts_with("called by nothing"), "deleted in this tree: {}", kept("tree"));
 }
@@ -100,7 +100,7 @@ fn what_a_build_has_made_is_taken_from_the_tree_that_was_built() {
     let trees = Trees::new(&unit("made/user", USER, more));
     trees.put("built", "made/user.lua", USER);
     let kept = asked(&trees.facts("tree"), &trees.root("tree").join("kept.lua"));
-    assert!(kept.starts_with("called by 1:\n made/user.lua:2 user\n"), "{kept}");
+    assert!(kept.starts_with("called by 1:\n made/user.lua:1-3 user @2\n"), "{kept}");
     remove_file(trees.root("built").join("made/user.lua")).unwrap();
     let kept = asked(&trees.facts("tree"), &trees.root("tree").join("kept.lua"));
     assert!(kept.starts_with("called by nothing"), "in neither: {kept}");
@@ -130,7 +130,7 @@ fn a_file_another_program_holds_is_named_and_not_forgotten() {
     trees.put("tree", "user.lua", USER);
     let hold = |file: PathBuf| std::fs::OpenOptions::new().read(true).share_mode(0).open(file).unwrap();
     let kept = trees.root("tree").join("kept.lua");
-    let known = "called by 1:\n user.lua:2 user\n";
+    let known = "called by 1:\n user.lua:1-3 user @2\n";
     // Before anything else was ever looked at, and after.
     let facts = trees.facts("tree");
     for _ in 0..2 {

@@ -1,13 +1,18 @@
-"""Project setup in real Git working trees. No compilers or readers are needed."""
+"""Project setup in real Git working trees. Set FORMA_TEST_PROGRAM to a built server beside its readers for MCP."""
 
 import json
 import os
+import secrets
+import socket
 import subprocess
 import tempfile
+import time
 import unittest
+import urllib.request
 from pathlib import Path
 
 import forma_tools as tools
+from hooks import forma_start
 
 
 class Projects(unittest.TestCase):
@@ -31,6 +36,55 @@ class Projects(unittest.TestCase):
 
     def add(self, root):
         return tools.add(root, self.place, self.env, automatic=True)
+
+    @unittest.skipUnless(os.environ.get("FORMA_TEST_PROGRAM"), "needs the server and the TypeScript reader")
+    def test_a_session_or_a_search_sets_up_typescript(self):
+        program = Path(os.environ["FORMA_TEST_PROGRAM"]).resolve()
+        self.place.mkdir()
+        with socket.socket() as port:
+            port.bind(("127.0.0.1", 0))
+            listen = f"127.0.0.1:{port.getsockname()[1]}"
+        url = "http://" + listen
+        token = secrets.token_hex()
+        env = self.env | {"FORMA_LISTEN": listen, "FORMA_TOKEN": token}
+        self.addCleanup(forma_start.stop, program, self.place, url + "/mcp")
+        forma_start.start(program, self.place, env, url + "/mcp")
+
+        def post(path, body):
+            headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json",
+                       "Accept": "application/json, text/event-stream"}
+            with urllib.request.urlopen(urllib.request.Request(url + path, body, headers), timeout=5) as reply:
+                return reply.read()
+
+        def grep(root):
+            args = {"path": [str(root)], "pattern": "function fare"}
+            request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": "grep", "arguments": args}}
+            result = json.loads(post("/mcp", json.dumps(request).encode()))["result"]
+            return result["content"][0]["text"]
+
+        for first in ("session", "search"):
+            with self.subTest(first=first):
+                root = self.tree(first, "fare.ts")
+                (root / "fare.ts").write_text("function fare() { return 2 }\nfunction sell() { return fare() }\n")
+                if first == "session":
+                    self.assertEqual(post("/update", str(root).encode()), b"")
+                else:
+                    self.assertIn("1:function fare", grep(root))
+                # A second search could set up the project itself. Wait for the first request to finish the reading.
+                end = time.monotonic() + 20
+                while True:
+                    log = (self.place / "forma.log").read_text("utf-8")
+                    if f"{root} is up to date" in log:
+                        break
+                    self.assertLess(time.monotonic(), end, log)
+                    time.sleep(0.05)
+                project = json.loads((self.folder / f"{first}.json").read_bytes())
+                reader = project["readers"]["typescript"]
+                self.assertEqual(Path(reader["program"]), tools.program(program.parent, "typescript"))
+                answer = grep(root)
+                self.assertIn("called by 1", answer)
+                self.assertIn("fare.ts:2 sell", answer)
 
     def test_a_worktree_names_the_main_tree_but_can_have_its_own_language(self):
         main = self.tree("café Δ")

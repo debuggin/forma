@@ -12,6 +12,7 @@ use forma_lines::{Asked, Lines, escape, hand_over, sha256, whole};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 
 /// How cargo hands on to this program, when it calls it in the compiler's place, where the trees and the units are.
 const ROOT: &str = "FORMA_RUST_ROOT";
@@ -22,14 +23,15 @@ const UNITS: &str = "FORMA_RUST_UNITS";
 struct Tree<'a> {
     text: Vec<&'a str>,
     up: Vec<usize>,
-    down: Vec<Vec<usize>>,
+    // First line after this subtree. Children follow each other in the compiler's dump.
+    end: Vec<usize>,
 }
 
 const TOP: usize = usize::MAX;
 
 impl<'a> Tree<'a> {
     fn of(dump: &'a str) -> Self {
-        let (mut text, mut up, mut down): (Vec<&str>, Vec<usize>, Vec<Vec<usize>>) = (vec![], vec![], vec![]);
+        let (mut text, mut up, mut end) = (vec![], vec![], vec![]);
         let mut open: Vec<(usize, usize)> = vec![];
         for line in dump.lines() {
             let inner = line.trim_start_matches(' ');
@@ -37,32 +39,34 @@ impl<'a> Tree<'a> {
                 continue;
             }
             let depth = line.len() - inner.len();
-            while open.last().is_some_and(|(d, _)| *d >= depth) {
-                open.pop();
+            while let Some((_, n)) = open.pop_if(|(d, _)| *d >= depth) {
+                end[n] = text.len();
             }
             let at = text.len();
             up.push(open.last().map_or(TOP, |(_, i)| *i));
-            if let Some((_, parent)) = open.last() {
-                down[*parent].push(at);
-            }
             text.push(inner.trim_end());
-            down.push(vec![]);
+            end.push(0);
             open.push((depth, at));
         }
-        Tree { text, up, down }
+        for (_, n) in open {
+            end[n] = text.len();
+        }
+        Tree { text, up, end }
+    }
+    fn children(&self, at: usize) -> impl Iterator<Item = usize> {
+        let end = self.end[at];
+        std::iter::successors((at + 1 < end).then_some(at + 1), move |&n| {
+            (self.end[n] < end).then_some(self.end[n])
+        })
     }
     fn child(&self, at: usize, begins: &str) -> Option<usize> {
-        self.down[at].iter().copied().find(|c| self.text[*c].starts_with(begins))
+        self.children(at).find(|c| self.text[*c].starts_with(begins))
     }
     fn value(&self, at: usize, begins: &str) -> Option<&'a str> {
         self.child(at, begins).map(|c| self.text[c][begins.len()..].trim_end_matches(','))
     }
     fn below(&self, at: usize) -> std::ops::Range<usize> {
-        let mut end = at + 1;
-        while end < self.text.len() && self.up[end] != TOP && self.up[end] >= at {
-            end += 1;
-        }
-        at + 1..end
+        at + 1..self.end[at]
     }
 }
 
@@ -130,7 +134,7 @@ impl Trees {
 struct Reader {
     trees: Trees,
     lines: Lines,
-    files: HashMap<String, Option<(String, String)>>,
+    files: HashMap<String, Option<(String, Rc<str>)>>,
     functions: HashMap<String, String>,             // path -> file
     asked: HashMap<String, bool>,                   // functions a trait asks for
     impls: HashMap<String, String>,                 // path of an impl -> the type as it is written
@@ -140,13 +144,13 @@ struct Reader {
 
 impl Reader {
     /// The file from the root and its text; nothing for one of others.
-    fn file(&mut self, name: &str) -> Option<(String, String)> {
+    fn file(&mut self, name: &str) -> Option<(String, Rc<str>)> {
         let Reader { trees, files, .. } = self;
         files
             .entry(name.to_string())
             .or_insert_with(|| {
                 let path = trees.inside(Path::new(name))?;
-                Some((path, std::fs::read_to_string(name).ok()?))
+                Some((path, std::fs::read_to_string(name).ok()?.into()))
             })
             .clone()
     }
@@ -559,9 +563,9 @@ impl Reader {
                         continue;
                     };
                     let variant = t.value(n, "variant_index: ").unwrap_or("0");
-                    for f in &t.down[n] {
-                        let Some(index) = t.text[*f].strip_prefix("field ") else { continue };
-                        let Some(s) = t.child(*f, "Expr {").and_then(|e| t.value(e, "span: ")).and_then(span)
+                    for f in t.children(n) {
+                        let Some(index) = t.text[f].strip_prefix("field ") else { continue };
+                        let Some(s) = t.child(f, "Expr {").and_then(|e| t.value(e, "span: ")).and_then(span)
                         else {
                             continue;
                         };

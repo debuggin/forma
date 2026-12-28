@@ -25,11 +25,13 @@ class Discovery(unittest.TestCase):
         self.root.mkdir()
         self.place = self.home / ".forma"
         self.projects = self.place / "projects"
-        self.env = {"PATH": str(self.home / "bin"), "FORMA_PROJECTS": str(self.projects)}
+        self.env = {"PATH": str(self.home / "bin"), "FORMA_PROJECTS": str(self.projects),
+                    "FORMA_STORES": str(self.place / "stores")}
         self.enterContext(mock.patch.dict(os.environ, self.env, clear=True))
         self.enterContext(mock.patch.object(tools, "roots", return_value=[self.home]))
         self.enterContext(mock.patch.object(tools, "output", side_effect=self.output))
         self.enterContext(mock.patch.object(tools, "windows", return_value=False))
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         self.versions = {}
 
     def file(self, path, text=""):
@@ -118,6 +120,45 @@ class Discovery(unittest.TestCase):
                     self.assertIn("https://", said.getvalue())
                     if needs == "waiting":
                         self.assertEqual((folder / "new" / made.name).read_text(), "old")
+
+
+    def test_missing_runtime_tools_are_reported_only_for_the_project_using_them(self):
+        readers = {k: {"program": str(tools.program(self.place, k))} for k in ("go", "cpp", "csharp", "rust")}
+        self.file(self.projects / "one.json", json.dumps({"built": str(self.root), "readers": readers}))
+        self.file(self.projects / "two.json", json.dumps({"built": str(self.home), "readers": {}}))
+        with mock.patch.object(tools, "languages", return_value=set()):
+            reported = json.loads(tools.prepare(self.env)["FORMA_MISSING"])
+        self.assertEqual(list(reported), ["one"])
+        self.assertEqual(set(reported["one"]), set(readers))
+        for value in reported["one"].values():
+            self.assertEqual(value.count("https://"), 1)
+
+    def test_add_finds_the_build_and_preserves_explicit_settings(self):
+        self.tool("go", "go version go1.27.4", "go/bin")
+        self.tool("dotnet", "11.0.101 [sdk]", "dotnet")
+        self.file(self.place / "forma-csharp" / ("forma-csharp" + tools.EXE))
+        self.file(self.root / "out/compile_commands.json", json.dumps([{"file": str(self.root / "a.cpp")}]))
+        languages = {"cpp", "go", "csharp", "python", "lua"}
+        with mock.patch.object(tools, "languages", return_value=languages), mock.patch("subprocess.run") as run:
+            tools.add(self.root, self.place, self.env)
+            project, = self.projects.glob("*.json")
+            settings = json.loads(project.read_text("utf-8"))
+            readers = settings["readers"]
+            self.assertEqual(set(readers), languages)
+            self.assertEqual(Path(readers["cpp"]["commands"]), self.root / "out")
+            self.assertIn("commands", run.call_args.args[0])
+            self.assertEqual(readers["python"]["arguments"][0], "--pyrefly")
+            readers["go"]["environment"] = {"PATH": "own"}
+            self.file(project, json.dumps(settings))
+            tools.add(self.root, self.place, self.env)
+            self.assertEqual(json.loads(project.read_text("utf-8"))["readers"]["go"], readers["go"])
+            self.assertEqual(len(list(self.projects.glob("*.json"))), 1)
+
+    def test_a_project_with_no_reader_language(self):
+        with mock.patch.object(tools, "languages", return_value=set()):
+            tools.add(self.root, self.place, self.env)
+        project, = self.projects.glob("*.json")
+        self.assertEqual(json.loads(project.read_text("utf-8"))["readers"], {})
 
 
 if __name__ == "__main__":

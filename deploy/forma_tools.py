@@ -229,3 +229,116 @@ def projects(env):
                 yield path, project
         except (OSError, ValueError, AttributeError):
             pass  # The server reports malformed projects individually.
+
+
+def program(place, key):
+    if key == "csharp":
+        place = place / "forma-csharp"
+    if key in ("batch", "powershell"):
+        key = "shell"
+    return place / ("forma-" + key + EXE)
+
+
+def database(root):
+    # Build directories are often ignored by git. Prefer the latest database for this tree.
+    for path in sorted(root.rglob("compile_commands.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True):
+        if any(Path(c.get("file", "")).is_relative_to(root) for c in commands(path.parent)):
+            return path.parent
+    return root / "build"
+
+
+def runtime(tools, keys):
+    """The Go reader runs go, the Rust reader runs cargo, and the .NET host needs the SDK's root."""
+    env = tools.env.copy()
+    missing = {}
+    for key, name in (("go", "go"), ("rust", "cargo"), ("rust", "rustc"), ("csharp", "dotnet")):
+        if key not in keys:
+            continue
+        if binary := tools.find(name):
+            env["PATH"] = str(binary.parent) + os.pathsep + env["PATH"]
+            if name == "dotnet":
+                env["DOTNET_ROOT"] = str(binary.resolve().parent)
+        else:
+            missing[key] = NEED[name]
+    return env, missing
+
+
+def add(root, place, env):
+    keys = languages(root)
+    tools = Tools(env)
+    env, missing = runtime(tools, keys)
+    folder = Path(env["FORMA_PROJECTS"])
+    folder.mkdir(parents=True, exist_ok=True)
+    path, project = next(((p, s) for p, s in projects(env) if Path(s["built"]) == root), (None, None))
+    if path is None:
+        path = folder / (root.name + ".json")
+        if path.exists():
+            raise ValueError(f"{path} already names another project")
+        project = {"built": root.as_posix()}
+    readers = project.setdefault("readers", {})
+    for key in sorted(keys):
+        reader = readers.setdefault(key, {"program": program(place, key).as_posix()})
+        if key == "cpp" and "commands" not in reader:
+            reader["commands"] = database(root).as_posix()
+        if key == "python":
+            reader.setdefault("arguments", ["--pyrefly", (place / ("pyrefly" + EXE)).as_posix()])
+        if key == "csharp":
+            dest = Path(reader.setdefault("commands", (Path(env["FORMA_STORES"]) / path.stem / "csharp").as_posix()))
+            binary = Path(reader["program"])
+            if binary == program(place, key) and program(place / "new", key).is_file():
+                binary = program(place / "new", key)
+            if binary.is_file() and key not in missing and (not dest.exists() or not (dest / "compile_commands.json").exists()):
+                subprocess.run([binary, "commands", root, dest], cwd=root, env=env | reader.get("environment", {}),
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False)
+        print(f"{key}: {reader['program']}", reader.get("commands", ""))
+    for name, choice in tools.chosen.items():
+        print(f"{name} = {choice}")
+    path.write_text(json.dumps(project, indent=2) + "\n", "utf-8")
+    print(f"project: {path}")
+
+
+def prepare(env):
+    """Only on server start. Keep searches and session hooks free of compiler probes."""
+    settings = list(projects(env))
+    keys = {k for _, project in settings for k in project.get("readers", {})}
+    tools = Tools(env, databases(project for _, project in settings))
+    found, absent = runtime(tools, keys)
+    reports = {}
+    for path, project in settings:
+        missing = {}
+        readers = project.get("readers", {})
+        for key, reader in readers.items():
+            if not isinstance(reader, dict) or not isinstance(reader.get("program"), str):
+                continue
+            own = reader.get("environment", {})
+            if not isinstance(own, dict) or not all(isinstance(v, str) for v in own.values()):
+                continue
+            unavailable = runtime(Tools(env | own), [key])[1] if own else absent
+            binary = Path(reader["program"])
+            if key in unavailable:
+                missing[key] = unavailable[key]
+            elif not binary.is_file():
+                if key == "cpp" and not tools.archive():
+                    missing[key] = LLVM
+                else:
+                    missing[key] = f"{binary.name}: sh deploy/build.sh"
+            elif key in ("cpp", "csharp") and isinstance(reader.get("commands"), str) and not (
+                Path(reader["commands"]) / "compile_commands.json"
+            ).is_file():
+                missing[key] = ("compile_commands.json: configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+                                if key == "cpp" else "C# commands: restore the project and run sh deploy/run.sh add again")
+            elif key == "python":
+                args = reader.get("arguments", [])
+                if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+                    continue
+                if "--pyrefly" not in args[:-1] or not Path(args[args.index("--pyrefly") + 1]).is_file():
+                    missing[key] = "Pyrefly: sh deploy/build.sh"
+        try:
+            for key in languages(project["built"]) - readers.keys():
+                missing[key] = 'reader setup: sh deploy/run.sh add "<project folder>"'
+        except (OSError, ValueError):
+            pass  # A project that can't be opened is reported by the server.
+        if missing:
+            reports[path.stem] = missing
+    found["FORMA_MISSING"] = json.dumps(reports)
+    return found

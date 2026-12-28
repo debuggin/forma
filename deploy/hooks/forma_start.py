@@ -19,6 +19,7 @@ import http.client
 import json
 import os
 import re
+import runpy
 import shutil
 import signal
 import subprocess
@@ -167,6 +168,9 @@ def start(program, folder, env, url, until=None):
     until = until or time.monotonic() + PATIENCE
     if not program.is_file():
         raise OSError(f"{program} is not there")
+    tools = program.with_name("forma_tools.py")
+    if tools.is_file():
+        env = runpy.run_path(str(tools))["prepare"](env)
     if WINDOWS:
         apart = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.NORMAL_PRIORITY_CLASS}
         # Whether Ctrl+C counts is handed down, and the server is told to end with it.
@@ -263,6 +267,12 @@ def main():
     word = "".join(sys.argv[3:4])
     try:
         env = settings(folder)
+        if word == "add":
+            if len(sys.argv) != 5:
+                raise ValueError("give add the project's folder")
+            tools = Path(__file__).resolve().parent.parent / "forma_tools.py"
+            runpy.run_path(str(tools))["add"](Path(sys.argv[4]).resolve(), program.parent, env)
+            word = "anew"
         url = f"http://{env['FORMA_LISTEN']}/mcp"
         is_new = word != "session" and (word == "anew" or (program.parent / "new").is_dir())
         until = time.monotonic() + (PATIENCE_OF_SESSION if word == "session" else 3 * PATIENCE)

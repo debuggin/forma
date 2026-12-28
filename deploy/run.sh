@@ -13,10 +13,10 @@
 set -eu
 FORMA_CREDENTIALS=${FORMA_CREDENTIALS:-$HOME/.forma}
 PROGRAM=$FORMA_CREDENTIALS/forma
-if [ $# -gt 0 ] && [ "$1" != anew ]; then
+if [ $# -gt 0 ] && [ "$1" != anew ] && [ "$1" != add ]; then
   PROGRAM=$1
   shift
 fi
 HERE=$(dirname "$0")
 . "$HERE/python.sh"
-exec "$python" "$HERE/hooks/forma_start.py" "$PROGRAM" "$FORMA_CREDENTIALS" ${1:+"$1"}
+exec "$python" "$HERE/hooks/forma_start.py" "$PROGRAM" "$FORMA_CREDENTIALS" "$@"

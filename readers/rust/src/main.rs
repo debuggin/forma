@@ -862,21 +862,15 @@ fn in_place(words: &[String]) -> Result<i32> {
         hand_over(&to, &lines.end(&main, false))?;
         return Ok(code);
     }
-    let print = |tree: &str| {
+    let print = |tree: &str, what: &str| -> Result<String> {
         let mut run = Command::new(compiler);
         run.args(&same).args(lints).arg(format!("-Zunpretty={tree}")).env("RUSTC_BOOTSTRAP", "1");
-        run.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
-    };
-    let (names, typed) = (print("hir-tree")?, print("thir-tree")?);
-    let typed = std::thread::spawn(move || typed.wait_with_output());
-    let names = names.wait_with_output()?;
-    let typed = typed.join().expect("the reading of the typed tree does not fail")?;
-    for (told, tree) in [(&names, "names"), (&typed, "types")] {
+        let told = run.output()?;
         if !told.status.success() {
-            bail!("the compiler doesn't print its tree of {tree}: {}", String::from_utf8_lossy(&told.stderr));
+            bail!("the compiler doesn't print its tree of {what}: {}", String::from_utf8_lossy(&told.stderr));
         }
-    }
-    let (names, typed) = (String::from_utf8(names.stdout)?, String::from_utf8(typed.stdout)?);
+        Ok(String::from_utf8(told.stdout)?)
+    };
     let mut reader = Reader {
         trees: trees.clone(),
         lines: Lines::default(),
@@ -887,10 +881,10 @@ fn in_place(words: &[String]) -> Result<i32> {
         things: HashMap::new(),
         fields: HashMap::new(),
     };
+    let names = print("hir-tree", "names")?;
     let tree = Tree::of(&names);
     reader.declare(&tree)?;
     reader.uses(&tree);
-    reader.calls(&Tree::of(&typed))?;
     // Every file the compiler has read for this crate: it says them itself.
     let read = Command::new(compiler).args(&same).arg("--emit=dep-info=-").output()?;
     let read = String::from_utf8_lossy(&read.stdout).into_owned();
@@ -906,6 +900,10 @@ fn in_place(words: &[String]) -> Result<i32> {
         }
     }
     reader.left_out(&tree, &texts);
+    // The typed tree needs only the declarations. Release the dump and its index before
+    // rustc builds the next one.
+    drop((tree, names, texts));
+    reader.calls(&Tree::of(&print("thir-tree", "types")?))?;
     hand_over(&to, &reader.lines.end(&main, true))?;
     Ok(code)
 }

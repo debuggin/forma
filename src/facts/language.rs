@@ -53,7 +53,7 @@ impl Language {
             "rs" => Self::Rust,
             "lua" => Self::Lua,
             "py" => Self::Python,
-            "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs"
+            "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" | "svelte"
                 if !path.iter().any(|part| part == "node_modules") =>
             {
                 Self::TypeScript
@@ -378,10 +378,15 @@ mod tests {
 
     #[test]
     fn typescript_and_javascript_are_read_together() {
-        let files = ["a.ts", "a.tsx", "a.mts", "a.cts", "a.js", "a.jsx", "a.mjs", "a.cjs"];
+        let files = ["a.ts", "a.tsx", "a.mts", "a.cts", "a.js", "a.jsx", "a.mjs", "a.cjs", "a.svelte"];
         let language = Language::of(Path::new(files[0])).unwrap();
         assert_eq!(language.key(), "typescript");
-        let more = ["tsconfig.json", "node_modules/lib/index.js", "web/node_modules/ts/lib.d.ts"];
+        let more = [
+            "tsconfig.json",
+            "node_modules/lib/index.js",
+            "web/node_modules/ts/lib.d.ts",
+            "node_modules/ui/A.svelte",
+        ];
         assert_eq!(language.units(files.into_iter().chain(more)).len(), files.len());
         for file in files {
             assert_eq!(Language::of_unit(file), Some(language));

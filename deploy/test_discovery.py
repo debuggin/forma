@@ -43,7 +43,7 @@ class Discovery(unittest.TestCase):
                 "typescript": {"program": str(tools.program(self.place, "typescript"))},
             },
         }))
-        for suffix in "ts tsx mts cts js jsx mjs cjs".split():
+        for suffix in "ts tsx mts cts js jsx mjs cjs svelte".split():
             with mock.patch("subprocess.run", return_value=mock.Mock(returncode=0, stdout=f"a.{suffix}\0".encode())):
                 self.assertEqual(tools.languages(self.root), {"typescript"})
         with mock.patch.object(tools, "languages", return_value={"typescript"}):

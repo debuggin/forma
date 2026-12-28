@@ -6,7 +6,8 @@ const { execFileSync } = require('node:child_process')
 
 const slash = file => file.replaceAll('\\', '/')
 const sum = bytes => createHash('sha256').update(bytes).digest('hex')
-const source = file => /\.[cm]?[jt]s$|\.[jt]sx$/.test(file)
+const source = file => /\.[cm]?[jt]s$|\.[jt]sx$|\.svelte$/.test(file)
+const componentFile = file => file.endsWith('.d.svelte.ts') && file.slice(0, -'.d.svelte.ts'.length) + '.svelte'
 const packages = file => file.split('/').includes('node_modules')
 const oneLine = text => text.replace(/[\r\n\t]/g, ' ')
 
@@ -16,23 +17,9 @@ function argument(key) {
     return slash(path.resolve(process.argv[at + 1]))
 }
 
-// Only the compiler itself may run. A repository can put anything in a package, even one named
-// typescript. Load the very bytes checked against the published compilers, with no package entry point.
+// A repository can put anything in a package. Load the very bytes checked against a release,
+// without consulting package entry points or looking up dependencies in the project.
 const releases = fs.readFileSync(path.join(__dirname, 'forma-typescript.sha256'), 'utf8').split(/\s+/)
-const compilers = new Map()
-function compiler(file) {
-    if (!compilers.has(file)) {
-        const bytes = fs.readFileSync(file)
-        const loaded = { exports: {} }
-        if (releases.includes(sum(bytes))) {
-            const load = require('node:vm').compileFunction(bytes.toString(),
-                ['module', 'exports', 'require', '__filename', '__dirname'], { filename: file })
-            load(loaded, loaded.exports, require, file, path.dirname(file))
-        }
-        compilers.set(file, loaded.exports.createProgram ? loaded.exports : null)
-    }
-    return compilers.get(file)
-}
 
 function read(root, built, asked, out) {
     const names = new Map()
@@ -48,14 +35,32 @@ function read(root, built, asked, out) {
         return root !== built && packages(name) && !name.startsWith('../') && !fs.existsSync(file)
             ? path.join(built, name) : file
     }
-    function find(folder) {
+    const loaded = new Map()
+    function verified(file, hashes, imports) {
+        if (!loaded.has(file)) {
+            const bytes = fs.statSync(file, { throwIfNoEntry: false })?.isFile() && fs.readFileSync(file)
+            if (bytes && hashes.includes(sum(bytes))) {
+                const module = { exports: {} }
+                const load = require('node:vm').compileFunction(bytes.toString(),
+                    ['module', 'exports', 'require', '__filename', '__dirname'], { filename: file })
+                load(module, module.exports, imports, file, path.dirname(file))
+                loaded.set(file, module.exports)
+            } else loaded.set(file, null)
+        }
+        return loaded.get(file)
+    }
+    function lookup(folder, name, hashes, imports, fallback = name) {
         for (let here = folder; inside(relative(here)); here = path.dirname(here)) {
-            const file = installed(here + '/node_modules/typescript/lib/typescript.js')
-            if (fs.existsSync(file) && compiler(file)) return compiler(file)
+            const file = installed(here + '/node_modules/' + name)
+            const found = verified(file, hashes, imports)
+            if (found) return found
             if (!relative(here)) break
         }
-        const fallback = path.join(__dirname, 'typescript.js')
-        if (fs.existsSync(fallback) && compiler(fallback)) return compiler(fallback)
+        return verified(path.join(__dirname, fallback), hashes, imports)
+    }
+    function find(folder) {
+        const ts = lookup(folder, 'typescript/lib/typescript.js', releases, require, 'typescript.js')
+        if (ts) return ts
         throw Error('TypeScript compiler missing. Run sh deploy/build.sh or npm install --ignore-scripts --save-dev typescript@6.0.3')
     }
     // A file that is missing today may take the place of another tomorrow.
@@ -79,7 +84,8 @@ function read(root, built, asked, out) {
                 return ts.sys.readFile(installed(name))
             },
         }
-        const config = ts.getParsedCommandLineOfConfigFile(file, {}, host)
+        const extensions = svelte ? [{ extension: '.svelte', isMixedContent: true, scriptKind: ts.ScriptKind.Deferred }] : undefined
+        const config = ts.getParsedCommandLineOfConfigFile(file, {}, host, undefined, undefined, extensions)
         configs.set(file, { ts, config, inputs })
         for (const ref of config?.projectReferences ?? []) project(ts.resolveProjectReferencePath(ref))
     }
@@ -92,10 +98,15 @@ function read(root, built, asked, out) {
     } catch {
         paths = find(root).sys.readDirectory(root, undefined, ['**/node_modules', '**/.git']).map(relative)
     }
+    const projects = []
+    let components = asked.some(file => file.endsWith('.svelte'))
     for (const file of paths.filter(inside)) {
         if (source(file)) all.add(file)
-        if (/(^|\/)[tj]sconfig\.json$/.test(file)) project(root + '/' + file)
+        if (file.endsWith('.svelte')) components = true
+        if (/(^|\/)[tj]sconfig\.json$/.test(file)) projects.push(root + '/' + file)
     }
+    const svelte = components && require('./forma-typescript.svelte.cjs')(lookup, name => all.has(relative(name)), componentFile)
+    projects.forEach(project)
     const owner = new Map()
     for (const [, p] of [...configs].sort(([a], [b]) => a.length - b.length)) {
         for (const name of p.config?.fileNames ?? []) owner.set(relative(name), p)
@@ -134,7 +145,8 @@ function read(root, built, asked, out) {
                 host[key] = file => original(installed(file))
             }
         }
-        const program = ts.createProgram({ rootNames: config.fileNames, options: config.options,
+        const rootNames = svelte ? svelte.prepare(ts, config, host) : config.fileNames
+        const program = ts.createProgram({ rootNames, options: config.options,
             projectReferences: config.projectReferences, host })
         const ours = sf => sf && all.has(relative(sf.fileName))
         const tell = facts(ts, program, relative, ours)
@@ -147,9 +159,12 @@ function read(root, built, asked, out) {
             const uses = new Set()
             for (const spec of sf.imports ?? []) {
                 const found = program.getResolvedModuleFromModuleSpecifier?.(spec, sf)
+                    ?? host.resolveModuleNameLiterals?.([spec], sf.fileName, undefined, config.options, sf)[0]
                     ?? ts.resolveModuleName(spec.text, sf.fileName, config.options, host)
                 for (const name of [...found.failedLookupLocations ?? [], ...found.affectingLocations ?? []]) {
                     if (inside(relative(name))) paths.add(relative(name))
+                    const component = componentFile(name)
+                    if (component && inside(relative(component))) paths.add(relative(component))
                 }
                 const target = found.resolvedModule?.resolvedFileName
                 if (target && ours(program.getSourceFile(target))) uses.add(program.getSourceFile(target))
@@ -176,7 +191,7 @@ function read(root, built, asked, out) {
                 const seen = new Set([sf, ...globals])
                 let errors = config.errors?.length > 0
                 for (const file of seen) {
-                    if (file.parseDiagnostics.length) errors = true
+                    if (file.parseDiagnostics.length || file.svelte?.broken) errors = true
                     const { paths, uses } = imports(file)
                     for (const name of paths) inputs.add(name)
                     for (const other of uses) seen.add(other)
@@ -200,7 +215,11 @@ function facts(ts, program, relative, ours) {
     const check = program.getTypeChecker()
     const items = new Map()
     const indexed = new Set()
-    const line = node => node.getSourceFile().getLineAndCharacterOfPosition(node.getStart()).line + 1
+    function line(node) {
+        const sf = node.getSourceFile()
+        if (sf.svelte) return sf.svelte.line(sf.svelte.position(node))
+        return sf.getLineAndCharacterOfPosition(node.getStart()).line + 1
+    }
     const unwrap = node => {
         while (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node) ||
             ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) node = node.expression
@@ -212,6 +231,17 @@ function facts(ts, program, relative, ours) {
         const file = relative(sf.fileName)
         const stem = path.basename(file, path.extname(file))
         const seen = new Set()
+        const original = sf.svelte
+        if (original?.broken) return
+        if (original?.last) {
+            // The default export is the component itself. Its declaration in the conversion
+            // can be a class, a variable or a function, none of them written in the file.
+            const component = { id: 'ts|' + file + '|default', display: stem, node: sf, fn: true }
+            items.set(sf, component)
+            const exp = sf.statements.find(ts.isExportAssignment)
+            const decl = exp && symbol(exp.expression)?.valueDeclaration
+            if (decl) items.set(decl, component)
+        }
         function visit(node, around) {
             const method = ts.isMethodDeclaration(node) || ts.isMethodSignature(node)
             const fn = method || ts.isFunctionDeclaration(node) || ts.isConstructorDeclaration(node) ||
@@ -233,17 +263,18 @@ function facts(ts, program, relative, ours) {
                 if (ts.isExportAssignment(at) || !name && ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Default) name = 'default'
                 if (ts.isBinaryExpression(at)) name = at.left.getText()
                 if (ts.isAccessor(node)) name += ts.isGetAccessorDeclaration(node) ? '.get' : '.set'
-                if (name) {
+                const extent = name && original?.extent(at, node)
+                if (name && (!original || extent)) {
                     around = around ? around + '.' + name : name
                     if (!object) {
                         let id = 'ts|' + file + '|' + around
-                        if (seen.has(id)) id += '@@' + file + ':' + node.getStart()
+                        if (seen.has(id)) id += '@@' + file + ':' + (original ? original.position(at) : node.getStart())
                         seen.add(id)
                         const display = type || around.includes('.') ? around : stem + '.' + name
                         const virtual = method && !ts.isObjectLiteralExpression(node.parent) && !ts.isPrivateIdentifier(node.name) &&
                             !(ts.getCombinedModifierFlags(node) & (ts.ModifierFlags.Static | ts.ModifierFlags.Private))
                         const flags = (node.body ? 'd' : '') + (virtual ? 'v' : '') + (node.typeParameters ? 't' : '')
-                        const item = { id, display, node, at, fn, type, flags: flags || '-', virtual }
+                        const item = { id, display, node, at, fn, type, flags: flags || '-', virtual, extent }
                         items.set(node, item)
                         items.set(at, item)
                     }
@@ -272,11 +303,15 @@ function facts(ts, program, relative, ours) {
         const file = relative(sf.fileName)
         const lines = new Set()
         const say = (...words) => lines.add(words.map(word => oneLine(String(word))).join('\t'))
+        const original = sf.svelte
+        if (original?.broken) return lines
+        const component = items.get(sf)
         const called = new Set()
         function call(node, expr, from) {
             const value = unwrap(expr)
             const word = ts.isPropertyAccessExpression(value) ? value.name :
                 ts.isElementAccessExpression(value) ? value.argumentExpression : value
+            if (original && (!original.calls.has(original.position(node)) || original.position(word) < 0)) return
             called.add(word)
             const at = line(word)
             const name = word.text ?? 'a value'
@@ -287,10 +322,11 @@ function facts(ts, program, relative, ours) {
             if (built && target?.type) say('R', from, target.id, 'builds', file, at)
             // A union of different methods can have one common signature. It has no single target.
             const type = check.getNonNullableType(check.getTypeAtLocation(value))
-            let to = target?.fn && target.node.body ? target : item(signature) ?? target
-            // A parameter of type 'typeof price' need not be price.
+            let to = target?.fn && (target.node.body || ts.isSourceFile(target.node)) ? target : item(signature) ?? target
+            // A parameter of type 'typeof price' need not be price. In a component even
+            // two different branches of an expression can share one signature.
             const variable = s?.valueDeclaration
-            if (type.isUnion() || type.flags & ts.TypeFlags.Any ||
+            if (original && !s || type.isUnion() || type.flags & ts.TypeFlags.Any ||
                 variable && (ts.isParameter(variable) || ts.isVariableDeclaration(variable) && variable.type)) to = undefined
             if (to?.fn) {
                 const open = to.virtual && value.expression?.kind !== ts.SyntaxKind.SuperKeyword
@@ -304,11 +340,25 @@ function facts(ts, program, relative, ours) {
         function use(node, from) {
             const parent = node.parent
             if (called.has(node) || ts.isJsxClosingElement(parent)) return
+            if (original && original.position(node) < 0) return
             let s
             if (ts.isShorthandPropertyAssignment(parent)) s = check.getShorthandAssignmentValueSymbol(parent)
             else if (ts.isExportSpecifier(parent)) s = check.getExportSpecifierLocalTargetSymbol(parent)
             else if (!ts.isDeclarationName(node)) s = symbol(node)
-            const to = declared(s)
+            // The converter binds $store to a read of the store. Ask the checker about that
+            // argument, so an import alias or a local binding leads to the right declaration.
+            let to = declared(s)
+            const store = original?.store(node, s?.valueDeclaration)
+            const decl = store && symbol(store)?.valueDeclaration
+            if (decl && ts.isVariableDeclaration(decl) && ours(decl.getSourceFile())) {
+                const source = decl.getSourceFile()
+                const unit = relative(source.fileName)
+                const start = source.svelte ? source.svelte.position(decl) : decl.getStart()
+                if (start < 0) return
+                const name = decl.name.getText()
+                to = { id: 'ts|' + unit + '|store|' + name + '@@' + unit + ':' + start }
+                say('N', to.id, unit, line(decl), 'global', path.parse(unit).name + '.' + name, '-')
+            }
             if (!to) return
             if (to.fn && !ts.isAccessor(to.node)) {
                 say('E', from, to.id, 'names', file, line(node), '-')
@@ -333,12 +383,13 @@ function facts(ts, program, relative, ours) {
             }
         }
         function visit(node, from) {
+            if (component && node.parent === sf && original.inModule(node)) from = 'outside:' + file
             const own = items.get(node)
-            if (own && own.node === node) {
-                const first = line(own.at)
+            if (own && own.node === node && node !== sf) {
+                const first = own.extent?.first ?? line(own.at)
                 if (own.fn) {
-                    const last = sf.getLineAndCharacterOfPosition(node.end - 1).line + 1
-                    const head = sf.text.slice(own.at.getStart(), node.body?.getStart() ?? node.end)
+                    const last = own.extent?.last ?? sf.getLineAndCharacterOfPosition(node.end - 1).line + 1
+                    const head = own.extent?.head ?? sf.text.slice(own.at.getStart(), node.body?.getStart() ?? node.end)
                     say('F', own.id, file, first, last, own.flags, own.display, head.replace(/\s+/g, ' ').trim())
                     from = own.id
                     if (own.virtual) {
@@ -359,7 +410,8 @@ function facts(ts, program, relative, ours) {
             if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) use(node, from)
             node.forEachChild(child => visit(child, from))
         }
-        visit(sf, 'outside:' + file)
+        visit(sf, component?.id ?? 'outside:' + file)
+        if (component) say('F', component.id, file, 1, original.last, 'd', component.display, component.display)
         return lines
     }
 }

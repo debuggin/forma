@@ -200,13 +200,10 @@ the selected lines. Forma parses the commands itself, never starts a shell and n
 
 ## Who calls whom
 
-Every function with a hit has its callers after its name, on the same line: how many there are, and one or two of the
-nearest by name and place. A search that hits more than 24 functions gives only the numbers. If nothing is there, no caller
-is known.
-
-When a function is shown in full, Forma also lists all of this in detail, with the functions it calls, and counts the
-functions that a change to it can affect. For a type, it lists the code that constructs it and the code that reads and writes its
-fields. Where this information comes from depends on the language:
+When there is room for the details, Forma lists who calls the function, what it calls and how many functions a
+change to it can affect. A range read can give you these details even if you asked for only part of the function.
+In a broad search you may see just a summary of the callers or only the name and lines. For a type, Forma lists
+the code that constructs it and the code that reads and writes its fields. The source depends on the language.
 
 | What | Source of the information |
 |---|---|

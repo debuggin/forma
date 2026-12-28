@@ -3,18 +3,9 @@
 use super::graph::{Edge, Function, Graph, Kind, Lines as Rows, NONE, Open, Use, Way, Why};
 use super::language::Language;
 use super::states::Told;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
-
-/// So many callers and callees are named; of the rest their number and where they are.
-const NAMED: usize = 12;
-/// So many more callers are given by their places alone.
-const SHORT: usize = 60;
-/// So many places are given for one caller, and so many of a sort that is not settled or not seen.
-const PLACES: usize = 4;
-/// So many fields of a type are told of.
-const FIELDS: usize = 24;
 
 /// By what the callers are sorted: tests last, then file, line and number of the function.
 type Place<'a> = (bool, &'a str, u32, u32);
@@ -162,34 +153,14 @@ impl Graph {
             let whole = self.things[field].name.as_str();
             &whole[inside(whole).unwrap_or_default()..]
         };
-        let mut fields: Vec<(&str, &[Use])> =
-            fields.map(|field| (name(field), self.uses_of(*field))).collect();
-        let left = fields.len().saturating_sub(FIELDS);
-        fields.truncate(FIELDS);
-        for (name, uses) in fields {
-            let places = |way: Way| -> BTreeSet<(bool, String)> {
-                let of = uses
-                    .iter()
-                    .filter(|one| one.way == way)
-                    .map(|one| self.files[one.file as usize].as_str());
-                uses.iter()
-                    .filter(|one| one.way == way)
-                    .zip(of)
-                    .map(|(one, file)| (is_test(file), format!("{file}:{}", one.line)))
-                    .collect()
+        for (name, uses) in fields.map(|field| (name(field), self.uses_of(*field))) {
+            let at = |way: Way| {
+                let of = uses.iter().filter(|one| one.way == way);
+                let of =
+                    of.map(|one| (self.files[one.file as usize].as_str(), one.line)).collect::<BTreeSet<_>>();
+                if of.is_empty() { "nowhere".to_string() } else { format!("at {}", all_places(&of)) }
             };
-            let (written, read) = (places(Way::Writes), places(Way::Reads));
-            let first: Vec<&str> = written.iter().take(PLACES).map(|(_, place)| place.as_str()).collect();
-            let more = some(written.len().saturating_sub(PLACES), " and ", " more");
-            let written = if first.is_empty() {
-                "nowhere".to_string()
-            } else {
-                format!("at {}{more}", first.join(", "))
-            };
-            writeln!(out, " {name}: written {written}; read at {}", number(read.len(), "place")).unwrap();
-        }
-        if left > 0 {
-            writeln!(out, " and {} more", number(left, "field")).unwrap();
+            writeln!(out, " {name}: written {}; read {}", at(Way::Writes), at(Way::Reads)).unwrap();
         }
         self.unseen_word(&mut out, word(None, &it.name), it.file, (it.line, last as u32), &HashSet::new());
         out
@@ -208,10 +179,10 @@ impl Graph {
             all => writeln!(out, "{how} in {}{}:", number(all, "function"), some(tests, ", ", " in tests"))
                 .unwrap(),
         }
-        for ((_, file, source), lines) in users.iter().take(NAMED) {
-            writeln!(out, " {file}:{} {}", places(lines), self.short(*source)).unwrap();
-        }
-        self.rest(out, users.iter().skip(NAMED).map(|((test, file, _), lines)| (*test, *file, lines)));
+        let users = users.iter();
+        let users =
+            users.map(|((_, file, id), lines)| (*file, format!("{} {}", places(lines), self.short(*id))));
+        by_file(out, users);
     }
 
     /// The name of a function that is not ours but calls ours, like a container that calls an allocator. It has no place.
@@ -261,9 +232,8 @@ impl Graph {
         (callers, library)
     }
 
-    /// Who calls it, in one line that names so many of the callers: those nearest to it, and tests last. Nothing when no
-    /// caller is known.
-    pub fn callers_in_short(&self, function: u32, most: usize) -> Option<String> {
+    /// Who calls it, in one line: those nearest to it first, and tests last. Nothing when no caller is known.
+    pub fn callers_in_short(&self, function: u32) -> Option<String> {
         let (callers, _) = self.callers_of(function);
         // One that calls it in several files, as a macro can, counts once.
         let count = callers.keys().map(|(.., id)| *id).collect::<BTreeSet<_>>().len();
@@ -272,15 +242,15 @@ impl Graph {
         let near = |file: &str| home.split('/').zip(file.split('/')).take_while(|(a, b)| a == b).count();
         let mut nearest: Vec<_> = callers.iter().collect();
         nearest.sort_by_key(|((test, file, ..), _)| (*test, std::cmp::Reverse(near(file))));
-        let mut named: Vec<String> = Vec::new();
-        for ((_, file, _, id), calls) in nearest.iter().take(most) {
-            let line = calls.lines.first().copied().unwrap_or_default();
-            let place = if *file == home { format!("line {line}") } else { format!("{file}:{line}") };
-            named.push(format!("{place} {}", self.short(*id)));
-        }
-        let more = if named.is_empty() { "" } else { &some(callers.len() - named.len(), " and ", " more") };
-        let between = if named.is_empty() { "" } else { ": " };
-        (count > 0).then(|| format!("called by {count}{between}{}{more}", named.join(", ")))
+        let named = nearest.into_iter().map(|((_, file, _, id), calls)| {
+            let file = if *file == home { "line " } else { *file };
+            (file, format!("{} {}", places(&calls.lines), self.short(*id)))
+        });
+        let named: Vec<String> = files(named)
+            .into_iter()
+            .map(|(file, all)| format!("{file}{}{}", if file == "line " { "" } else { ":" }, all.join(", ")))
+            .collect();
+        (count > 0).then(|| format!("called by {count}: {}", named.join("; ")))
     }
 
     fn called_by(&self, out: &mut String, function: u32) {
@@ -291,14 +261,11 @@ impl Graph {
             0 => out.push_str("called by nothing the compiler sees\n"),
             _ => writeln!(out, "called by {}{}:", functions.len(), some(tests, ", ", " in tests")).unwrap(),
         }
-        for ((_, file, _, id), Calls { lines, how }) in callers.iter().take(NAMED) {
+        let callers = callers.iter().map(|((_, file, _, id), Calls { lines, how })| {
             let how: String = how.iter().copied().collect();
-            writeln!(out, " {file}:{} {}{how}", places(lines), self.short(*id)).unwrap();
-        }
-        self.rest(
-            out,
-            callers.iter().skip(NAMED).map(|((test, file, ..), calls)| (*test, *file, &calls.lines)),
-        );
+            (*file, format!("{} {}{how}", places(lines), self.short(*id)))
+        });
+        by_file(out, callers);
         if !library.is_empty() {
             writeln!(out, " also by {}", others(&library)).unwrap();
         }
@@ -310,25 +277,25 @@ impl Graph {
             Some(Language::Python) => types.iter().filter(|name| !name.contains(' ')).cloned().collect(),
             Some(_) => types.iter().cloned().collect(),
         };
-        let through: BTreeSet<String> = self
+        let through: BTreeSet<(&str, u32)> = self
             .open
             .iter()
             .filter(|call| call.pointer && types.contains(&call.what))
-            .map(|call| format!("{}:{}", self.files[call.file as usize], call.line))
+            .map(|call| (self.files[call.file as usize].as_str(), call.line))
             .collect();
         if !through.is_empty() {
             let how = match self.language_of(function) {
                 Some(Language::Python) => "it is also taken as a value, and may be the one that is called",
                 _ => "may be called through a pointer of its type",
             };
-            writeln!(out, " {how} at {}", few(&through)).unwrap();
+            writeln!(out, " {how} at {}", all_places(&through)).unwrap();
         }
         if !for_others.is_empty() {
             let who = match self.language_of(function) {
                 Some(Language::Python) => "Python or code of others",
                 _ => "code of others",
             };
-            writeln!(out, " {who} may call it as {}", few(&for_others)).unwrap();
+            writeln!(out, " {who} may call it as {}", named(&for_others)).unwrap();
         }
     }
 
@@ -367,21 +334,20 @@ impl Graph {
         if !seen.is_empty() {
             writeln!(out, "calls {}:", seen.len()).unwrap();
         }
-        for (target, kinds) in seen.iter().take(NAMED) {
+        let callees = seen.iter().map(|(target, kinds)| {
             let it = &self.functions[*target as usize];
-            write!(out, " {} {}:{}", self.short(*target), self.files[it.file as usize], it.first).unwrap();
+            let mut callee = format!("{} {}", it.first, self.short(*target));
             let under = self.under(*target);
             if kinds.contains(&Kind::Virtual) && !under.is_empty() {
-                let names: Vec<String> = under.iter().take(PLACES).map(|id| self.short(*id)).collect();
-                let more = some(under.len().saturating_sub(PLACES), " and ", " more");
-                write!(out, " or what overrides it: {}{more}", names.join(", ")).unwrap();
+                let names = under.iter().map(|id| self.short(*id)).collect();
+                write!(callee, " (or what overrides it: {})", named(&names)).unwrap();
             }
             if kinds.len() == 1 && kinds.contains(&Kind::Names) {
-                out.push_str(self.named_only(function));
+                callee.push_str(self.named_only(function));
             }
-            out.push('\n');
-        }
-        self.more(out, seen.iter().skip(NAMED).map(|(id, _)| self.file_of(*id)));
+            (self.files[it.file as usize].as_str(), callee)
+        });
+        by_file(out, callees);
         if !handed.is_empty() {
             writeln!(out, " and {} that its callers hand it", number(handed.len(), "lambda")).unwrap();
         }
@@ -404,7 +370,7 @@ impl Graph {
                 _ if pointer => !reached.is_empty(),
                 _ => self.is_a_name(language, &call.what),
             };
-            if !ours || !told.insert((call.pointer, &call.what)) || told.len() > PLACES {
+            if !ours || !told.insert((call.pointer, &call.what)) {
                 continue;
             }
             if !pointer {
@@ -416,7 +382,7 @@ impl Graph {
             let what = if names.is_empty() {
                 "what it holds is not known".to_string()
             } else {
-                format!("it can hold {}", few(&names))
+                format!("it can hold {}", named(&names))
             };
             writeln!(out, " not settled: line {} calls through {}; {what}", call.line, call.what).unwrap();
         }
@@ -458,15 +424,7 @@ impl Graph {
             let mut parts: Vec<(usize, String)> =
                 parts.into_iter().map(|(name, count)| (count, name)).collect();
             parts.sort_unstable_by(|a, b| b.cmp(a));
-            let mut list: Vec<String> =
-                parts.iter().take(6).map(|(count, name)| format!("{name} {count}")).collect();
-            if parts.len() > 6 {
-                list.push(format!(
-                    "{} more folders {}",
-                    parts.len() - 6,
-                    parts[6..].iter().map(|(count, _)| count).sum::<usize>()
-                ));
-            }
+            let mut list: Vec<String> = parts.iter().map(|(count, name)| format!("{name} {count}")).collect();
             if tests > 0 {
                 list.push(format!("tests {tests}"));
             }
@@ -479,16 +437,16 @@ impl Graph {
         let seen: HashSet<(u32, u32)> =
             self.callers(function).iter().map(|edge| (edge.file, edge.line)).collect();
         let language = self.language_of(function);
-        let named = |call: &&Open| {
+        let is_named = |call: &&Open| {
             !call.pointer
                 && self.language(call.file) == language
                 && language.map_or(call.what == word, |language| language.same(&call.what, word))
         };
-        let templates: BTreeSet<String> = self
+        let templates: BTreeSet<(&str, u32)> = self
             .open
             .iter()
-            .filter(named)
-            .map(|call| format!("{}:{}", self.files[call.file as usize], call.line))
+            .filter(is_named)
+            .map(|call| (self.files[call.file as usize].as_str(), call.line))
             .collect();
         if !templates.is_empty() {
             let what = if language == Some(Language::Cpp) {
@@ -496,7 +454,7 @@ impl Graph {
             } else {
                 "something is called that is"
             };
-            writeln!(out, "not settled: {what} named {word} at {}", few(&templates)).unwrap();
+            writeln!(out, "not settled: {what} named {word} at {}", all_places(&templates)).unwrap();
         }
         self.unseen_word(out, word, it.file, (it.first, it.last), &seen);
         let parts = self.skipped.get(&it.file).into_iter().flatten();
@@ -519,11 +477,11 @@ impl Graph {
         seen: &HashSet<(u32, u32)>,
     ) {
         let own = |file: u32, line: u32| file == home && (lines.0..=lines.1).contains(&line);
-        let mut texts: BTreeMap<Why, BTreeSet<String>> = BTreeMap::new();
+        let mut texts: BTreeMap<Why, BTreeSet<(&str, u32)>> = BTreeMap::new();
         let Some(language) = self.language(home) else { return };
         for (why, file, line) in self.unseen_places(language, word) {
             if !own(file, line) && !seen.contains(&(file, line)) {
-                texts.entry(why).or_default().insert(format!("{}:{line}", self.files[file as usize]));
+                texts.entry(why).or_default().insert((self.files[file as usize].as_str(), line));
             }
         }
         for (why, places) in texts {
@@ -533,47 +491,7 @@ impl Graph {
                 Why::LeftOut => "lines this build leaves out",
                 Why::InScript => "scripts of the shell with Python in them",
             };
-            writeln!(out, "not seen: {word} also stands in {why}: {}", few(&places)).unwrap();
-        }
-    }
-
-    /// The callers that are not named: their places, by folder. Of tests, and of what goes beyond that, the number.
-    fn rest<'a>(&self, out: &mut String, places: impl Iterator<Item = (bool, &'a str, &'a BTreeSet<u32>)>) {
-        let mut folders: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-        let (mut all, mut shown, mut tests, mut beyond) = (0, 0, 0, Vec::new());
-        for (test, file, lines) in places {
-            all += 1;
-            if test {
-                tests += 1;
-            } else if shown == SHORT {
-                beyond.push(file);
-            } else {
-                shown += 1;
-                let (folder, name) = file.rsplit_once('/').unwrap_or((".", file));
-                folders.entry(folder).or_default().push(format!("{name}:{}", self::places(lines)));
-            }
-        }
-        if all == 0 {
-            return;
-        }
-        writeln!(out, " and {all} more{}", if shown > 0 { ":" } else { "" }).unwrap();
-        for (folder, places) in folders {
-            writeln!(out, " {folder}: {}", places.join(", ")).unwrap();
-        }
-        self.more(out, beyond.into_iter());
-        if tests > 0 {
-            writeln!(out, " {}", number(tests, "function") + " in tests").unwrap();
-        }
-    }
-
-    pub(super) fn more<'a>(&self, out: &mut String, files: impl Iterator<Item = &'a str>) {
-        let mut parts: BTreeMap<String, usize> = BTreeMap::new();
-        for file in files {
-            *parts.entry(part(file)).or_default() += 1;
-        }
-        if !parts.is_empty() {
-            let list: Vec<String> = parts.iter().map(|(part, count)| format!("{part} {count}")).collect();
-            writeln!(out, " and {} more: {}", parts.values().sum::<usize>(), list.join(", ")).unwrap();
+            writeln!(out, "not seen: {word} also stands in {why}: {}", all_places(&places)).unwrap();
         }
     }
 
@@ -628,7 +546,7 @@ impl Graph {
         let lines: Vec<usize> = lines.iter().map(|line| *line as usize).collect();
         let around = self.functions_at(Path::new(file), &lines).into_iter().flatten();
         let names: BTreeSet<String> = around.map(|id| self.short(id)).collect();
-        if names.is_empty() { String::new() } else { format!(" {}", few(&names)) }
+        if names.is_empty() { String::new() } else { format!(" {}", named(&names)) }
     }
 
     fn file_of(&self, function: u32) -> &str {
@@ -730,9 +648,7 @@ fn is_coroutine_part(name: &str) -> bool {
 
 /// Names code that is not ours.
 pub(super) fn others(names: &BTreeSet<&str>) -> String {
-    let first: Vec<&str> = names.iter().take(PLACES).copied().collect();
-    let more = some(names.len().saturating_sub(PLACES), " and ", " more");
-    format!("code of others: {}{more}", first.join(", "))
+    format!("code of others: {}", names.iter().copied().collect::<Vec<_>>().join(", "))
 }
 
 pub(super) fn is_test(file: &str) -> bool {
@@ -754,13 +670,42 @@ fn part(file: &str) -> String {
 }
 
 pub(super) fn places(lines: &BTreeSet<u32>) -> String {
-    let named: Vec<String> = lines.iter().take(PLACES).map(u32::to_string).collect();
-    named.join(",") + &some(lines.len().saturating_sub(PLACES), " and ", " more")
+    lines.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
 }
 
-fn few(all: &BTreeSet<String>) -> String {
-    let named: Vec<&str> = all.iter().take(PLACES).map(String::as_str).collect();
-    named.join(", ") + &some(all.len().saturating_sub(PLACES), " and ", " more")
+/// All these places, tests last. A file stands once, with its lines.
+pub(super) fn all_places<'a>(places: impl IntoIterator<Item = &'a (&'a str, u32)>) -> String {
+    let mut lines: BTreeMap<(bool, &str), BTreeSet<u32>> = BTreeMap::new();
+    for (file, line) in places {
+        lines.entry((is_test(file), file)).or_default().insert(*line);
+    }
+    let named = lines.iter().map(|((_, file), lines)| format!("{file}:{}", self::places(lines)));
+    named.collect::<Vec<_>>().join(", ")
+}
+
+/// What there is to say of each file, the files in the order in which they come first.
+fn files<'a>(all: impl Iterator<Item = (&'a str, String)>) -> Vec<(&'a str, Vec<String>)> {
+    let mut found: Vec<(&str, Vec<String>)> = Vec::new();
+    let mut at: HashMap<&str, usize> = HashMap::new();
+    for (file, one) in all {
+        let at = *at.entry(file).or_insert(found.len());
+        if at == found.len() {
+            found.push((file, Vec::new()));
+        }
+        found[at].1.push(one);
+    }
+    found
+}
+
+/// A line for each file: the lines and names in it.
+pub(super) fn by_file<'a>(out: &mut String, all: impl Iterator<Item = (&'a str, String)>) {
+    for (file, all) in files(all) {
+        writeln!(out, " {file}:{}", all.join(", ")).unwrap();
+    }
+}
+
+pub(super) fn named(all: &BTreeSet<String>) -> String {
+    all.iter().map(String::as_str).collect::<Vec<_>>().join(", ")
 }
 
 pub(super) fn number(count: usize, what: &str) -> String {

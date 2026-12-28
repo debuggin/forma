@@ -6,7 +6,7 @@
 //! a reading; the last one is used, and what has changed since is said.
 
 use super::answer::Lines;
-use super::answer::{is_test, number, places, some};
+use super::answer::{is_test, named, number, places, some};
 use super::diff::Change;
 use super::files::Files;
 use super::graph::Graph;
@@ -23,12 +23,6 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-
-/// So many rows are given for one name, and so many names for one function; the rest is counted.
-const ROWS: usize = 12;
-const NAMES: usize = 8;
-/// So many places are given in one row that tells of several.
-const FEW: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Space {
@@ -466,11 +460,8 @@ impl Known {
         if !rows.is_empty() {
             writeln!(out, "uses by name:").unwrap();
         }
-        for row in rows.iter().take(NAMES) {
+        for row in rows {
             writeln!(out, " {row}").unwrap();
-        }
-        if rows.len() > NAMES {
-            writeln!(out, " and {}", number(rows.len() - NAMES, "more name")).unwrap();
         }
         self.old(&mut out, &told);
         out
@@ -489,7 +480,7 @@ impl Known {
         let here = here.filter(|entry| lines.contains(&(entry.line as usize)));
         let names: BTreeSet<Name> = here.map(|entry| self.names.name(entry).clone()).collect();
         let mut told = BTreeSet::new();
-        for name in names.iter().filter(|name| name.0 != Space::File).take(NAMES) {
+        for name in names.iter().filter(|name| name.0 != Space::File) {
             self.used_as(&mut out, graph, name, &mut told);
         }
         self.old(&mut out, &told);
@@ -517,7 +508,7 @@ impl Known {
 
     /// Who uses a name that is offered in what was asked for.
     fn used_as(&self, out: &mut String, graph: &Graph, name: &Name, told: &mut BTreeSet<String>) {
-        let mut rows = self.rows(name, |entry| entry.way != Way::Offers);
+        let rows = self.rows(name, |entry| entry.way != Way::Offers);
         let (space, text) = (name.0.name(), &name.1);
         let unclear = self.unclear(name);
         if rows.is_empty() && unclear.is_empty() && name.0 == Space::C {
@@ -535,16 +526,13 @@ impl Known {
             )
             .unwrap(),
         }
-        let rest =
-            if all > ROWS { rows.split_off(&rows.keys().nth(ROWS).unwrap().clone()) } else { Rows::new() };
         for ((_, file), lines) in &rows {
             writeln!(out, " {file}:{}{}", places(lines), graph.around(file, lines)).unwrap();
             told.insert(file.clone());
         }
-        graph.more(out, rest.keys().map(|(_, file)| file.as_str()));
         if !unclear.is_empty() {
             let last = last(&name.1);
-            writeln!(out, " not settled: {last} on a value nobody knows, at {}", few(&unclear)).unwrap();
+            writeln!(out, " not settled: {last} on a value nobody knows, at {}", in_files(&unclear)).unwrap();
         }
     }
 
@@ -572,7 +560,7 @@ impl Known {
                 told.extend(offered.iter().map(|place| file_of(place)));
                 Some(format!(
                     "Lua {text}{}",
-                    if to.is_empty() { String::new() } else { format!(", {}", few(&to)) }
+                    if to.is_empty() { String::new() } else { format!(", {}", named(&to)) }
                 ))
             }
             // Exports of systems and libraries are none of ours.
@@ -594,8 +582,7 @@ impl Known {
                 let mut row = format!("{} {text}", space.name());
                 if !columns.is_empty() {
                     let columns: Vec<&str> = columns.iter().copied().collect();
-                    let more = some(columns.len().saturating_sub(NAMES), " and ", " more");
-                    row += &format!(" ({}{more})", columns[..columns.len().min(NAMES)].join(", "));
+                    row += &format!(" ({})", columns.join(", "));
                 }
                 if space != Space::File {
                     row += &format!(", {how}");
@@ -605,7 +592,7 @@ impl Known {
                     parts.push(format!(
                         "{} at {}",
                         if space == Space::Sql { "made" } else { "declared" },
-                        few(&offered)
+                        in_files(&offered)
                     ));
                 }
                 for (word, all) in [("also written", by(Way::Writes)), ("also read", by(Way::Uses))] {
@@ -648,7 +635,7 @@ impl Known {
         let changed: BTreeSet<String> =
             told.iter().filter(|file| self.changed.contains_key(*file)).cloned().collect();
         if !changed.is_empty() {
-            writeln!(out, " (by name as it was before {} changed{})", few(&changed), self.why()).unwrap();
+            writeln!(out, " (by name as it was before {} changed{})", named(&changed), self.why()).unwrap();
         }
     }
 
@@ -677,8 +664,8 @@ impl Known {
                     || names.begin_in.contains_key(file)
                     || past.made.keys().any(|(known, _)| known == file))
         };
-        let named: Vec<&String> = changes.keys().filter(|file| is_named(file)).collect();
-        let mut before = if named.is_empty() { HashMap::new() } else { old(&named) };
+        let with_names: Vec<&String> = changes.keys().filter(|file| is_named(file)).collect();
+        let mut before = if with_names.is_empty() { HashMap::new() } else { old(&with_names) };
         for (file, change) in changes {
             // Of a file that others start, all of it counts for them; of any other only that it is gone.
             if change.is_gone || starts(file) {
@@ -749,31 +736,22 @@ impl Known {
             if rows.is_empty() {
                 continue;
             }
-            let all = rows.len();
             writeln!(
                 out,
                 "{} {} is used by name in {} unchanged:",
                 name.0.name(),
                 name.1,
-                number(all, "file")
+                number(rows.len(), "file")
             )
             .unwrap();
-            // Here the overlooked one can be any of them, so more are named than in an answer.
-            let most = ROWS * 4;
-            let rest = if all > most {
-                rows.split_off(&rows.keys().nth(most).unwrap().clone())
-            } else {
-                Rows::new()
-            };
             for ((_, file), lines) in &rows {
                 writeln!(out, " {file}:{}{}", places(lines), graph.around(file, lines)).unwrap();
                 told.insert(file.clone());
             }
-            graph.more(&mut out, rest.keys().map(|(_, file)| file.as_str()));
         }
         self.gone(&mut out, changes, &past, &is_touched);
         if !unknown.is_empty() {
-            writeln!(out, "by name: not known until read again: {}{}", few(&unknown), self.why()).unwrap();
+            writeln!(out, "by name: not known until read again: {}{}", named(&unknown), self.why()).unwrap();
         }
         out
     }
@@ -804,8 +782,13 @@ impl Known {
             }
         }
         for ((space, name), places) in gone {
-            writeln!(out, "{} {name} is used and nothing offers it any more: {}", space.name(), few(&places))
-                .unwrap();
+            writeln!(
+                out,
+                "{} {name} is used and nothing offers it any more: {}",
+                space.name(),
+                in_files(&places)
+            )
+            .unwrap();
         }
     }
 }
@@ -818,21 +801,25 @@ fn rows<'a>(places: impl Iterator<Item = (&'a str, u32)>) -> Rows {
     rows
 }
 
-/// A few of the places in one row; the files stand once.
+/// The places in one row; the files stand once.
 fn list(rows: &Rows) -> Option<String> {
     if rows.is_empty() {
         return None;
     }
-    let named: Vec<String> =
-        rows.iter().take(FEW).map(|((_, file), lines)| format!("{file}:{}", places(lines))).collect();
-    let more = rows.len().saturating_sub(FEW);
-    let more = if more > 0 { format!(" and {}", number(more, "more file")) } else { String::new() };
-    Some(named.join(", ") + &more)
+    let named = rows.iter().map(|((_, file), lines)| format!("{file}:{}", places(lines)));
+    Some(named.collect::<Vec<_>>().join(", "))
 }
 
-fn few(all: &BTreeSet<String>) -> String {
-    let named: Vec<&str> = all.iter().take(FEW).map(String::as_str).collect();
-    named.join(", ") + &some(all.len().saturating_sub(FEW), " and ", " more")
+/// Places written as file:line.
+fn in_files(all: &BTreeSet<String>) -> String {
+    let split = |place: &'_ String| -> Option<(String, u32)> {
+        let (file, line) = place.rsplit_once(':')?;
+        Some((file.to_string(), line.parse().ok()?))
+    };
+    let places: Option<Vec<(String, u32)>> = all.iter().map(split).collect();
+    let row =
+        |places: Vec<(String, u32)>| list(&rows(places.iter().map(|(file, line)| (file.as_str(), *line))));
+    places.and_then(row).unwrap_or_else(|| named(all))
 }
 
 fn file_of(place: &str) -> String {

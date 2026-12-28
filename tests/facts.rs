@@ -70,7 +70,7 @@ fn callers_callees_and_reach() {
     let graph = tree.take(&(a + &b));
     assert_eq!(
         asked(&graph, "twice"),
-        "called by 1:\n b.cpp:7 space::user\ncalls 1:\n space::base a.cpp:2\na change reaches 1 function: . 1\n"
+        "called by 1:\n b.cpp:7 space::user\ncalls 1:\n a.cpp:2 space::base\na change reaches 1 function: . 1\n"
     );
     assert_eq!(
         asked(&graph, "base"),
@@ -114,7 +114,7 @@ fn a_virtual_call_reaches_what_overrides() {
         + &edge("user", "Base::run", "virtual", "a.cpp", 5)
         + "Z\ta.cpp\twhole\n";
     let graph = tree.take(&told);
-    assert!(asked(&graph, "user").contains("Base::run a.cpp:1 or what overrides it: Left::run"));
+    assert!(asked(&graph, "user").contains("a.cpp:1 Base::run (or what overrides it: Left::run"));
     assert!(asked(&graph, "Left::run").starts_with("called by 1:\n a.cpp:5 space::user (virtual)"));
 }
 
@@ -203,7 +203,7 @@ fn a_type_with_its_builders_and_fields() {
     assert_eq!(
         facts.answer(&tree.root().join("a.h"), 1, 4, Instant::now()).unwrap(),
         "built in 1 function:\n a.cpp:2 space::make\nnamed in 1 function:\n a.cpp:2 space::make\n \
-         size: written at a.cpp:2; read at 1 place\n depth: written nowhere; read at 0 places\n"
+         size: written at a.cpp:2; read at a.cpp:3\n depth: written nowhere; read nowhere\n"
     );
 }
 
@@ -322,10 +322,7 @@ fn a_command_is_called_by_its_whole_name() {
         "that it has Python in it does not mean that it is not read: {changed}"
     );
     let log = asked(&graph, "log::info");
-    assert!(
-        log.contains("not settled: something is called that is named log::info at a.sh:2, a.sh:9\n"),
-        "{log}"
-    );
+    assert!(log.contains("not settled: something is called that is named log::info at a.sh:2,9\n"), "{log}");
     assert!(
         log.contains("not seen: log::info also stands in files not read by any unit of this build: d.sh:1\n"),
         "{log}"
@@ -360,7 +357,7 @@ fn a_function_no_reader_has_understood_says_so() {
 }
 
 #[test]
-fn many_callers_are_a_number_and_places() {
+fn all_callers_are_named_and_those_of_one_file_stand_together() {
     let tree = Tree::new(&[("a.cpp", "")]);
     let mut told = function("work", "a.cpp", 1, 5, "d");
     for i in 0..15 {
@@ -368,10 +365,14 @@ fn many_callers_are_a_number_and_places() {
             + &edge(&format!("f{i:02}"), "work", "call", "src/deep/b.cpp", 10 * i + 5));
     }
     told += &(function("check", "tests/c.cpp", 1, 9, "d") + &edge("check", "work", "call", "tests/c.cpp", 3));
-    let answer = asked(&tree.take(&(told + "Z\ta.cpp\twhole\n")), "work");
-    assert!(answer.starts_with("called by 16, 1 in tests:\n src/deep/b.cpp:5 space::f00\n"), "{answer}");
-    let rest = " src/deep/b.cpp:115 space::f11\n and 4 more:\n src/deep: b.cpp:125, b.cpp:135, b.cpp:145\n 1 function in tests\n";
-    assert!(answer.contains(rest), "{answer}");
+    let graph = tree.take(&(told + "Z\ta.cpp\twhole\n"));
+    let named: Vec<String> = (0..15).map(|i| format!("{} space::f{i:02}", 10 * i + 5)).collect();
+    let named = format!("src/deep/b.cpp:{}", named.join(", "));
+    let answer = asked(&graph, "work");
+    let all = format!("called by 16, 1 in tests:\n {named}\n tests/c.cpp:3 space::check\n");
+    assert!(answer.starts_with(&all), "{answer}");
+    let short = graph.callers_in_short(graph.named("work")[0]).unwrap();
+    assert_eq!(short, format!("called by 16: {named}; tests/c.cpp:3 space::check"));
 }
 
 /// A reader can name a piece it has told before by its hash alone.

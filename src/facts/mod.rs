@@ -151,14 +151,9 @@ impl Facts {
         (!out.is_empty()).then_some(out)
     }
 
-    /// Of each function written in these lines of these files who calls it, in one line that names so many of the callers;
+    /// Of each function written in these lines of these files who calls it, in one line;
     /// and before that what of all this is behind. The lines come with the name the text itself gives the function.
-    pub fn callers(
-        &self,
-        asked: &[Written],
-        most: usize,
-        since: Instant,
-    ) -> (Option<String>, Vec<Option<String>>) {
+    pub fn callers(&self, asked: &[Written], since: Instant) -> (Option<String>, Vec<Option<String>>) {
         let files: Vec<PathBuf> = asked.iter().map(|one| Self::real(one.file)).collect();
         let languages: BTreeSet<Language> = files.iter().filter_map(|file| Language::of(file)).collect();
         let behind = self.renew(&|language| languages.contains(&language), since);
@@ -167,7 +162,7 @@ impl Facts {
             let state = self.path(file).and_then(|path| self.state(&path));
             let name = Some(one.name.to_string());
             let lines = answer::Lines { first: one.first, last: one.last, state, name };
-            graph.callers_in_short(graph.function_at(file, &lines)?, most)
+            graph.callers_in_short(graph.function_at(file, &lines)?)
         });
         (behind, told.collect())
     }

@@ -7,9 +7,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-/// So many untouched places are given for one changed function, type or field.
-const PLACES: usize = 6;
-
 /// What a diff has done to one file.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Change {
@@ -280,12 +277,7 @@ impl Graph {
             }
         }
         for (why, files) in silent {
-            let more = match files.len().saturating_sub(PLACES) {
-                0 => String::new(),
-                more => format!(" and {more} more"),
-            };
-            let first: Vec<&str> = files.into_iter().take(PLACES).collect();
-            writeln!(out, "{why}: {}{more}", first.join(", ")).unwrap();
+            writeln!(out, "{why}: {}", files.join(", ")).unwrap();
         }
         // The same one can be known as it was and as it is.
         let functions = changed.functions.keys().map(|id| {
@@ -338,13 +330,7 @@ impl Graph {
             return String::new();
         }
         places.sort();
-        let more = places.len().saturating_sub(2 * PLACES);
-        places.truncate(2 * PLACES);
-        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-        format!(
-            "not settled: the same names stand in files read only with errors: {}{more}\n",
-            places.join(", ")
-        )
+        format!("not settled: the same names stand in files read only with errors: {}\n", places.join(", "))
     }
 
     /// The names under which changed functions are exported.
@@ -391,20 +377,16 @@ impl Graph {
         }
         writeln!(out, "{name} is {how} by {} unchanged:", super::answer::number(sources.len(), "function"))
             .unwrap();
-        let mut places: Vec<(bool, String)> = ours
-            .into_iter()
-            .map(|(source, file, line)| {
-                let file = &self.files[file as usize];
-                (super::answer::is_test(file), format!(" {file}:{line} {}", self.short(source)))
-            })
-            .collect();
-        places.sort();
-        for (_, place) in places.iter().take(PLACES) {
-            writeln!(out, "{place}").unwrap();
+        // Those of one function stand together, tests last.
+        let mut places: BTreeMap<(bool, &str, u32), BTreeSet<u32>> = BTreeMap::new();
+        for (source, file, line) in ours {
+            let file = self.files[file as usize].as_str();
+            places.entry((super::answer::is_test(file), file, source)).or_default().insert(line);
         }
-        if places.len() > PLACES {
-            writeln!(out, " and {} more places", places.len() - PLACES).unwrap();
-        }
+        let places = places.iter().map(|((_, file, source), lines)| {
+            (*file, format!("{} {}", super::answer::places(lines), self.short(*source)))
+        });
+        super::answer::by_file(out, places);
         if !others.is_empty() {
             writeln!(out, " also by {}", super::answer::others(&others)).unwrap();
         }

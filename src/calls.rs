@@ -48,9 +48,9 @@ pub fn calls(file: &Path, first: usize, last: usize, since: Instant) -> Option<S
     }
 }
 
-/// Of each of these functions who calls it, in one line that names so many of the callers. Before that stands what of it
+/// Of each of these functions who calls it, in one line. Before that stands what of it
 /// is not known yet.
-pub fn callers(asked: &[Written], most: usize, since: Instant) -> (String, Vec<Option<String>>) {
+pub fn callers(asked: &[Written], since: Instant) -> (String, Vec<Option<String>>) {
     let (mut behind, mut told) = (String::new(), vec![None; asked.len()]);
     let Some(projects) = TREES.get() else { return (behind, told) };
     // Most often all are in one tree.
@@ -72,7 +72,7 @@ pub fn callers(asked: &[Written], most: usize, since: Instant) -> (String, Vec<O
     }
     for (facts, all) in trees {
         let of: Vec<Written> = all.iter().map(|at| Written { ..asked[*at] }).collect();
-        let (late, lines) = facts.callers(&of, most, since);
+        let (late, lines) = facts.callers(&of, since);
         behind += &late.unwrap_or_default();
         for (at, line) in all.into_iter().zip(lines) {
             told[at] = line;

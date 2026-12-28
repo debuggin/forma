@@ -20,9 +20,6 @@ const LONGEST: usize = 30_000;
 /// Functions come whole when there are no more of them, and no more lines in all of them together.
 const FEW: usize = 3;
 const FEW_LINES: usize = 120;
-/// With each function that has a hit stand two of its callers, one when it is more than this many functions, and only their
-/// number when it is more than twice as many.
-const CALLERS: usize = 12;
 /// Of a longer line only the part around the hit is shown.
 const LONG_LINE: usize = 400;
 /// So many files are named with their counts; beyond that, folders.
@@ -210,8 +207,7 @@ fn callers_of(files: &[Shown], whole: &[(usize, Holder)], since: Instant) -> (St
     if asked.is_empty() {
         return Default::default();
     }
-    let most = 2 - (asked.len().saturating_sub(1) / CALLERS).min(2);
-    let (behind, told) = callers(&asked, most, since);
+    let (behind, told) = callers(&asked, since);
     (behind, keys.into_iter().zip(told).filter_map(|(key, told)| Some((key, told?))).collect())
 }
 

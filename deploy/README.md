@@ -87,8 +87,13 @@ defaults to `127.0.0.1:8771`. Anything else you put there goes into the environm
 The server keeps what it knows about a worktree in memory, from the first query about it until the worktree is deleted
 or the server stops. For a large C++ codebase that is about 0.35 GB per worktree; twenty of them took 7.5 GB.
 
-The build's `compile_commands.json` applies to all worktrees, and changes to it are picked up at the next query. A new
-C++ source file in a second worktree is therefore known only once the build of the tree in `built` lists it.
+A worktree that you have built has a `compile_commands.json` of its own, in the same place as in the tree named by `built`,
+and its C++ sources are read with that one. Sources it doesn't list, and worktrees without one, go by the file of the tree in
+`built`. Changes to either are picked up at the next query. A new C++ source file is therefore known once its own worktree or
+the tree in `built` has been configured with it.
+
+What the readers found is kept once for all worktrees of a repository. A worktree with the same content as another, or as
+itself at an earlier time, isn't read again. Results that no worktree uses any more are deleted after two days.
 
 For C#, the reader has to be told once how the projects are built. Do this after restoring them:
 

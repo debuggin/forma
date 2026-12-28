@@ -65,6 +65,8 @@ impl Readers {
         loop {
             let mut new = Order::new();
             if open.is_empty() && running.is_empty() && elsewhere.is_empty() {
+                // The graph has what answers need. Give back the store's page cache between readings.
+                let _ = store.conn.execute_batch("PRAGMA shrink_memory");
                 match orders.recv() {
                     Ok(order) => new.extend(order),
                     Err(_) => return,
@@ -161,12 +163,7 @@ impl Readers {
                     _ => done.push(running.swap_remove(at)),
                 }
             }
-            let is_working = !(running.is_empty() && open.is_empty() && elsewhere.is_empty());
-            if done.is_empty() && read.len() == before && is_working {
-                // Programs, places and what others read cannot be waited for together.
-                std::thread::sleep(Duration::from_millis(10));
-                continue;
-            }
+            let waiting = done.is_empty() && read.len() == before;
             for mut one in done {
                 match one.take(&mut store) {
                     Ok(unread) => {
@@ -183,7 +180,12 @@ impl Readers {
             }
             // The graph is made anew when somebody has asked for one of them, when nothing is left, and now and then between.
             let last = open.is_empty() && running.is_empty() && elsewhere.is_empty();
-            if read.is_empty() || !last && !read.iter().any(|unit| unit.first) && shown.elapsed() < SHOWN {
+            let wanted = lock(shared).is_asked && read.iter().any(|unit| unit.first);
+            if read.is_empty() || !last && !wanted && shown.elapsed() < SHOWN {
+                if !last && waiting {
+                    // Programs, places and what others read cannot be waited for together.
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 continue;
             }
             shown = Instant::now();

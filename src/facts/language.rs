@@ -207,7 +207,7 @@ impl Language {
     pub(super) fn together(self, is_urgent: bool) -> usize {
         match self {
             Self::Go | Self::Rust | Self::Names => 1,
-            Self::CSharp if is_urgent => 1,
+            Self::Cpp | Self::CSharp if is_urgent => 1,
             _ => usize::MAX,
         }
     }

@@ -42,6 +42,7 @@ struct Running {
     out: PathBuf,
     taken: u64,
     units: Vec<Open>,
+    yielded: bool,
     /// It gives way to the work of others, for nobody waits for it.
     is_low: bool,
     _place: Place,
@@ -143,11 +144,32 @@ impl Readers {
             if added {
                 batches = cpp_batches(&shared.root, &open);
             }
-            open.sort_by_key(|unit| !unit.first);
+            let is_asked = {
+                let unread = lock(shared);
+                let wanted = |unit: &Stale| unread.wanted.contains(&unit.unit);
+                if unread.wanted.is_empty() {
+                    open.sort_by_key(|unit| !unit.first);
+                } else {
+                    open.sort_by_key(|unit| (!wanted(unit), !unit.first));
+                    for unit in open.iter_mut().take_while(|unit| wanted(unit)) {
+                        unit.first = true;
+                    }
+                    for one in &mut running {
+                        if one.language == Language::Cpp && !one.yielded
+                            && one.units.iter().skip(1).any(|u| wanted(&u.unit))
+                        {
+                            // Finish the current source. The rest return to the queue in take().
+                            one.yielded = std::fs::remove_file(one.out.with_extension("list")).is_ok();
+                        }
+                    }
+                }
+                unread.is_asked
+            };
             let wait = |open: &Order| turn.wait(open.len(), lock(shared).is_asked);
             wait(&open);
             while let Some(place) = open.first().and_then(|unit| self.places.take_in(&turn, unit.first)) {
-                let (language, most) = (open[0].language, open[0].language.together(open[0].first));
+                let language = open[0].language;
+                let most = language.together(open[0].first && (is_asked || language != Language::Cpp));
                 let batch = batches.get(&open[0].unit);
                 let mut units = Vec::new();
                 let mut at = 0;
@@ -184,6 +206,7 @@ impl Readers {
                             child,
                             out,
                             units,
+                            yielded: false,
                             taken: 0,
                             is_low,
                             _place: place,
@@ -234,7 +257,10 @@ impl Readers {
             }
             // The graph is made anew when somebody has asked for one of them, when nothing is left, and now and then between.
             let last = open.is_empty() && running.is_empty() && elsewhere.is_empty();
-            let wanted = lock(shared).is_asked && read.iter().any(|unit| unit.first);
+            let wanted = {
+                let unread = lock(shared);
+                unread.is_asked && read.iter().any(|unit| unit.first || unread.wanted.contains(&unit.unit))
+            };
             if read.is_empty() || !last && !wanted && shown.elapsed() < SHOWN {
                 if !last && waiting {
                     // Programs, places and what others read cannot be waited for together.
@@ -340,6 +366,7 @@ impl Running {
     /// again: the program went down before it came to it.
     fn take(&mut self, store: &mut Store, read: &mut Order) -> Result<Vec<(Open, Option<anyhow::Error>)>> {
         let ended = self.child.wait()?;
+        let list = self.out.with_extension("list");
         if ended.success() || self.out.exists() {
             self.collect(store, read, true)?;
         }
@@ -351,7 +378,7 @@ impl Running {
         let mut unread = Vec::new();
         for one in std::mem::take(&mut self.units) {
             // The one it went down with is the first of which it has told nothing.
-            if self.language == Language::Cpp && !ended.success() && !unread.is_empty() {
+            if self.yielded || self.language == Language::Cpp && !ended.success() && !unread.is_empty() {
                 unread.push((one, None));
                 continue;
             }
@@ -364,9 +391,11 @@ impl Running {
             };
             unread.push((one, Some(anyhow!("the reader of {} says: {why}", self.language.name()))));
         }
-        if unread.is_empty() {
+        if unread.is_empty() || self.yielded {
+            if !self.yielded {
+                std::fs::remove_file(list)?;
+            }
             std::fs::remove_file(&self.out)?;
-            std::fs::remove_file(self.out.with_extension("list"))?;
             std::fs::remove_file(self.out.with_extension("err"))?;
         }
         Ok(unread)

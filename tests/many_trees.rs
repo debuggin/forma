@@ -31,6 +31,7 @@ fn main() {
     for (name, test) in [
         ("readers_are_counted_for_all_trees_together", counted as fn()),
         ("sources_with_shared_includes_are_read_together", together),
+        ("a_question_takes_a_source_out_of_a_running_batch", interrupt),
         ("a_small_change_goes_before_whole_trees", small),
         ("a_tree_that_is_asked_about_goes_first", asked),
         ("trees_are_read_one_after_the_other_the_smallest_first", ordered),
@@ -80,6 +81,9 @@ fn read(words: &[String]) {
         told += "F\tcpp|base\ta.h\t1\t2\td\tbase\tint ()\n";
         told += &format!("F\tcpp|{unit}\t{unit}\t1\t2\td\t{unit}\tint ()\n");
         told += &format!("E\tcpp|{unit}\tcpp|base\tcall\t{unit}\t2\t-\nZ\t{unit}\twhole\n");
+        if !Path::new(&words[5]).exists() {
+            break;
+        }
     }
     if let Some(mut more) = more {
         more.wait().unwrap();
@@ -278,6 +282,27 @@ fn together() {
     assert_eq!(reader(0), reader(1));
     assert_eq!(reader(1), reader(2));
     assert_ne!(reader(2), reader(3));
+}
+
+fn interrupt() {
+    let world = World::new();
+    let root = world.tree(0);
+    for unit in 0..UNITS {
+        std::fs::write(root.join(format!("{unit}.cpp")), "#include \"a.h\"").unwrap();
+    }
+    let trees = world.trees();
+    let file = root.join("9.cpp");
+    let facts = trees.of(&file).unwrap().unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| facts.update());
+        until(|| !world.order().is_empty());
+        std::fs::write(&file, "#include \"a.h\"\n// changed").unwrap();
+        let told = facts.answer(&file, 1, 2, Instant::now()).unwrap();
+        assert!(told.contains("not read yet"), "{told}");
+        until(|| facts.answer(&file, 1, 2, Instant::now()).is_some_and(|text| text.contains("base")));
+        assert!(world.order().len() < UNITS, "waited for the whole batch");
+    });
+    assert_eq!(world.order().len(), UNITS);
 }
 
 fn once() {

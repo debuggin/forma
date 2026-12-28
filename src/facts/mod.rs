@@ -153,6 +153,8 @@ impl Shared {
 struct Unread {
     /// Units that are being read or wait for it.
     waiting: BTreeSet<String>,
+    /// Sources named in a question, including those already given to a reader.
+    wanted: BTreeSet<String>,
     failed: Vec<Failed>,
     /// Somebody has asked about one of those that wait.
     is_asked: bool,
@@ -162,6 +164,7 @@ impl Unread {
     /// This unit waits no more.
     fn is_done(&mut self, unit: &str) {
         self.waiting.remove(unit);
+        self.wanted.remove(unit);
         self.is_asked &= !self.waiting.is_empty();
     }
 }
@@ -488,6 +491,11 @@ impl Facts {
         for unit in stale.into_iter().filter(|unit| about.languages.contains(&unit.language)) {
             let why = unread.failed.iter().find(|one| one.unit == unit.unit);
             if self.reader.is_none() || unread.waiting.contains(&unit.unit) {
+                if about.files.contains(&unit.unit)
+                    || unit.first && unit.changed.iter().any(|file| about.files.contains(file))
+                {
+                    unread.wanted.insert(unit.unit.clone());
+                }
                 behind.open.push(unit);
             } else if let Some(why) = why {
                 behind.failed.entry(why.why.clone()).or_default().push(unit);

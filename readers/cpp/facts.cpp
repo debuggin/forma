@@ -40,6 +40,7 @@
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/ConvertUTF.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/InitLLVM.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
@@ -1143,6 +1144,8 @@ int main(int count, char** words) {
         const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
         *out << "T\t" << ours(file) << '\t' << took << '\t' << code << '\n';
         out->flush();
+        // The server withdraws a list when a later source is needed at once.
+        if (units.size() > 1 && llvm::StringRef(words[4]) == "these" && !llvm::sys::fs::exists(words[5])) { break; }
     }
     llvm::errs() << units.size() << " units, " << bad << " with errors\n";
     return 0;

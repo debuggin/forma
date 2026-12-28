@@ -12,6 +12,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -132,18 +133,55 @@ def compilers(tools, env):
     return missing
 
 
+def sources(name):
+    """What was built, including shared code and the locked dependencies of this reader."""
+    folders = [CLONE / "readers" / name.removeprefix("forma-")]
+    digest = hashlib.sha256()
+    if name in WITH_CARGO:
+        packages = tomllib.loads((CLONE / "Cargo.lock").read_text("utf-8"))["package"]
+        needed = {name}
+        while more := {dep.split()[0] for p in packages if p["name"] in needed
+                       for dep in p.get("dependencies", [])} - needed:
+            needed.update(more)
+        for p in packages:
+            if p["name"] not in needed:
+                continue
+            digest.update(str(p).encode())
+            if "source" not in p and p["name"] != name:
+                local = {"tree-sitter-lua": "grammars/lua", "forma-postgres": "parsers/postgres"}
+                folders.append(CLONE / local.get(p["name"], "readers/" + p["name"].removeprefix("forma-")))
+    for folder in folders:
+        for path in sorted(folder.rglob("*"), key=Path.as_posix):
+            if {"cases", "tests", "bin", "obj", "__pycache__"}.intersection(path.relative_to(folder).parts):
+                continue
+            if not path.is_file() or path.name.endswith((".md", "_test.go", "test.cjs")):
+                continue
+            digest.update(path.relative_to(CLONE).as_posix().encode() + b"\0")
+            digest.update(hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).digest())
+    return digest.hexdigest()
+
+
+def versions():
+    return {name: (source, version) for name, source, version in
+            (line.split() for line in (CLONE / "readers/versions").read_text().splitlines())}
+
+
 def stamp(folder, name):
     """Bind this build to the version of the facts it reports. See readers/README.md."""
-    versions = dict(line.split() for line in (CLONE / "readers/versions").read_text().splitlines())
-    if name not in versions:
+    if not name.startswith("forma-"):
         return
+    source = sources(name)
+    approved, version = versions().get(name, (None, None))
+    if source != approved:
+        print(f"{name}: sources changed, using {source} until readers/versions is updated", file=sys.stderr)
+        version = source
     if (folder / name).is_dir():
         folder /= name
     target = folder / (name + ".facts")
     parts = sorted(p for p in folder.iterdir()
                    if p != target and p.is_file() and (p.name == name or p.name.startswith(name + ".")))
     content = "".join(hashlib.sha256(p.read_bytes()).hexdigest() for p in parts)
-    target.write_text(content + " " + versions[name], encoding="ascii")
+    target.write_text(content + " " + version, encoding="ascii")
 
 
 def main():

@@ -252,6 +252,22 @@ class Hook(unittest.TestCase):
 
 
 class Build(unittest.TestCase):
+    def test_reader_versions(self):
+        versions = build.versions()
+        for name, *_ in build.PIECES:
+            if name.startswith("forma-"):
+                with self.subTest(reader=name):
+                    self.assertEqual(build.sources(name), versions[name][0], "check the facts and update readers/versions")
+
+    def test_changed_reader_does_not_claim_its_old_facts(self):
+        with tempfile.TemporaryDirectory() as place, mock.patch.object(build, "sources", return_value="changed"):
+            folder = Path(place)
+            (folder / "forma-cpp").write_bytes(b"reader")
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                build.stamp(folder, "forma-cpp")
+            self.assertIn("forma-cpp", said.getvalue())
+            self.assertEqual((folder / "forma-cpp.facts").read_text().split()[1], "changed")
+
     def setUp(self):
         self.enterContext(mock.patch.dict(os.environ, {"PATH": ""}, clear=True))
         self.enterContext(mock.patch("forma_tools.roots", return_value=[]))

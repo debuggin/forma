@@ -72,15 +72,17 @@ or one that git ignores in the tree named by `built`. Each has its own set of fa
 
 ## When to read again
 
-When a compiled reader or its compiler changes the facts it can report, give it a new, distinct
-version in `readers/versions`. Keep the version for a rebuild or an optimisation with identical
-output. The first versions are the program fingerprints from the Windows build at `5f4c165`,
-so installations with those readings can keep them. A new version can be a short name such as
-`cpp-2`.
+Each line of `readers/versions` names a reader, the SHA-256 of its sources and the version of its facts.
+On a source change the build prints the new hash and uses it as a new version immediately.
+The deployment test names every reader that needs review. Put that hash in the second column and
+give the third a new, distinct value unless you have checked that the facts are identical.
+The first versions match Windows build `5f4c165` so its readings can be kept.
 
-The build stamps each of those readers with its fingerprint and version. A reader replaced
-separately or built without a stamp still goes by its own bytes. This also covers the TypeScript
-reader, which ships as source. Arguments, compile commands and input states still have to match.
+The hash includes shared reader code, locked Rust dependencies and the TypeScript installer.
+It cannot see changes in external compilers or build environments. Change the third column when
+those change the facts. Each stamp also identifies the actual program by its bytes. A separate
+replacement or a build without a stamp goes by its own bytes. Arguments, compile commands
+and input states still have to match.
 
 ## Tests
 

@@ -43,7 +43,7 @@ struct Running {
     taken: u64,
     units: Vec<Open>,
     yielded: bool,
-    includes: usize,
+    estimate: usize,
     /// It gives way to the work of others, for nobody waits for it.
     is_low: bool,
     _place: Place,
@@ -199,22 +199,28 @@ impl Readers {
             let wait = |open: &Order| turn.wait(open.len(), lock(shared).is_asked);
             wait(&open);
             while let Some(place) = open.first().and_then(|unit| self.places.take_in(&turn, unit.first)) {
-                let breadth = |unit: &Stale| batches.get(&unit.unit).map_or(0, |&(_, n)| n);
-                if !open[0].first && open[0].language == Language::Cpp && !batches.is_empty() {
-                    // A hundred reachable includes cost about the 400 MiB allowed for a reader
-                    // starting up. Fit the widest remaining set beside those already being read.
-                    // Other languages and a question can always take a free place.
-                    let used: usize = running.iter().map(|one| one.includes).sum();
-                    let room = (100 * self.places.background()).saturating_sub(used);
+                // Order a mixed reading by estimated MiB. A large Clang tree took about
+                // four per reachable include. Cargo and Go start whole builds of their own.
+                let estimate = |unit: &Stale| match unit.language {
+                    Language::Cpp => batches.get(&unit.unit).map_or(0, |&(_, n)| n * 4),
+                    Language::CSharp => 500,
+                    Language::Go => 1600,
+                    Language::Rust => 2000,
+                    _ => 0,
+                };
+                if !open[0].first && !batches.is_empty() {
+                    let used: usize = running.iter().map(|one| one.estimate).sum();
+                    let room = self.places.starting_room(running.len() + 1).saturating_sub(used);
                     let next = open
                         .iter()
                         .enumerate()
-                        .filter(|(_, unit)| used == 0 || breadth(unit) <= room)
-                        .min_by_key(|(_, unit)| std::cmp::Reverse(breadth(unit)));
+                        .filter(|(_, unit)| estimate(unit) <= room)
+                        .min_by_key(|(_, unit)| std::cmp::Reverse(estimate(unit)));
+                    let next = next.or_else(|| (used == 0 && room > 0).then(|| (0, &open[0])));
                     let Some((i, _)) = next else { break };
                     open.swap(0, i);
                 }
-                let includes = breadth(&open[0]);
+                let estimate = estimate(&open[0]);
                 let language = open[0].language;
                 let most = language.together(open[0].first && (is_asked || language != Language::Cpp));
                 let batch = batches.get(&open[0].unit);
@@ -254,7 +260,7 @@ impl Readers {
                             out,
                             units,
                             yielded: false,
-                            includes,
+                            estimate,
                             taken: 0,
                             is_low,
                             _place: place,

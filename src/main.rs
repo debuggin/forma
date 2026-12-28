@@ -57,7 +57,7 @@ fn projects(discovery: &Value, places: &Places) -> Result<Projects> {
         files.into_iter().filter(|file| file.extension() == Some("json".as_ref())).collect();
     files.sort();
     for file in files {
-        match open(&file, &stores, places, discovery) {
+        match open(&file, &stores, places, discovery, &mut projects.disabled) {
             Ok(Some(trees)) => projects.put(trees),
             Ok(None) => {}
             Err(error) => {
@@ -72,7 +72,13 @@ fn projects(discovery: &Value, places: &Places) -> Result<Projects> {
 
 /// One project: the tree that was built, folders beside it with scripts that need no build, and the readers. Its facts
 /// stand in a folder with the name of its file.
-fn open(file: &Path, stores: &Path, places: &Places, discovery: &Value) -> Result<Option<Trees>> {
+fn open(
+    file: &Path,
+    stores: &Path,
+    places: &Places,
+    discovery: &Value,
+    disabled: &mut Vec<PathBuf>,
+) -> Result<Option<Trees>> {
     let name = file.file_stem().context("it has no name")?;
     let key = name.to_string_lossy();
     let missing = &discovery["missing"][key.as_ref()];
@@ -83,7 +89,7 @@ fn open(file: &Path, stores: &Path, places: &Places, discovery: &Value) -> Resul
         bail!("it has {odd}; there are {}", known.join(", "));
     }
     let root = PathBuf::from(given.get("built").and_then(Value::as_str).context("it has no built")?);
-    if given.get("disabled") == Some(&Value::Bool(true)) || !root.try_exists()? {
+    if !root.try_exists()? {
         return Ok(None);
     }
     let folders = match given.get("folders") {
@@ -93,6 +99,11 @@ fn open(file: &Path, stores: &Path, places: &Places, discovery: &Value) -> Resul
             .and_then(|all| all.iter().map(|one| one.as_str().map(PathBuf::from)).collect())
             .context("folders is no list of texts")?,
     };
+    if given.get("disabled") == Some(&Value::Bool(true)) {
+        disabled.push(root);
+        disabled.extend(folders);
+        return Ok(None);
+    }
     let mut readers =
         given.get("readers").and_then(Value::as_object).cloned().context("it has no readers")?;
     if let Some(extra) = discovery["extra"][key.as_ref()].as_object() {
@@ -143,7 +154,7 @@ fn add(root: &Path, python: &Path, places: &Places) -> Result<()> {
     let discovery: Value = serde_json::from_slice(&output.stdout)?;
     if let Some(file) = discovery["file"].as_str() {
         let stores = PathBuf::from(std::env::var_os(STORES_VAR).context(STORES_VAR)?);
-        if let Some(trees) = open(Path::new(file), &stores, places, &discovery)? {
+        if let Some(trees) = open(Path::new(file), &stores, places, &discovery, &mut Vec::new())? {
             projects.put(trees);
             update(vec![root.to_path_buf()], None);
         }
@@ -383,6 +394,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disabled_and_departed_projects_stay_quiet() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("shop");
+        let file = home.path().join("shop.json");
+        let places = Places::new(1);
+        let mut projects = Projects::default();
+        for disabled in [true, false] {
+            if disabled {
+                std::fs::create_dir_all(root.join(".git")).unwrap();
+            } else {
+                std::fs::rename(&root, home.path().join("elsewhere")).unwrap();
+            }
+            let given = serde_json::json!({"built": root, "disabled": disabled, "readers": {}});
+            std::fs::write(&file, given.to_string()).unwrap();
+            let trees = open(&file, home.path(), &places, &Value::Null, &mut projects.disabled).unwrap();
+            assert!(trees.is_none());
+            if disabled {
+                assert!(projects.excluded(&root));
+            }
+            assert!(!home.path().join("shop/base.db").exists());
+        }
+    }
+
+    #[test]
     fn one_notice_for_the_hits_that_need_it() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("café Δ");
@@ -396,7 +431,7 @@ mod tests {
         std::fs::write(&file, config.to_string()).unwrap();
         let missing = serde_json::json!({"go": "Go from https://go.dev/dl/", "csharp": "the .NET SDK"});
         let discovery = serde_json::json!({"missing": {"shop": missing}});
-        let trees = open(&file, home.path(), &Places::new(1), &discovery).unwrap().unwrap();
+        let trees = open(&file, home.path(), &Places::new(1), &discovery, &mut Vec::new()).unwrap().unwrap();
         let projects = Projects::default();
         projects.put(trees);
         let session = projects.notice(&root, None);

@@ -49,6 +49,7 @@ impl Home {
 #[derive(Default)]
 pub struct Projects {
     pub open: RwLock<Vec<Trees>>,
+    pub disabled: Vec<PathBuf>,
     /// Those that could not be opened, each with why. They are named where nothing is known, and hold up no other.
     pub broken: Vec<String>,
 }
@@ -74,6 +75,16 @@ impl Projects {
         let trees = open.iter().find(|trees| trees.tree(path).is_some())?;
         let readers = trees.base.readers.iter().map(|reader| reader.language);
         Some(readers.chain(trees.missing.keys().copied()).filter(|key| *key != Language::Names).collect())
+    }
+
+    /// A repository below a named folder doesn't get a project of its own. A worktree can lie elsewhere.
+    pub fn excluded(&self, root: &Path) -> bool {
+        let common = repository(root);
+        let built = common.as_deref().and_then(Path::parent).map(plain);
+        let within =
+            |folder: &Path| root.starts_with(folder) || built.as_ref().is_some_and(|p| p.starts_with(folder));
+        self.disabled.iter().filter_map(|path| path.canonicalize().ok()).any(|path| within(&plain(&path)))
+            || self.open().iter().flat_map(|trees| &trees.homes).any(|home| within(&home.root))
     }
 
     /// At session start the whole project matters. In a search only the languages with hits do.

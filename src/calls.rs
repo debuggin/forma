@@ -29,6 +29,9 @@ pub fn discover(paths: &[PathBuf], hits: Option<&[Counted]>) -> bool {
     for path in paths {
         let Some(root) = working_tree(path) else { continue };
         let known = TREES.get().and_then(|projects| projects.languages(&root));
+        if known.is_none() && TREES.get().is_some_and(|projects| projects.excluded(&root)) {
+            continue;
+        }
         if let Some(hits) = hits {
             let new = hits.iter().filter(|hit| hit.path.starts_with(path)).any(|hit| {
                 Language::of(&hit.path)

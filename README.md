@@ -45,8 +45,9 @@ and the agent's change has to fit it.
 
 ## Start it
 
-You need Windows or Linux with Git, Rust 1.96 or newer, a C compiler, Python 3.11 or newer and OpenSSL, which comes with
-Git Bash. Nobody has tried it on macOS yet. There is deliberately no Dockerfile, because Forma has to run where your
+You need Git, Rust 1.96 or newer, a C compiler and its development headers, Python 3.11 or newer and OpenSSL, which comes
+with Git Bash. Windows and Linux have been tried. On macOS the scripts look in Homebrew's folders and use the SDK
+selected by Xcode. **macOS is untried.** There is deliberately no Dockerfile, because Forma has to run where your
 agents' working copies and your compilers are.
 
 On Windows, run all of these commands in Git Bash:
@@ -72,20 +73,18 @@ it can read every file the server can read.
 
 ### Add your projects
 
-At this point, `grep` and `ast_grep` already work on any folder. To get callers as well, give each project a file in
-`~/.forma/projects`. The name of the file is up to you. For `harbour`, `~/.forma/projects/harbour.json` looks like this:
+At this point, `grep` and `ast_grep` already work on any folder. To get callers too, give Forma the root of a Git
+working tree. This example assumes `harbour` is next to Forma.
 
-```json
-{
-  "built": "/home/me/harbour",
-  "readers": { "rust": { "program": "/home/me/.forma/forma-rust" } }
-}
+```sh
+sh deploy/run.sh add ../harbour
 ```
 
-`built` is the repository, and `readers` says which program analyses which language. These programs are called readers,
-and `build.sh` has already built the one for Rust. Paths must be absolute; on Windows they look like
-`C:/Users/me/harbour`. A Rust repository needs a `Cargo.lock`, and `cargo` must be in the PATH of the shell that starts
-the server. [readers/README.md](readers/README.md) covers the other languages.
+This records the readers for the languages in the tree in `~/.forma/projects` and restarts the server. Prepare the
+project as for a local build first. C++ needs a `compile_commands.json`, Rust a `Cargo.lock`, Go its modules and C#
+restored projects. [deploy/README.md](deploy/README.md) explains the choices and how to override them. If a tool is
+missing, the build gives its installation command or download address. The session hook and searches in the affected
+language say what to get. After installing it, run `sh deploy/build.sh` and the same `add` command again.
 
 You can add as many projects as you like, and each gets an index of its own. The path an agent searches decides which
 one answers, so an agent working in one project can look something up in another by naming its path, and otherwise never
@@ -93,13 +92,12 @@ hears of it.
 
 ### Connect your agents
 
-The next step restarts the server with the new settings and registers it with Claude Code, Codex and Antigravity,
+The next step registers the server with Claude Code, Codex and Antigravity,
 whichever of them you have. Be aware that `put` edits the settings of these agents and gives each a hook that starts
 the server if it isn't running. It then starts each one once, on the account you are logged in with, and has it
 send a small request to check the connection:
 
 ```sh
-sh deploy/run.sh anew
 sh deploy/install.sh put          # to preview the changes, use show instead of put
 ```
 
@@ -253,8 +251,8 @@ language has no reader, search still works, but Forma tells you that the callers
 ## Build and test
 
 `cargo test --workspace --locked` runs all tests that need nothing but Rust, a C compiler and Git. The tests that need
-another compiler are listed in [readers/README.md](readers/README.md#tests), and `python deploy/test_forma_start.py`
-tests the script that starts the server. `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo fmt
+another compiler are listed in [readers/README.md](readers/README.md#tests), and `python -m unittest discover -s deploy`
+tests tool discovery, setup and startup. `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo fmt
 --check` must both pass cleanly.
 
 ## Origin and licence

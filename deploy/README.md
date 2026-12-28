@@ -9,6 +9,7 @@ or newer. Nobody has tried them on macOS yet.
 |---|---|
 | `build.sh [FOLDER]` | Builds the server and the readers into a program folder |
 | `run.sh [PROGRAM] [anew]` | Starts the server unless it is already running, and installs anything new that `build.sh` has built |
+| `run.sh [PROGRAM] add FOLDER` | Finds the readers for a Git working tree and restarts the server with that project |
 | `install.sh show\|put\|out\|ask` | Registers the server with every agent on this machine, together with its hook, or removes them |
 
 The other files here are used by these three scripts.
@@ -18,7 +19,7 @@ Unless you say otherwise, Forma lives in `.forma` in your home directory, on eve
 | In `~/.forma` | What it is |
 |---|---|
 | `token.txt` | The secret that every request has to carry. You provide it |
-| `projects` | A file for each project whose code Forma should know. You write them |
+| `projects` | One file per project, written by `run.sh add` or by hand |
 | `forma.env` | Other settings, optional |
 | `forma`, `forma-rust` and so on | The programs that `build.sh` built |
 | `stores` | What the readers have found. It can always be regenerated |
@@ -39,24 +40,36 @@ sh build.sh
 
 Windows can't replace a program while it is running, so newly built
 programs wait in a subfolder named `new` until `run.sh` installs them. That folder only appears once everything in it is
-built, so `run.sh` can be called at any time. Each reader is built only if its compiler is in
-the PATH; for every reader that is skipped, a line of output says what is missing. The server works without it, and its
-answers say what it doesn't know. If a reader is already installed and can't be built again, `build.sh` builds nothing,
-names it and fails, so that a new server never runs with an old reader.
+built, so `run.sh` can be called at any time. The build prints its choices and gives an installation command or download
+address for each missing tool. A reader may be skipped only if no configured project needs it and it is neither
+installed nor waiting in `new`. Otherwise the build fails and the previous programs stay together.
 
 | Program | Needs |
 |---|---|
 | `forma`, `forma-rust`, `forma-lua`, `forma-python`, `forma-names`, `forma-shell` | Rust 1.96 or newer and a C compiler |
 | `pyrefly`, which `forma-python` calls | Rust. The source of release 1.5.3 is fetched from GitHub, unless the folder already contains a `pyrefly` |
-| `forma-go` | The version of Go that builds your code |
-| `forma-csharp` | The .NET SDK that builds your code |
-| `forma-cpp` | CMake 3.28, a C++ compiler, and the LLVM 23.1 release archive for your system, unpacked, with `CMAKE_PREFIX_PATH` pointing to it |
+| `forma-go` | Go 1.27.4 or newer |
+| `forma-csharp` | The .NET 11 SDK |
+| `forma-cpp` | CMake 3.28 or newer and the full LLVM 23.1 archive for your system, including Clang headers and static libraries. On Windows also install Ninja and Visual Studio's Desktop development with C++ workload |
 
-The build tools also honour their own environment variables, such as `CMAKE_GENERATOR` for CMake.
+Unpack the LLVM archive under your home directory or `/opt`, keeping its release folder name. A compiler-only
+installer can lack the libraries. Forma looks beside compilers on PATH and in the project's compile database, in
+the usual installation folders and on Windows in Visual Studio's and the SDK's installation records. It looks in
+both Homebrew prefixes on macOS and asks `xcrun` for the SDK. This has not been tried on macOS.
+
+The newest suitable version wins. Explicit choices such as `PYTHON`, `GOROOT`, `DOTNET_ROOT`, `CARGO`, `RUSTC`,
+`CC`, `CXX`, `CMAKE_PREFIX_PATH` and `CMAKE_TOOLCHAIN_FILE` take precedence.
 
 ## Settings
 
-Each project has a file of its own in `~/.forma/projects`, such as `harbour.json`:
+From this folder, run `sh run.sh add "/path/to/project"`. This lists the languages in the working tree, including
+untracked files that Git doesn't ignore. Generate the C++ compilation database first, for example with
+`cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`. Forma takes the newest database naming sources
+in this tree, including in ignored build folders. For C#, restore the projects first. The reader then asks MSBuild
+for the command lines. Go modules and Rust workspaces are found by their readers.
+
+Run `add` again to pick up new languages. It keeps existing reader settings. For custom arguments, extra folders or
+registered names, edit the project's file in `~/.forma/projects`. Here is an example for `harbour.json`.
 
 ```json
 {
@@ -100,7 +113,7 @@ the tree in `built` has been configured with it.
 What the readers found is kept once for all worktrees of a repository. A worktree with the same content as another, or as
 itself at an earlier time, isn't read again. Results that no worktree uses any more are deleted after two days.
 
-For C#, the reader has to be told once how the projects are built. Do this after restoring them:
+This refreshes the C# command lines after a change to the build.
 
 ```sh
 ~/.forma/forma-csharp/forma-csharp commands <the working tree> <a folder>
@@ -165,7 +178,8 @@ entries; `out` does not bring them back.
 Each agent also gets a hook, `hooks/forma_start.py`. Nothing starts Forma when the machine boots, so the hook starts the
 server at the beginning of a session if it isn't running yet. If the server can't start, the agent is told so, along
 with the reason, and the session continues. The hook also tells the server the folder of the session, so that whatever has
-changed there is read before the first query. It doesn't wait for that, and says nothing about it. Each worktree is brought up
+changed there is read before the first query. It doesn't wait for that. It reports missing tools for this project
+once at session start. Searches give the same advice only for the languages with hits. Each worktree is brought up
 to date by one run at a time; further requests join it. `forma.log` has a line for each run that found something to read. When
 the server starts, it begins with the trees and folders that the settings name. `put` copies the hook into the settings folder of each agent and writes the
 absolute path of `~/.forma` into it, so run `put` again if you move that folder. Codex runs a new or changed hook only

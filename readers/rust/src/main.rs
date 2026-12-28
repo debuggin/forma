@@ -902,7 +902,8 @@ fn in_place(words: &[String]) -> Result<i32> {
     reader.left_out(&tree, &texts);
     // The typed tree needs only the declarations. Release the dump and its index before
     // rustc builds the next one.
-    drop((tree, names, texts));
+    drop(tree);
+    drop((names, texts));
     reader.calls(&Tree::of(&print("thir-tree", "types")?))?;
     hand_over(&to, &reader.lines.end(&main, true))?;
     Ok(code)

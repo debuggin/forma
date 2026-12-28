@@ -74,7 +74,7 @@ fn includes(file: &Path) -> Vec<String> {
 /// Count distinct includes, including those reached through project headers. One common
 /// include must not join a whole tree. Start with the broadest source and keep neighbours
 /// with a similar working set and a direct include in common in the same reader.
-fn cpp_batches(shared: &Shared, open: &[Stale], places: usize) -> HashMap<String, (usize, usize)> {
+fn cpp_batches(shared: &Shared, open: &[Stale]) -> HashMap<String, (usize, usize)> {
     let sources: Vec<_> = open.iter().filter(|one| one.language == Language::Cpp).collect();
     if sources.len() < 2 {
         return HashMap::new();
@@ -104,7 +104,9 @@ fn cpp_batches(shared: &Shared, open: &[Stale], places: usize) -> HashMap<String
         sizes.push((seen.len(), &unit.unit, direct));
     }
     sizes.sort_by_key(|s| std::cmp::Reverse(s.0));
-    let share = sizes.len().div_ceil(places).max(16);
+    // After sixteen sources the cache has earned its keep. Give the queue another
+    // chance to pair the next sources with what is still running.
+    const TOGETHER: usize = 16;
     let mut batches = HashMap::new();
     let mut group = 0;
     while !sizes.is_empty() {
@@ -112,7 +114,7 @@ fn cpp_batches(shared: &Shared, open: &[Stale], places: usize) -> HashMap<String
         batches.insert(name.clone(), (group, size));
         let mut count = 1;
         sizes.retain(|(n, file, inc)| {
-            if count == share || n * 4 + 4 < size * 3 || !inc.iter().any(|h| direct.contains(h)) {
+            if count == TOGETHER || n * 4 + 4 < size * 3 || !inc.iter().any(|h| direct.contains(h)) {
                 return true;
             }
             batches.insert((*file).clone(), (group, size));
@@ -172,7 +174,7 @@ impl Readers {
                 if is_known { &mut read } else { &mut open }.push(unit);
             }
             if added {
-                batches = cpp_batches(shared, &open, self.places.background());
+                batches = cpp_batches(shared, &open);
             }
             let is_asked = {
                 let unread = lock(shared);

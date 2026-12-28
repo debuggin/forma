@@ -91,7 +91,7 @@ impl Places {
         (lock(&turn.turns).now() == Some(turn.tree)).then(|| self.take(first)).flatten()
     }
 
-    pub(super) fn background(&self) -> usize {
+    fn background(&self) -> usize {
         self.all - self.all / 4
     }
 

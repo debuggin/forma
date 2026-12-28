@@ -124,6 +124,15 @@ class Discovery(unittest.TestCase):
                         self.assertEqual((folder / "new" / made.name).read_text(), "old")
 
 
+    def test_llvm_can_go_after_the_reader_was_linked(self):
+        binary = self.file(tools.program(self.place, "cpp"))
+        self.file(self.root / "compile_commands.json", "[]")
+        reader = {"program": str(binary), "commands": str(self.root)}
+        self.file(self.projects / "one.json", json.dumps({"built": str(self.root), "readers": {"cpp": reader}}))
+        with mock.patch.object(tools, "languages", return_value={"cpp"}):
+            missing = json.loads(tools.prepare(self.env)["FORMA_MISSING"])
+            self.assertIn("rebuild", missing["one"]["cpp"])
+
     def test_the_missing_headers_are_named_in_the_session_too(self):
         reader = {"program": str(tools.program(self.place, "cpp"))}
         self.file(self.projects / "one.json", json.dumps({"built": str(self.root), "readers": {"cpp": reader}}))

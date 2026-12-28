@@ -92,7 +92,12 @@ fn open(file: &Path, stores: &Path, places: &Places, missing: &Value) -> Result<
     let readers = given.get("readers").and_then(Value::as_object).context("it has no readers")?;
     let (mut readers, names) = readers_of(readers)?;
     // A missing database must not prevent the other readers from opening the tree.
-    readers.retain(|r| !missing[r.language.key()].is_string());
+    readers.retain(|r| {
+        !missing[r.language.key()].is_string()
+            // LLVM is linked in. The archive is needed only to rebuild this reader.
+            || (r.language == Language::Cpp && r.program.is_file()
+                && r.database.as_ref().is_some_and(|d| d.join("compile_commands.json").is_file()))
+    });
     let names = names.filter(|_| !missing["names"].is_string());
     let folder = stores.join(file.file_stem().context("it has no name")?);
     std::fs::create_dir_all(&folder)?;

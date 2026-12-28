@@ -11,7 +11,7 @@ use super::diff::Change;
 use super::files::Files;
 use super::graph::Graph;
 use super::language::Reader;
-use super::places::{Places, tie};
+use super::places::{self, Places};
 use super::store::state;
 use crate::holders::{Holder, at, holders, language};
 use anyhow::{Context, Result, bail};
@@ -277,6 +277,8 @@ struct State {
     names: Arc<Names>,
     past: Arc<Mutex<Past>>,
     is_running: bool,
+    /// Somebody has asked since it began to run.
+    is_asked: bool,
     /// What had changed when the last reading failed, and why it did. It is not tried again on the same.
     failed: Option<(BTreeMap<String, String>, String)>,
     changed: Arc<BTreeMap<String, String>>,
@@ -328,7 +330,12 @@ impl Watch {
         lock(&self.state).names.clone()
     }
 
-    /// Has the names read again when files have changed. Nobody waits for it.
+    /// Somebody waits for the reading that runs, if one does.
+    pub fn ask(&self) {
+        lock(&self.state).is_asked = true;
+    }
+
+    /// Has the names read again when files have changed. No answer waits for it.
     pub fn renew(&self, files: &Files) {
         let mut state = lock(&self.state);
         let changed = state.names.changed(files);
@@ -338,13 +345,14 @@ impl Watch {
         if state.is_running || is_tried || (state.changed.is_empty() && !is_new) {
             return;
         }
-        state.is_running = true;
+        (state.is_running, state.is_asked) = (true, false);
         let on = state.changed.clone();
         let (reader, unit, places) = (self.reader.clone(), self.unit.clone(), self.places.clone());
         let (root, built, folder) = (self.root.clone(), self.built.clone(), self.folder.clone());
         let (kept, shared) = (self.kept(&self.folder), self.state.clone());
         std::thread::spawn(move || {
-            let read = read(&reader, &unit, (&root, &built), &folder, &kept, &places);
+            let is_asked = || lock(&shared).is_asked;
+            let read = read(&reader, &unit, (&root, &built), &folder, &kept, (&places, &is_asked));
             let mut state = lock(&shared);
             state.is_running = false;
             match read {
@@ -380,7 +388,7 @@ fn read(
     (root, built): (&Path, &Path),
     folder: &Path,
     kept: &Path,
-    places: &Places,
+    (places, is_asked): (&Places, &dyn Fn() -> bool),
 ) -> Result<Names> {
     let _place = loop {
         // One run serves a whole tree, and takes seconds: it doesn't stand behind thousands of sources.
@@ -393,10 +401,19 @@ fn read(
     std::fs::write(&list, format!("{unit}\n"))?;
     let mut command = reader.command(root, built, &list, kept);
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(File::create(&said)?);
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // no window
-    tie(&mut command);
-    let ended = command.status().with_context(|| format!("starting {}", reader.program.display()))?;
+    let mut is_low = !is_asked();
+    let child = places::start(&mut command, !is_low);
+    let mut child = child.with_context(|| format!("starting {}", reader.program.display()))?;
+    let ended = loop {
+        if let Some(ended) = child.try_wait()? {
+            break ended;
+        }
+        if is_low && is_asked() {
+            places::raise(&child);
+            is_low = false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
     if !ended.success() {
         let why = std::fs::read_to_string(&said).unwrap_or_default();
         bail!("{}", if why.trim().is_empty() { format!("it ended with {ended}") } else { why.trim().into() });

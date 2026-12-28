@@ -33,6 +33,7 @@ fn main() {
         ("a_small_change_goes_before_whole_trees", small),
         ("a_tree_that_is_asked_about_goes_first", asked),
         ("trees_are_read_one_after_the_other_the_smallest_first", ordered),
+        ("only_a_reader_somebody_waits_for_has_normal_priority", priority),
         ("one_content_is_read_once", once),
         ("readers_end_with_a_server_that_is_killed", ended),
         ("what_one_tree_has_read_serves_all_others_later", later),
@@ -85,10 +86,29 @@ fn read(words: &[String]) {
     std::fs::remove_file(running.join(own)).unwrap();
 }
 
-/// Whoever looks sees by its mark that this program is alive.
+/// Whether this program gives way to others.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn is_low() -> bool {
+    use windows_sys::Win32::System::Threading::{
+        BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass,
+    };
+    // SAFETY: it reads a number of this program.
+    unsafe { GetPriorityClass(GetCurrentProcess()) == BELOW_NORMAL_PRIORITY_CLASS }
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn is_low() -> bool {
+    // SAFETY: it reads a number of this program.
+    unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) > 0 }
+}
+
+/// Whoever looks sees by its mark that this program is alive, and at what priority.
 fn beat(running: &Path, times: usize) {
-    for beat in 0..times {
-        std::fs::write(running.join(std::process::id().to_string()), beat.to_string()).unwrap();
+    for _ in 0..times {
+        let priority = if is_low() { "low" } else { "normal" };
+        std::fs::write(running.join(std::process::id().to_string()), priority).unwrap();
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -314,6 +334,28 @@ fn asked() {
     let at = order.iter().position(|tree| *tree == 2).unwrap();
     assert!(at <= asked + 2 * AT_ONCE && at < 20, "{asked}: {order:?}");
     assert!(order[at..at + MANY].iter().all(|tree| *tree == 2), "{order:?}");
+}
+
+fn priority() {
+    let (world, trees) = changed(&[(1, MANY)]);
+    std::fs::write(world.folder.join("slow"), "").unwrap();
+    let marks = || -> Vec<String> {
+        let running = world.folder.join("running").read_dir().unwrap().flatten();
+        running
+            .filter_map(|one| std::fs::read_to_string(one.path()).ok())
+            .filter(|mark| !mark.is_empty())
+            .collect()
+    };
+    let _wish = world.wish(&trees, 1);
+    until(|| marks().len() >= 6 && marks().iter().all(|mark| mark == "low"));
+    std::fs::remove_file(world.folder.join("slow")).unwrap();
+    let before = marks().len();
+    let file = world.tree(1).join("a.h");
+    let told = trees.of(&file).unwrap().unwrap().answer(&file, 1, 2, Instant::now()).unwrap();
+    assert!(told.contains("not read yet"), "{told}");
+    // Of a reader that runs already only Windows lets the server raise it, and not what it has started itself.
+    let raised = if cfg!(windows) { before / 2 } else { 0 };
+    until(|| marks().iter().filter(|mark| *mark == "normal").count() >= raised);
 }
 
 fn ordered() {

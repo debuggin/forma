@@ -3,7 +3,7 @@
 
 use super::files::Stale;
 use std::collections::HashMap;
-use std::process::Command;
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -286,14 +286,46 @@ fn watched() -> std::io::Result<i32> {
     Ok(group)
 }
 
-/// Ties a program to this one, where that is done for each of them.
-pub(super) fn tie(command: &mut Command) {
-    #[cfg(unix)]
+/// Starts a reader, tied to this program. One that nobody waits for gives way to the work of others: its priority is a
+/// step below normal.
+#[cfg(windows)]
+pub(super) fn start(command: &mut Command, is_asked: bool) -> std::io::Result<Child> {
+    use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
+    let priority = if is_asked { 0 } else { BELOW_NORMAL_PRIORITY_CLASS };
+    std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW | priority);
+    command.spawn()
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+pub(super) fn start(command: &mut Command, is_asked: bool) -> std::io::Result<Child> {
     if let Some(Some(group)) = GROUP.get() {
         std::os::unix::process::CommandExt::process_group(command, *group);
     }
-    #[cfg(windows)]
-    let _ = command;
+    let child = command.spawn()?;
+    if !is_asked {
+        // SAFETY: it takes numbers. The child is not waited for yet, so its number is its own.
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, child.id(), 5) };
+    }
+    Ok(child)
+}
+
+/// Somebody waits for this reader now.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub(super) fn raise(child: &Child) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Threading::{NORMAL_PRIORITY_CLASS, SetPriorityClass};
+    // SAFETY: the handle is the child's and open as long as it is.
+    unsafe { SetPriorityClass(child.as_raw_handle(), NORMAL_PRIORITY_CLASS) };
+}
+
+/// Linux lets only those with the right to it do this. Without it a reader ends as it began.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+pub(super) fn raise(child: &Child) {
+    // SAFETY: as when it was lowered.
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, child.id(), 0) };
 }
 
 #[cfg(test)]

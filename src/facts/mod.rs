@@ -314,7 +314,11 @@ impl Facts {
     /// Has read anew what has changed, and says what of it is not read yet in the languages that are asked for. It waits
     /// for nothing. A question that began at `since` looks at the files once, however often it comes here.
     fn renew(&self, asked: &dyn Fn(Language) -> bool, since: Instant) -> Option<String> {
-        self.look(asked, since).0
+        let (late, _) = self.look(asked, since);
+        if let Some(names) = &self.names {
+            names.ask();
+        }
+        late
     }
 
     /// The same, with the units that are read from now on, each in its state.
@@ -359,9 +363,7 @@ impl Facts {
                 let mut held = files.held();
                 held.retain(|file| Language::of_unit(file).is_some_and(asked));
                 held.sort_unstable();
-                let more =
-                    if held.len() > 4 { format!(" and {} more", held.len() - 4) } else { String::new() };
-                let held = held[..held.len().min(4)].join(", ") + &more;
+                let held = held.join(", ");
                 (files.stale(&graph, &languages), held)
             };
             let held =
@@ -401,11 +403,10 @@ impl Facts {
         let mut out = held.unwrap_or_default();
         if !open.is_empty() {
             let because: BTreeSet<&str> = open.iter().map(|unit| unit.because.as_str()).collect();
-            let because: Vec<&str> = because.into_iter().take(4).collect();
             out += &format!(
                 "not read yet: {} whose files, commands or reader have changed ({})\n",
                 answer::number(open.len(), "source"),
-                because.join(", ")
+                because.into_iter().collect::<Vec<_>>().join(", ")
             );
         }
         // Most often many have one reason.
@@ -414,9 +415,7 @@ impl Facts {
             reasons.entry(&why(unit).expect("it failed").why).or_default().push(&unit.unit);
         }
         for (why, units) in reasons {
-            let more = if units.len() > 2 { format!(" and {} more", units.len() - 2) } else { String::new() };
-            out +=
-                &format!("not read as it is now: {}{more}: {why}\n", units[..units.len().min(2)].join(", "));
+            out += &format!("not read as it is now: {}: {why}\n", units.join(", "));
         }
         unread.is_asked |= !open.is_empty();
         ((!out.is_empty()).then_some(out), ordered)

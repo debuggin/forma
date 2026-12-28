@@ -3,7 +3,7 @@
 use super::files::Stale;
 use super::graph::Graph;
 use super::language::{Language, Reader};
-use super::places::{Claim, Ours, Place, Places, Reading, tie};
+use super::places::{self, Claim, Ours, Place, Places, Reading};
 use super::store::Store;
 use super::{Failed, Shared, Unread};
 use anyhow::{Context, Result, anyhow};
@@ -40,6 +40,8 @@ struct Running {
     child: Child,
     out: PathBuf,
     units: Vec<Open>,
+    /// It gives way to the work of others, for nobody waits for it.
+    is_low: bool,
     _place: Place,
 }
 
@@ -120,9 +122,19 @@ impl Readers {
                 }
                 turn.has_begun(units.len());
                 count += 1;
-                match self.start(&shared.root, count, &units) {
-                    Ok((child, out)) => running.push(Running { language, child, out, units, _place: place }),
+                let is_asked = lock(shared).is_asked;
+                match self.start(&shared.root, count, &units, is_asked) {
+                    Ok((child, out)) => {
+                        let is_low = !is_asked;
+                        running.push(Running { language, child, out, units, is_low, _place: place });
+                    }
                     Err(error) => give_up(shared, &units, &error),
+                }
+            }
+            if running.iter().any(|one| one.is_low) && lock(shared).is_asked {
+                for one in running.iter_mut().filter(|one| one.is_low) {
+                    places::raise(&one.child);
+                    one.is_low = false;
                 }
             }
             let mut done = Vec::new();
@@ -194,7 +206,7 @@ impl Readers {
         })
     }
 
-    fn start(&self, root: &Path, count: usize, units: &[Open]) -> Result<(Child, PathBuf)> {
+    fn start(&self, root: &Path, count: usize, units: &[Open], is_asked: bool) -> Result<(Child, PathBuf)> {
         let own = std::process::id();
         let list = self.folder.join(format!("{own}.{count}.list"));
         let out = self.folder.join(format!("{own}.{count}.tsv"));
@@ -205,10 +217,8 @@ impl Readers {
         let reader = reader.with_context(|| format!("no reader for {}", language.name()))?;
         let mut command = reader.command(root, &self.built, &list, &out);
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(File::create(out.with_extension("err"))?);
-        tie(&mut command);
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // no window
-        let child = command.spawn().with_context(|| format!("starting {}", reader.program.display()))?;
+        let child = places::start(&mut command, is_asked)
+            .with_context(|| format!("starting {}", reader.program.display()))?;
         Ok((child, out))
     }
 }

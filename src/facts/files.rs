@@ -82,12 +82,17 @@ impl Readable {
     }
 }
 
+/// Why sources are read that nothing has changed.
+const UNREAD: &str = "no reading of them yet with this reader and these commands";
+
 /// What has changed for a unit: files with their states now.
 #[derive(Default)]
 struct Changed<'a> {
     files: BTreeMap<&'a str, &'a str>,
     /// The one of them that is named.
     because: &'a str,
+    /// There is no reading of it by the reader and with the commands it has now.
+    is_unread: bool,
     first: bool,
     /// The files of its folder, for a unit that is a folder.
     beside: Vec<(&'a str, &'a str)>,
@@ -278,6 +283,7 @@ impl Files {
                 if let Some(stamp) = self.now.get(unit).filter(|stamp| !is_read && !stamp.held) {
                     let changed = stale.entry(unit).or_default();
                     changed.files.insert(unit, &stamp.sha256);
+                    changed.is_unread = true;
                     // Somebody has just written it, and asks about it before all that the server has not come to yet.
                     changed.first = self.new.contains(unit);
                 }
@@ -327,7 +333,12 @@ impl Files {
         }
         for (unit, changed) in &mut stale {
             let one = changed.files.keys().next().copied().unwrap_or_default();
-            changed.because = if changed.files.contains_key(unit) { unit } else { one };
+            changed.because = match changed.files.contains_key(unit) {
+                // There can be thousands of these, and each would name itself.
+                true if changed.is_unread => UNREAD,
+                true => unit,
+                false => one,
+            };
         }
         // To what has changed come the files of the folder: one of them can be why a unit could not be read.
         for one in languages {

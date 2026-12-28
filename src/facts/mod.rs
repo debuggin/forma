@@ -33,7 +33,8 @@ use files::Files;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::Instant;
 use store::Store;
 
 /// Gives the bytes of files as they were before a change, of those that were there.
@@ -66,6 +67,8 @@ struct Shared {
     files: Mutex<Files>,
     graph: RwLock<Arc<Graph>>,
     unread: Mutex<Unread>,
+    /// Told whenever fewer units wait.
+    read: Condvar,
 }
 
 #[derive(Default)]
@@ -92,6 +95,7 @@ impl Facts {
             files: Mutex::default(),
             graph: RwLock::new(Arc::new(Graph::load(&store, root, &built)?)),
             unread: Mutex::default(),
+            read: Condvar::new(),
         });
         let mut all = Vec::new();
         if let Some(readers) = &mut readers {
@@ -252,6 +256,32 @@ impl Facts {
             .collect()
     }
 
+    /// Reads what has changed, and what changes meanwhile, and returns when all is read. No answer waits for this.
+    pub fn update(&self) {
+        let start = Instant::now();
+        let mut ordered = BTreeSet::new();
+        loop {
+            let (_, new) = self.look(&|_| false);
+            // What is behind again in the state in which it was just read would be read for ever.
+            if !new.is_empty() && new.iter().all(|one| ordered.contains(one)) {
+                tracing::error!("read twice in one state: {}", new[0].0);
+                return;
+            }
+            ordered.extend(new);
+            let unread = self.shared.unread.lock().unwrap_or_else(|broken| broken.into_inner());
+            if unread.waiting.is_empty() || self.reader.is_none() {
+                if !ordered.is_empty() {
+                    let (count, took) =
+                        (answer::number(ordered.len(), "source"), start.elapsed().as_secs_f32());
+                    tracing::info!("{} is up to date: {count} in {took:.1} s", self.root().display());
+                }
+                return;
+            }
+            let is_waiting = |unread: &mut Unread| !unread.waiting.is_empty();
+            drop(self.shared.read.wait_while(unread, is_waiting));
+        }
+    }
+
     /// The tree these facts are on.
     pub fn root(&self) -> &Path {
         &self.shared.root
@@ -264,6 +294,11 @@ impl Facts {
     /// Has read anew what has changed, and says what of it is not read yet in the languages that are asked for. It waits
     /// for nothing.
     fn renew(&self, asked: &dyn Fn(Language) -> bool) -> Option<String> {
+        self.look(asked).0
+    }
+
+    /// The same, with the units that are read from now on, each in its state.
+    fn look(&self, asked: &dyn Fn(Language) -> bool) -> (Option<String>, Vec<(String, String)>) {
         let shared = &self.shared;
         let (stale, held, mut unread) = loop {
             let graph = self.graph();
@@ -302,7 +337,7 @@ impl Facts {
             let held =
                 (!held.is_empty()).then(|| format!("not looked at, for another program holds it: {held}\n"));
             if stale.is_empty() {
-                return held;
+                return (held, Vec::new());
             }
             let unread = shared.unread.lock().unwrap_or_else(|broken| broken.into_inner());
             // A new graph comes first and then its units leave those that wait. With another graph than this one they may
@@ -311,6 +346,7 @@ impl Facts {
                 break (stale, held, unread);
             }
         };
+        let mut ordered = Vec::new();
         if let Some(reader) = &self.reader {
             let new = |unit: &&files::Stale| {
                 !unread.waiting.contains(&unit.unit)
@@ -320,6 +356,7 @@ impl Facts {
             if !order.is_empty() {
                 order.sort_by_key(|unit| !unit.first);
                 unread.waiting.extend(order.iter().map(|unit| unit.unit.clone()));
+                ordered.extend(order.iter().map(|unit| (unit.unit.clone(), unit.state.clone())));
                 // The thread ends only with this value.
                 let _ = reader.send(order);
             }
@@ -351,6 +388,6 @@ impl Facts {
             out +=
                 &format!("not read as it is now: {}{more}: {why}\n", units[..units.len().min(2)].join(", "));
         }
-        (!out.is_empty()).then_some(out)
+        ((!out.is_empty()).then_some(out), ordered)
     }
 }

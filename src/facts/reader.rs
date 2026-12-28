@@ -176,6 +176,7 @@ impl Readers {
                         unread.waiting.remove(&unit.unit);
                         unread.failed.retain(|one| one.unit != unit.unit);
                     }
+                    shared.read.notify_all();
                 }
                 Err(error) => failed(shared, &read.iter().collect::<Vec<_>>(), &error),
             }
@@ -276,4 +277,5 @@ fn failed(shared: &Shared, units: &[&Stale], error: &anyhow::Error) {
         let why = format!("{error:#}").lines().next().unwrap_or_default().to_string();
         unread.failed.push(Failed { unit: unit.unit.clone(), state: unit.state.clone(), why });
     }
+    shared.read.notify_all();
 }

@@ -2,14 +2,14 @@
 
 use anyhow::{Context, Result, bail};
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
 use axum::response::{IntoResponse, Response};
-use forma::calls::TREES;
+use forma::calls::{TREES, update};
 use forma::facts::{Base, LANGUAGES, Language, Places, Projects, Reader, Trees};
-use forma::tools::{INSTRUCTIONS, call, tools};
+use forma::tools::{INSTRUCTIONS, call, paths, tools};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListToolsResult,
     PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -33,6 +33,9 @@ use tracing_subscriber::prelude::*;
 const TOKEN_VAR: &str = "FORMA_TOKEN";
 const LISTEN_VAR: &str = "FORMA_LISTEN";
 const LISTEN: &str = "127.0.0.1:8771";
+
+/// In bytes; Windows allows no longer one.
+const LONGEST_PATH: usize = 128 << 10;
 
 /// A folder with a file NAME.json for each project whose code is to be known; deploy/README.md tells its form. Without one
 /// the server only searches. With it goes a folder for the facts.
@@ -170,7 +173,12 @@ impl ServerHandler for FormaServer {
         let args = request.arguments.unwrap_or_default();
         let gone = Arc::new(AtomicBool::new(false));
         let _unwanted = Unwanted(gone.clone());
-        let search = tokio::task::spawn_blocking(move || call(&request.name, &args, &gone));
+        let search = tokio::task::spawn_blocking(move || {
+            let answer = call(&request.name, &args, &gone);
+            // So the next answer is of the files as they are now.
+            update(paths(&args));
+            answer
+        });
         let answer = tokio::select! {
             answer = search => answer.map_err(|e| ErrorData::internal_error(e.to_string(), None))?,
             () = context.ct.cancelled() => return Err(ErrorData::internal_error("the caller is gone", None)),
@@ -196,6 +204,17 @@ async fn answer(State(door): State<Arc<Door>>, request: Request) -> Response {
     }
     match request.uri().path() {
         "/mcp" => door.service.handle(request).await.map(Body::new),
+        // An agent has begun to work in this folder. One that is in no project is passed over.
+        "/update" => match to_bytes(request.into_body(), LONGEST_PATH).await {
+            Ok(folder) => {
+                let folder = PathBuf::from(String::from_utf8_lossy(&folder).trim());
+                if folder.is_absolute() {
+                    update(vec![folder]);
+                }
+                StatusCode::ACCEPTED.into_response()
+            }
+            Err(_) => StatusCode::BAD_REQUEST.into_response(),
+        },
         _ => StatusCode::NOT_FOUND.into_response(),
     }
 }

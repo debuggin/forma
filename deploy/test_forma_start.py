@@ -1,10 +1,12 @@
 """python deploy/test_forma_start.py    on any system; nothing outside a temporary folder is touched"""
 
+import http.server
 import io
 import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -56,6 +58,34 @@ class Hook(unittest.TestCase):
         self.assertRegex(self.said(), "^The code search forma is not there: .*token.txt")
         step = json.loads(self.said("antigravity"))["injectSteps"][0]["systemMessage"]["systemMessage"]
         self.assertRegex(step, "^The code search forma is not there: .*token.txt")
+
+    def test_the_server_is_told_the_folder_and_the_hook_says_nothing(self):
+        told = []
+
+        class Server(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_error(401)
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+                told.append((self.path, self.headers["Authorization"], body))
+                self.send_response(202)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        with http.server.HTTPServer(("127.0.0.1", 0), Server) as server, tempfile.TemporaryDirectory() as folder:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            (Path(folder) / "token.txt").write_text("secret", "utf-8")
+            words = ["forma_start.py", f"{folder}/forma", folder]
+            listen = {"FORMA_LISTEN": f"127.0.0.1:{server.server_port}"}
+            with mock.patch.dict(os.environ, listen), mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                for more in (["session"], []):
+                    with mock.patch("sys.argv", words + more):
+                        self.assertEqual(forma_start.main(), 0)
+            server.shutdown()
+        self.assertEqual((told, out.getvalue()), ([("/update", "Bearer secret", os.getcwd())], ""))
 
     def test_put_after_a_move_changes_the_hook_and_out_takes_it(self):
         wanted = json.loads((Path(__file__).resolve().parent / "hooks.json").read_text("utf-8"))["Codex"]

@@ -8,7 +8,8 @@ set, forma.env with lines NAME=value. It gets stores, forma.log, forma.pid and f
 run.sh runs this. When there is a folder `new` beside the program, as build.py makes it, or with the word anew, the running
 server first answers what it was asked and ends, what is new takes its place, and the server starts again. When the new one
 does not start, the old one is put back. Claude Code, Codex and Antigravity run this when a session begins; then, with the
-word session, nothing is replaced, a failure is one line for the agent, and the session goes on. Antigravity reads that
+word session, the server is told the folder of the session, nothing is replaced, a failure is one line for the agent, and the
+session goes on. Antigravity reads that
 line only as JSON, so there its name stands behind the word.
 """
 
@@ -75,6 +76,16 @@ def answers(url):
     except (OSError, http.client.HTTPException):
         return False
     return False
+
+
+def tell_folder(url, token):
+    """Has the server read what has changed where this session works, before anybody asks. It answers before it does so, and
+    whatever comes of it, the session goes on."""
+    with contextlib.suppress(OSError, http.client.HTTPException, ValueError):
+        asked = urllib.request.Request(
+            url.removesuffix("/mcp") + "/update", os.getcwd().encode(), {"Authorization": f"Bearer {token}"}
+        )
+        urllib.request.urlopen(asked, timeout=0.3).close()
 
 
 def wait_until(is_so, otherwise, patience=PATIENCE):
@@ -240,15 +251,16 @@ def main():
         env = settings(folder)
         url = f"http://{env['FORMA_LISTEN']}/mcp"
         is_new = word != "session" and (word == "anew" or (program.parent / "new").is_dir())
-        if not is_new and answers(url):
-            return 0
-        with alone(folder):
-            if is_new:
-                replace(program, folder, env, url)
-            elif running(program, folder):
-                wait_until(lambda: answers(url), f"it runs, but gives no answer at {url}")
-            elif not answers(url):
-                start(program, folder, env, url)
+        if is_new or not answers(url):
+            with alone(folder):
+                if is_new:
+                    replace(program, folder, env, url)
+                elif running(program, folder):
+                    wait_until(lambda: answers(url), f"it runs, but gives no answer at {url}")
+                elif not answers(url):
+                    start(program, folder, env, url)
+        if word == "session":
+            tell_folder(url, env["FORMA_TOKEN"])
     except (OSError, ValueError, LookupError) as e:
         if word == "session":
             line = f"The code search forma is not there: {e}. Tell the user, and search without it."

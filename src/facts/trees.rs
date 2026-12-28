@@ -59,7 +59,12 @@ impl Projects {
         self.open.iter().find_map(|trees| trees.of(file).transpose()).transpose()
     }
 
-    /// The same, but it waits for nothing: nothing within when the facts are not loaded yet.
+    /// The root of the tree or named folder a file is in.
+    pub fn root(&self, file: &Path) -> Option<PathBuf> {
+        self.open.iter().find_map(|trees| trees.tree(file)).map(|(_, root, _)| root)
+    }
+
+    /// The facts as `of` gives them, but it waits for nothing: nothing within when they are not loaded yet.
     pub fn loaded(&self, file: &Path) -> Option<Option<Arc<Facts>>> {
         self.open.iter().find_map(|trees| trees.loaded(file))
     }

@@ -155,6 +155,16 @@ pub fn call(name: &str, args: &Map<String, Value>, unwanted: &AtomicBool) -> Res
     Ok(answer)
 }
 
+/// Whole paths a call is about, whatever tool it is of.
+pub fn paths(args: &Map<String, Value>) -> Vec<PathBuf> {
+    let given = match args.get("path") {
+        Some(Value::Array(all)) => all.iter().filter_map(Value::as_str).collect(),
+        Some(Value::String(one)) => vec![one.as_str()],
+        _ => Vec::new(),
+    };
+    given.into_iter().map(|path| plain(Path::new(path))).filter(|path| path.is_absolute()).collect()
+}
+
 /// The arguments of a call, each known and of its type.
 struct Args(Map<String, Value>);
 

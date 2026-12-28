@@ -21,6 +21,9 @@ fn main() {
     if words.get(1).is_some_and(|word| word == "beat") {
         return beat(Path::new(&words[2]), 400);
     }
+    if words.get(1).is_some_and(|word| word == "update") {
+        return update_alone(Path::new(&words[2]));
+    }
     if words.get(1).is_some_and(|word| word == "serve") {
         return serve(Path::new(&words[2]));
     }
@@ -32,6 +35,7 @@ fn main() {
         ("all_trees_can_be_opened_at_the_same_time", all_opened),
         ("what_a_build_changes_is_read_while_the_server_runs", built),
         ("no_answer_waits_for_a_reading", patient),
+        ("one_update_runs_for_a_tree_and_all_wishes_join_it", updated),
     ] {
         // As cargo's own tests are told and chosen.
         let chosen = words.get(1).filter(|word| !word.starts_with('-'));
@@ -349,6 +353,40 @@ fn patient() {
     let behind =
         format!("not read yet: {UNITS} sources whose files, commands or reader have changed (a.h)\n");
     assert!(told.contains(&format!("{behind}without that, called by {UNITS}:")), "{told}");
+}
+
+/// The server is told of a folder and nobody asks anything. What changes while it reads is read right after.
+fn updated() {
+    let world = World::new();
+    let mut run = Command::new(std::env::current_exe().unwrap());
+    let mut run = run.arg("update").arg(&world.folder).spawn().unwrap();
+    assert!(run.wait().unwrap().success());
+}
+
+/// In a program of its own, for the projects of a program are set once.
+fn update_alone(folder: &Path) {
+    let world = World { folder: folder.to_path_buf(), _kept: None };
+    assert!(TREES_KEPT.set(Projects { open: vec![world.trees()], ..Projects::default() }).is_ok());
+    let was = std::fs::read_to_string(world.tree(1).join("a.h")).unwrap();
+    let wish = || forma::calls::update(vec![world.tree(1).join("a.h"), world.tree(1)]);
+    for _ in 0..10 {
+        wish();
+    }
+    until(|| world.read(&was) == UNITS);
+    // While these are read a file changes, and everybody wishes again.
+    let (first, second) = ("int base() { // one\n}\n", "int base() { // two\n}\n");
+    std::fs::write(world.tree(1).join("a.h"), first).unwrap();
+    wish();
+    until(|| world.read(first) > 0);
+    std::fs::write(world.tree(1).join("a.h"), second).unwrap();
+    for _ in 0..10 {
+        wish();
+    }
+    until(|| world.read(second) == UNITS);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!((world.read(&was), world.read(second)), (UNITS, UNITS), "each content is read once");
+    // One of no project is passed over.
+    forma::calls::update(vec![std::env::temp_dir()]);
 }
 
 fn serve(folder: &Path) {

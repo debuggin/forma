@@ -3,12 +3,12 @@
 
 use crate::facts::{Facts, Projects, Written};
 use anyhow::{Context, Result, bail};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::channel;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Set once at the start, when facts are kept.
@@ -89,6 +89,45 @@ pub fn tied(file: &Path, lines: &[usize], until: Instant) -> Option<String> {
 /// Until when a question that begins now waits for a tree that is being loaded.
 pub fn until() -> Instant {
     Instant::now() + LOADING
+}
+
+/// The trees that are being updated, each with whether somebody has wished for it since it began to look.
+static UPDATING: Mutex<BTreeMap<PathBuf, bool>> = Mutex::new(BTreeMap::new());
+
+/// Has read what has changed in the trees these paths are in, and returns at once. For each tree one update runs at a
+/// time: a wish that comes meanwhile joins it.
+pub fn update(paths: Vec<PathBuf>) {
+    let Some(projects) = TREES.get() else { return };
+    let updating = || UPDATING.lock().unwrap_or_else(|broken| broken.into_inner());
+    std::thread::spawn(move || {
+        let roots: BTreeSet<PathBuf> = paths.iter().filter_map(|path| projects.root(path)).collect();
+        for root in roots {
+            {
+                let mut updating = updating();
+                if let Some(again) = updating.get_mut(&root) {
+                    *again = true;
+                    continue;
+                }
+                updating.insert(root.clone(), false);
+            }
+            std::thread::spawn(move || {
+                loop {
+                    match projects.of(&root) {
+                        Ok(facts) => facts.iter().for_each(|facts| facts.update()),
+                        Err(error) => tracing::error!("{} was not updated: {error:#}", root.display()),
+                    }
+                    let mut updating = updating();
+                    match updating.get_mut(&root) {
+                        Some(again) if *again => *again = false,
+                        _ => {
+                            updating.remove(&root);
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
 }
 
 /// What was changed in the tree this path is in since a commit, and is used where nothing was changed.

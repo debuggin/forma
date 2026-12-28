@@ -62,7 +62,7 @@ class Discovery(unittest.TestCase):
 
     def test_commands_for_the_host(self):
         win = tools.remedies("win32", "AMD64")
-        linux = tools.remedies("linux", "x86_64")
+        linux = tools.remedies("linux", "x86_64", self.env["PATH"])
         mac = tools.remedies("darwin", "arm64")
         self.assertIn("winget install", win["go"])
         self.assertIn("Microsoft.DotNet.SDK.11", win["dotnet"])
@@ -73,6 +73,16 @@ class Discovery(unittest.TestCase):
         self.assertIn("brew install", mac["go"])
         for command in [*win.values(), *linux.values(), *mac.values()]:
             self.assertEqual(len(command.splitlines()), 1)
+
+    def test_cmake_and_headers_use_the_same_package_manager(self):
+        self.enterContext(mock.patch.object(build, "windows", return_value=False))
+        for manager, install, headers in (("apt", "apt install", "build-essential"),
+                                          ("dnf", "dnf install", "gcc-c++ glibc-devel"),
+                                          ("pacman", "pacman -S", "base-devel")):
+            with self.subTest(manager=manager), mock.patch("shutil.which", side_effect=lambda name, path: name == manager):
+                missing = build.compilers(tools.Tools(self.env), self.env)
+                self.assertIn(f"sudo {install} cmake", missing["cmake"])
+                self.assertIn(f"sudo {install} {headers}", missing["cargo"])
 
     def test_newest_usable_unless_named(self):
         self.tool("go", "go version go1.9.2")

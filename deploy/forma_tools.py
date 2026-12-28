@@ -15,7 +15,15 @@ WINDOWS_SDK = ('MSVC and Windows SDK: winget install Microsoft.VisualStudio.2022
                '--override "--wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"')
 
 
-def remedies(system, machine):
+def linux_install(path, apt, dnf, pacman):
+    if shutil.which("dnf", path=path):
+        return f"sudo dnf install {dnf}"
+    if shutil.which("pacman", path=path):
+        return f"sudo pacman -S {pacman}"
+    return f"sudo apt install {apt}"
+
+
+def remedies(system, machine, path=None):
     # The Windows LLVM installer lacks the static libraries. Use the full release archive.
     llvm = "https://github.com/llvm/llvm-project/releases"
     archive = ""
@@ -30,7 +38,8 @@ def remedies(system, machine):
         arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(machine)
         go = f'curl -fsSL https://go.dev/dl/go1.27.5.linux-{arch}.tar.gz | tar -xzC "$HOME"' if arch else "https://go.dev/dl/"
         dotnet = "curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 11.0"
-        rust, cmake = "curl -fsSL https://sh.rustup.rs | sh", "sudo apt install cmake"
+        rust = "curl -fsSL https://sh.rustup.rs | sh"
+        cmake = linux_install(path, "cmake", "cmake", "cmake")
         if arch:
             archive = "LLVM-23.1.7-Linux-" + ("X64" if arch == "amd64" else "ARM64")
     get = (f'curl -fsSL {llvm}/download/llvmorg-23.1.7/{archive}.tar.xz | tar -xJC "$HOME"'
@@ -65,11 +74,7 @@ def missing_headers(compiler, env, cpp=False):
                 return ""
         except (OSError, subprocess.TimeoutExpired):
             pass
-    command = "sudo apt install build-essential"
-    if shutil.which("dnf", path=env["PATH"]):
-        command = "sudo dnf install gcc-c++ glibc-devel"
-    elif shutil.which("pacman", path=env["PATH"]):
-        command = "sudo pacman -S base-devel"
+    command = linux_install(env["PATH"], "build-essential", "gcc-c++ glibc-devel", "base-devel")
     return f"{language.upper()} compiler and development headers: {command}"
 
 

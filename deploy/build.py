@@ -7,6 +7,7 @@ built goes into FOLDER/building, which becomes FOLDER/new once all is in it. run
 """
 
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -15,7 +16,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
 from forma_start import environment
-from forma_tools import EXE, LLVM, NEED, WINDOWS_SDK, Tools, databases, languages, missing_headers, output, projects, windows
+from forma_tools import EXE, LLVM, NEED, WINDOWS_SDK, Tools, databases, languages, missing_headers, output, projects, remedies, windows
 
 CLONE = Path(__file__).resolve().parent.parent
 MADE = CLONE / "target" / "deploy"
@@ -97,9 +98,10 @@ def configure(tools, env):
 def compilers(tools, env):
     """Locate each tool once. A missing optional compiler affects only its own build."""
     missing = {}
+    need = remedies(sys.platform, platform.machine(), env["PATH"])
     for name in ("cargo", "rustc", "go", "dotnet", "cmake"):
         if not tools.find(name):
-            missing[name] = NEED[name]
+            missing[name] = need[name]
     if "rustc" in missing:
         missing["cargo"] = NEED["rustc"]
     elif "cargo" not in missing:

@@ -279,6 +279,7 @@ class Discovery(unittest.TestCase):
         self.tool("go", "go version go1.27.4", "go/bin")
         self.tool("dotnet", "11.0.101 [sdk]", "dotnet")
         self.file(self.place / "forma-csharp" / ("forma-csharp" + tools.EXE))
+        self.file(self.root / "obj/project.assets.json", "{}")
         self.file(self.root / "out/compile_commands.json", json.dumps([{"file": str(self.root / "a.cpp")}]))
         languages = {"cpp", "go", "csharp", "python", "lua"}
         with mock.patch.object(tools, "languages", return_value=languages), mock.patch("subprocess.run") as run:
@@ -320,6 +321,9 @@ class Discovery(unittest.TestCase):
         self.file(self.projects / "shop.json", json.dumps({"built": str(self.root), "readers": {"csharp": reader}}))
         with mock.patch.object(tools, "languages", return_value={"csharp"}):
             self.assertIn("restore", str(tools.prepare(self.env)["missing"]))
+            with mock.patch("subprocess.run") as run:
+                tools.add(self.root, self.place, self.env)
+                run.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -462,7 +462,8 @@ def add(root, place, env, *, automatic=False, known=()):
             binary = Path(reader["program"])
             if not automatic and binary == program(place, key) and program(place / "new", key).is_file():
                 binary = program(place / "new", key)
-            if binary.is_file() and key not in missing and not commands(dest):
+            # MSBuild can give a command even before restore, without the project's references.
+            if binary.is_file() and key not in missing and not commands(dest) and any(root.rglob("project.assets.json")):
                 subprocess.run([binary, "commands", root, dest], cwd=root, env=found, stdout=sys.stderr if automatic else None,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False)
         if automatic:
@@ -537,7 +538,7 @@ def inspect_projects(env, pool, added):
                 if key == "cpp" and not (folder / "compile_commands.json").is_file():
                     missing[key] = "compile_commands.json: configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
                 if key == "csharp" and not commands(folder):
-                    missing[key] = "C# commands: restore the project and start a session"
+                    missing[key] = "restored projects. Run dotnet restore and start a session."
             elif key == "python":
                 args = reader.get("arguments", [])
                 if not isinstance(args, list) or not all(isinstance(a, str) for a in args):

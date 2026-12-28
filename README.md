@@ -199,8 +199,9 @@ characters, and Forma then lists how many hits are left in each file or folder. 
 
 ## Who calls whom
 
-Every function with a hit has its callers after its name, on the same line: how many there are, and the first of them by
-name and place. A search that hits more than 24 functions gives only the numbers. If nothing is there, no caller is known.
+Every function with a hit has its callers after its name, on the same line: how many there are, and one or two of the
+nearest by name and place. A search that hits more than 24 functions gives only the numbers. If nothing is there, no caller
+is known.
 
 When a function is shown in full, Forma also lists all of this in detail, with the functions it calls, and counts the
 functions that a change to it can affect. For a type, it lists the code that constructs it and the code that reads and writes its

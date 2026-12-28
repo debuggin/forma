@@ -261,16 +261,23 @@ impl Graph {
         (callers, library)
     }
 
-    /// Who calls it, in one line with so many of the callers. Nothing when no caller is known.
+    /// Who calls it, in one line that names so many of the callers: those nearest to it, and tests last. Nothing when no
+    /// caller is known.
     pub fn callers_in_short(&self, function: u32, most: usize) -> Option<String> {
         let (callers, _) = self.callers_of(function);
         // One that calls it in several files, as a macro can, counts once.
         let count = callers.keys().map(|(.., id)| *id).collect::<BTreeSet<_>>().len();
-        let named = callers.iter().take(most).map(|((_, file, _, id), calls)| {
+        let home = self.files.get(self.functions[function as usize].file as usize).map_or("", String::as_str);
+        // So many folders, and then the file itself, are the same.
+        let near = |file: &str| home.split('/').zip(file.split('/')).take_while(|(a, b)| a == b).count();
+        let mut nearest: Vec<_> = callers.iter().collect();
+        nearest.sort_by_key(|((test, file, ..), _)| (*test, std::cmp::Reverse(near(file))));
+        let mut named: Vec<String> = Vec::new();
+        for ((_, file, _, id), calls) in nearest.iter().take(most) {
             let line = calls.lines.first().copied().unwrap_or_default();
-            format!("{file}:{line} {}", self.short(*id))
-        });
-        let named: Vec<String> = named.collect();
+            let place = if *file == home { format!("line {line}") } else { format!("{file}:{line}") };
+            named.push(format!("{place} {}", self.short(*id)));
+        }
         let more = if named.is_empty() { "" } else { &some(callers.len() - named.len(), " and ", " more") };
         let between = if named.is_empty() { "" } else { ": " };
         (count > 0).then(|| format!("called by {count}{between}{}{more}", named.join(", ")))

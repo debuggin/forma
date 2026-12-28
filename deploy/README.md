@@ -57,8 +57,10 @@ installer can lack the libraries. Forma looks beside compilers on PATH and in th
 the usual installation folders and on Windows in Visual Studio's and the SDK's installation records. It looks in
 both Homebrew prefixes on macOS and asks `xcrun` for the SDK. This has not been tried on macOS.
 
-The newest suitable version wins. Explicit choices such as `PYTHON`, `GOROOT`, `DOTNET_ROOT`, `CARGO`, `RUSTC`,
-`CC`, `CXX`, `CMAKE_PREFIX_PATH` and `CMAKE_TOOLCHAIN_FILE` take precedence.
+The newest suitable version wins. To pin a tool, set its location in `forma.env` or in a reader's
+`environment` in the project file. Forma tries inherited settings such as `GOROOT`, `DOTNET_ROOT`, `CARGO`,
+`RUSTC` and `CMAKE_PREFIX_PATH` first. If one cannot supply a suitable tool, Forma says so and keeps looking.
+Set `PYTHON` in the shell to choose the interpreter that runs the scripts.
 
 ## Settings
 

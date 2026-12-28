@@ -132,13 +132,41 @@ def compiler_roots(folders):
                     break
 
 
+@cache
+def ignored(key):
+    print(f"Forma: inherited {key} is unusable, looking elsewhere", file=sys.stderr)
+
+
 class Tools:
-    def __init__(self, env, folders=()):
+    def __init__(self, env, folders=(), own=()):
         self.env = env
+        self.own = set(own) | set(env.get("FORMA_OVERRIDES", "").split())
         self.roots = list(roots(env))
         self.path = [Path(p) for p in env.get("PATH", "").split(os.pathsep) if p and Path(p).is_absolute()]
         self.folders = folders
         self.chosen = {}
+
+    def discard_inherited(self, key):
+        """An installer may have left a choice behind. Only Forma's own files pin it."""
+        if not self.env.get(key) or key in self.own:
+            return False
+        ignored(key)
+        del self.env[key]
+        return True
+
+    def preference(self, *keys):
+        given = (k for k in keys if self.env.get(k))
+        return max(given, key=lambda k: k in self.own, default=None)
+
+    @cache
+    def check_compilers(self):
+        for key in ("CC", "CXX"):
+            command = self.env.get(key)
+            if command and not any(shutil.which(c, path=self.env["PATH"]) for c in (command, command.split(" ")[0])):
+                self.discard_inherited(key)
+        file = self.env.get("CMAKE_TOOLCHAIN_FILE")
+        if file and Path(file).is_absolute() and not Path(file).is_file():
+            self.discard_inherited("CMAKE_TOOLCHAIN_FILE")
 
     def bins(self, name):
         yield from self.path
@@ -158,13 +186,13 @@ class Tools:
     @cache
     def find(self, name):
         env = self.env
-        own = env.get(name.upper())
-        if name == "dotnet" and env.get("DOTNET_ROOT"):
-            own = str(Path(env["DOTNET_ROOT"]) / ("dotnet" + EXE))
-        if name == "go" and env.get("GOROOT"):
-            own = str(Path(env["GOROOT"]) / "bin" / ("go" + EXE))
+        root = {"go": "GOROOT", "dotnet": "DOTNET_ROOT"}.get(name)
+        key = self.preference(root, name.upper())
         paths = (d / (name + EXE) for d in self.bins(name))
-        if own:
+        if key:
+            own = env[key]
+            if key == root:
+                own = str(Path(own) / ("bin" if name == "go" else "") / (name + EXE))
             paths = [Path(shutil.which(own, path=env.get("PATH", "")) or own)]
         best, chosen = (), None
         for path in dict.fromkeys(paths):
@@ -184,6 +212,8 @@ class Tools:
                 best, chosen = found, path
         if chosen:
             self.chosen[name] = f"{chosen} ({'.'.join(map(str, best))})"
+        elif key and self.discard_inherited(key):
+            return self.find(name)
         return chosen
 
     @cache
@@ -217,18 +247,22 @@ class Tools:
             v = version(header.read_text("utf-8"))
             return v if v[:2] == (23, 1) else ()
 
-        own = self.env.get("LLVM_ROOT") or self.env.get("CMAKE_PREFIX_PATH")
-        places = map(Path, own.split(os.pathsep)) if own else archives()
+        self.check_compilers()
+        key = self.preference("LLVM_ROOT", "CMAKE_PREFIX_PATH")
+        places = map(Path, self.env[key].split(os.pathsep)) if key else archives()
         best, chosen = (), None
         for place in dict.fromkeys(places):
             if (v := release(place)) > best:
                 best, chosen = v, place
         if chosen:
             self.chosen["LLVM"] = str(chosen)
+        elif key and self.discard_inherited(key):
+            return self.archive()
         return chosen
 
     @cache
     def cpp_need(self):
+        self.check_compilers()
         if self.env.get("CMAKE_TOOLCHAIN_FILE"):
             return ""
         if windows() and not self.sdk():
@@ -248,16 +282,19 @@ class Tools:
         listed = output([vswhere, "-products", "*", "-all", "-property", "installationPath", "-utf8"], self.env)
         return [Path(p) for p in listed.splitlines() if p]
 
+    def installed_kit(self):
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows Kits\Installed Roots") as key:
+                return winreg.QueryValueEx(key, "KitsRoot10")[0]
+        except OSError:
+            return None
+
     def sdk(self):
         env = {k.upper(): v for k, v in self.env.items()}
-        kit = env.get("WINDOWSSDKDIR")
+        kit = env.get("WINDOWSSDKDIR") or self.installed_kit()
         if not kit:
-            import winreg
-            try:
-                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows Kits\Installed Roots") as key:
-                    kit = winreg.QueryValueEx(key, "KitsRoot10")[0]
-            except OSError:
-                return None
+            return None
         arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
         versions = Path(kit, "Lib").glob(env.get("WINDOWSSDKVERSION", "*").rstrip("\\/"))
         vc = [Path(env["VCTOOLSINSTALLDIR"])] if env.get("VCTOOLSINSTALLDIR") else [
@@ -267,6 +304,13 @@ class Tools:
         libs = newest(d for d in versions if (d / "um" / arch / "kernel32.lib").is_file()
                       and (d / "ucrt" / arch / "libucrt.lib").is_file()
                       and (Path(kit, "Include", d.name, "ucrt/stdlib.h")).is_file())
+        if not tools and self.discard_inherited("VCTOOLSINSTALLDIR"):
+            return self.sdk()
+        if not libs:
+            if not (Path(kit) / "Lib").is_dir() and self.discard_inherited("WINDOWSSDKDIR"):
+                return self.sdk()
+            if self.discard_inherited("WINDOWSSDKVERSION") or self.discard_inherited("WINDOWSSDKDIR"):
+                return self.sdk()
         if not tools or not libs:
             return None
         include = Path(kit, "Include", libs.name)
@@ -320,7 +364,7 @@ def database(root):
 
 def runtime(tools, keys):
     """The Go reader runs go, the Rust reader runs cargo, and the .NET host needs the SDK's root."""
-    env = tools.env.copy()
+    env = tools.env
     missing = {}
     for key, name in (("go", "go"), ("rust", "cargo"), ("rust", "rustc"), ("csharp", "dotnet")):
         if key not in keys:
@@ -336,8 +380,6 @@ def runtime(tools, keys):
 
 def add(root, place, env):
     keys = languages(root)
-    tools = Tools(env)
-    env, missing = runtime(tools, keys)
     folder = Path(env["FORMA_PROJECTS"])
     folder.mkdir(parents=True, exist_ok=True)
     path, project = next(((p, s) for p, s in projects(env) if Path(s["built"]) == root), (None, None))
@@ -349,6 +391,9 @@ def add(root, place, env):
     readers = project.setdefault("readers", {})
     for key in sorted(keys):
         reader = readers.setdefault(key, {"program": program(place, key).as_posix()})
+        own = reader.get("environment", {})
+        tools = Tools(env | own, own=own)
+        found, missing = runtime(tools, [key])
         if key == "cpp" and "commands" not in reader:
             reader["commands"] = database(root).as_posix()
         if key == "python":
@@ -359,11 +404,11 @@ def add(root, place, env):
             if binary == program(place, key) and program(place / "new", key).is_file():
                 binary = program(place / "new", key)
             if binary.is_file() and key not in missing and not (dest / "compile_commands.json").exists():
-                subprocess.run([binary, "commands", root, dest], cwd=root, env=env | reader.get("environment", {}),
+                subprocess.run([binary, "commands", root, dest], cwd=root, env=found,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False)
         print(f"{key}: {reader['program']}", reader.get("commands", ""))
-    for name, choice in tools.chosen.items():
-        print(f"{name} = {choice}")
+        for name, choice in tools.chosen.items():
+            print(f"{name} = {choice}")
     path.write_text(json.dumps(project, indent=2) + "\n", "utf-8")
     print(f"project: {path}")
 
@@ -372,7 +417,7 @@ def prepare(env):
     """Only on server start. Keep searches and session hooks free of compiler probes."""
     settings = list(projects(env))
     keys = {k for _, project in settings for k in project.get("readers", {})}
-    tools = Tools(env, databases(project for _, project in settings))
+    tools = Tools(env.copy(), databases(project for _, project in settings))
     found, absent = runtime(tools, keys)
     reports = {}
     for path, project in settings:
@@ -384,7 +429,7 @@ def prepare(env):
             own = reader.get("environment", {})
             if not isinstance(own, dict) or not all(isinstance(v, str) for v in own.values()):
                 continue
-            unavailable = runtime(Tools(env | own), [key])[1] if own else absent
+            unavailable = runtime(Tools(env | own, own=own), [key])[1] if own else absent
             binary = Path(reader["program"])
             if key in unavailable:
                 missing[key] = unavailable[key]

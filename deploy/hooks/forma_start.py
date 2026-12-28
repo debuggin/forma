@@ -58,12 +58,16 @@ def environment(folder):
     found = {"FORMA_LISTEN": "127.0.0.1:8771"}
     found |= {"FORMA_PROJECTS": str(folder / "projects"), "FORMA_STORES": str(folder / "stores")} | dict(os.environ)
     file = folder / "forma.env"
+    own = []
     if file.exists():
         for line in file.read_text("utf-8").splitlines():
             name, is_one, value = line.partition("=")
             if is_one and not line.startswith("#"):
-                value = re.sub(r"\$\{(\w+)\}", lambda one: found[one[1]], value.strip())
-                found[name.strip()] = value
+                value = re.sub(r"\$\{(\w+)\}", lambda one: found[one[1].upper() if WINDOWS else one[1]], value.strip())
+                name = name.strip().upper() if WINDOWS else name.strip()
+                found[name] = value
+                own.append(name)
+    found["FORMA_OVERRIDES"] = " ".join(own)
     # The readers start compilers.
     found["PATH"] = path_of_compilers(found.get("PATH", ""))
     return found
@@ -175,7 +179,8 @@ def start(program, folder, env, url, until=None):
         raise OSError(f"{program} is not there")
     tools = program.with_name("forma_tools.py")
     if tools.is_file():
-        env = env | runpy.run_path(str(tools))["prepare"](for_compilers(env))
+        prepared = runpy.run_path(str(tools))["prepare"](for_compilers(env))
+        env = prepared | {"FORMA_TOKEN": env["FORMA_TOKEN"]}
     if WINDOWS:
         apart = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.NORMAL_PRIORITY_CLASS}
         # Whether Ctrl+C counts is handed down, and the server is told to end with it.

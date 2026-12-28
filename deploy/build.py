@@ -137,9 +137,13 @@ def main():
             keys.update(languages(project["built"]))
         needed.update("forma-" + key for key in keys)
     tools = Tools(env, databases(settings))
-    cpp = env.copy()
+    tools.check_compilers()
+    cc = env.get("CC")
     missing = compilers(tools, env)
-    cpp.update({k: env[k] for k in ("PATH", "INCLUDE", "LIB", "SDKROOT") if k in env})
+    cpp = env.copy()
+    if not cc:
+        # The system C compiler found for Cargo need not match the LLVM archive.
+        cpp.pop("CC", None)
     flags, why = configure(tools, cpp)
     if why:
         missing.setdefault("cmake", why)

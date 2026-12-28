@@ -34,6 +34,16 @@ class Discovery(unittest.TestCase):
         self.enterContext(mock.patch("sys.platform", "linux"))
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         self.versions = {}
+        tools.ignored.cache_clear()
+
+    def test_a_departed_compiler_does_not_hide_the_one_on_path(self):
+        for name, version in (("cargo", "1.96.0"), ("rustc", "1.99.0"), ("cmake", "3.30.0")):
+            compiler = self.tool(name, version)
+            env = self.env | {name.upper(): str(self.home / "gone")}
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                self.assertEqual(tools.Tools(env).find(name), compiler)
+            self.assertIn(name.upper(), said.getvalue())
+            self.assertNotIn(name.upper(), env)
 
     def file(self, path, text=""):
         path.parent.mkdir(exist_ok=True, parents=True)
@@ -59,6 +69,33 @@ class Discovery(unittest.TestCase):
         self.tool("dotnet", "11.0.101 [sdk]")
         self.runtime = "Microsoft.NETCore.App 10.0.14 [runtime]\nMicrosoft.NETCore.App 11.0.0-rc.3 [runtime]"
         self.assertIsNone(tools.Tools(self.env).find("dotnet"))
+
+    def test_inherited_roots_are_tried_but_cannot_hide_working_tools(self):
+        preview = self.tool("dotnet", "11.0.100-rc.3 [sdk]", "preview")
+        stable = self.tool("dotnet", "11.0.101 [sdk]")
+        go = self.tool("go", "go version go1.27.5", "go/bin")
+        inherited = self.env | {"DOTNET_ROOT": str(preview.parent), "GOROOT": str(self.home / "gone")}
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            env, missing = tools.runtime(tools.Tools(inherited), ["csharp", "go"])
+        self.assertEqual(missing, {})
+        self.assertEqual(env["DOTNET_ROOT"], str(stable.parent))
+        self.assertNotIn("GOROOT", env)
+        self.assertIn(str(go.parent), env["PATH"])
+        self.assertEqual(len(said.getvalue().splitlines()), 2)
+        for name in ("DOTNET_ROOT", "GOROOT"):
+            self.assertIn(name, said.getvalue())
+
+    def test_an_explicit_root_is_not_replaced(self):
+        self.tool("dotnet", "11.0.101 [sdk]")
+        gone = str(self.home / "gone")
+        self.file(self.place / "forma.env", f"DOTNET_ROOT={gone}\n")
+        self.assertIsNone(tools.Tools(build.environment(self.place)).find("dotnet"))
+        reader = {"program": str(self.file(tools.program(self.place, "csharp"))), "environment": {"DOTNET_ROOT": gone}}
+        self.file(self.projects / "one.json", json.dumps({"built": str(self.root), "readers": {"csharp": reader}}))
+        with mock.patch.object(tools, "languages", return_value={"csharp"}), mock.patch("subprocess.run") as run:
+            tools.add(self.root, self.place, self.env)
+            run.assert_not_called()
+            self.assertIn(".NET 11 SDK", json.loads(tools.prepare(self.env)["FORMA_MISSING"])["one"]["csharp"])
 
     def test_commands_for_the_host(self):
         win = tools.remedies("win32", "AMD64")
@@ -115,6 +152,12 @@ class Discovery(unittest.TestCase):
         (archive("llvm-23.1.12", "23.1.12") / "bin/clang++").unlink()
         self.assertEqual(tools.Tools(self.env).archive(), newest)
         self.assertEqual(tools.Tools(self.env | {"CMAKE_PREFIX_PATH": str(old)}).archive(), old)
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            env = self.env | {"CMAKE_PREFIX_PATH": str(self.home / "gone"), "CXX": str(self.home / "gone"),
+                              "CMAKE_TOOLCHAIN_FILE": str(self.home / "gone")}
+            self.assertEqual(tools.Tools(env).archive(), newest)
+            for key in ("CXX", "CMAKE_TOOLCHAIN_FILE", "CMAKE_PREFIX_PATH"):
+                self.assertIn(key, said.getvalue())
         own = archive("outside/toolchain", "23.1.13")
         self.file(self.root / "out/compile_commands.json", json.dumps([
             {"file": str(self.root / "main.cpp"), "arguments": [str(own / "bin/clang++"), "-c", "main.cpp"]}
@@ -122,6 +165,8 @@ class Discovery(unittest.TestCase):
         self.assertEqual(tools.Tools(self.env, [self.root / "out"]).archive(), own)
 
     def test_a_windows_sdk_needs_matching_headers_and_libraries(self):
+        self.enterContext(mock.patch.object(tools.Tools, "visual_studio", return_value=[]))
+        self.enterContext(mock.patch.object(tools.Tools, "installed_kit", return_value=None))
         kit, vc = self.home / "kit", self.home / "vc"
         self.file(vc / "lib/x64/libcpmt.lib")
         self.file(vc / "include/vector")
@@ -130,12 +175,16 @@ class Discovery(unittest.TestCase):
         self.file(kit / "Include/10.10/ucrt/stdlib.h")
         env = self.env | {"WindowsSdkDir": str(kit), "VCToolsInstallDir": str(vc)}
         with mock.patch("platform.machine", return_value="x86_64"):
-            tools_here = tools.Tools(env)
+            tools_here = tools.Tools(env, own=env)
             self.assertIsNone(tools_here.sdk())
             self.file(kit / "Include/10.9/ucrt/stdlib.h")
             self.assertIn("10.9", tools_here.sdk()["INCLUDE"])
             copied = {k.upper(): v for k, v in env.items()}
             self.assertIn("10.9", tools.Tools(copied).sdk()["INCLUDE"])
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                copied["WINDOWSSDKVERSION"] = "10.8"
+                self.assertIn("10.9", tools.Tools(copied).sdk()["INCLUDE"])
+                self.assertIn("WINDOWSSDKVERSION", said.getvalue())
 
     def test_missing_is_a_failure_only_where_needed(self):
         self.enterContext(mock.patch.object(build, "languages", return_value=set()))

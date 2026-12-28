@@ -175,14 +175,21 @@ class Hook(unittest.TestCase):
 
 
 class Build(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.dict(os.environ, {"PATH": ""}, clear=True))
+        self.enterContext(mock.patch("forma_tools.roots", return_value=[]))
+        self.enterContext(mock.patch.object(build, "configure", return_value=([], "")))
+        self.enterContext(mock.patch.object(build.Tools, "find", return_value="compiler"))
+        self.compilers = self.enterContext(mock.patch.object(build, "compilers", return_value={}))
+
     def test_nothing_is_built_when_an_installed_reader_would_be_left_behind(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch("sys.stderr", new_callable=io.StringIO) as said:
             (Path(folder) / f"forma-go{build.EXE}").write_text("", "utf-8")
-            lacks = mock.patch.object(build, "lacks", lambda name, *_: "no compiler" if name == "forma-go" else "")
-            with lacks, mock.patch("sys.argv", ["build.py", folder]), mock.patch("subprocess.run") as run:
+            self.compilers.return_value = {"go": "no compiler"}
+            with mock.patch("sys.argv", ["build.py", folder]), mock.patch("subprocess.run") as run:
                 self.assertEqual(build.main(), 1)
             self.assertEqual((run.call_count, (Path(folder) / "new").exists()), (0, False))
-            self.assertIn("forma-go: no compiler", said.getvalue())
+            self.assertIn("forma-go: needs no compiler", said.getvalue())
 
     def test_what_is_built_is_there_as_a_whole_or_not_at_all(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch("sys.stdout", new_callable=io.StringIO) as said:
@@ -205,14 +212,14 @@ class Build(unittest.TestCase):
             for second, there in (("bad", False), ("good", True)):
                 seen.clear()
                 pieces = [
-                    ("one", "python", [["python", "0", "good"]], made[0], ""),
-                    ("two", "python", [["python", "1", second]], made[1], ""),
+                    ("one", "python", [["python", "0", "good"]], made[0]),
+                    ("two", "python", [["python", "1", second]], made[1]),
                 ]
                 with mock.patch.object(build, "PIECES", pieces), mock.patch("subprocess.run", run):
-                    with mock.patch.object(build, "lacks", lambda *_: ""), mock.patch("sys.argv", ["", f"{folder}/run"]):
+                    with mock.patch("sys.argv", ["", f"{folder}/run"]):
                         self.assertEqual(build.main(), 0 if there else 1)
                 self.assertEqual((seen, (place / "run" / "new").exists()), ([False, False], there))
-            self.assertEqual(sorted(one.name for one in (place / "run" / "new").iterdir()), ["one", "two"])
+            self.assertEqual(sorted(one.name for one in (place / "run" / "new").iterdir()), ["forma_tools.py", "one", "two"])
             # One that this build does not make stays, and is never seen without the others.
             (place / "run" / "new" / "three").write_text("3", "utf-8")
             moves = []
@@ -224,11 +231,11 @@ class Build(unittest.TestCase):
                 return rename(one, to)
 
             with mock.patch.object(build, "PIECES", pieces), mock.patch("subprocess.run", run):
-                with mock.patch.object(build, "lacks", lambda *_: ""), mock.patch("sys.argv", ["", f"{folder}/run"]):
+                with mock.patch("sys.argv", ["", f"{folder}/run"]):
                     with mock.patch.object(Path, "rename", moved):
                         self.assertEqual(build.main(), 0)
-            self.assertEqual(moves, [["one", "three", "two"], None, None])
-            self.assertEqual(sorted(one.name for one in (place / "run" / "new").iterdir()), ["one", "three", "two"])
+            self.assertEqual(moves, [["forma_tools.py", "one", "three", "two"], None, None])
+            self.assertEqual(sorted(one.name for one in (place / "run" / "new").iterdir()), ["forma_tools.py", "one", "three", "two"])
             self.assertIn("nothing will be installed", said.getvalue())
 
 

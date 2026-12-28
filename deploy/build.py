@@ -3,9 +3,7 @@
   python build.py FOLDER
 
 FOLDER is where the programs run from, apart from the clone, because Windows does not replace a program that runs. What is
-built goes into FOLDER/building, which is called FOLDER/new once all is in it, and run.sh puts that in the place of what runs. The compilers are taken from the PATH. What one
-of them needs beside that it reads from the environment by itself, as CMake does CMAKE_PREFIX_PATH, CMAKE_GENERATOR and
-CMAKE_TOOLCHAIN_FILE.
+built goes into FOLDER/building, which becomes FOLDER/new once all is in it. run.sh installs it.
 """
 
 import os
@@ -16,18 +14,18 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
-from forma_start import path_of_compilers
+from forma_start import environment
+from forma_tools import EXE, LLVM, NEED, Tools, databases, languages, output, projects, windows
 
 CLONE = Path(__file__).resolve().parent.parent
 MADE = CLONE / "target" / "deploy"
-EXE = ".exe" if os.name == "nt" else ""
-# Each program: its compiler, the commands, where they leave it (a folder counts whole), and what to do without one.
+# Each program, its compiler, the commands and where they leave it (a folder counts whole).
 PYREFLY = "pyrefly"
 WITH_CARGO = ["forma", "forma-lua", "forma-names", "forma-python", "forma-rust", "forma-shell"]
 CARGO = ["cargo", "build", "--release", "--locked", "--target-dir", str(MADE)]
 PIECES = [
     *(
-        (name, "cargo", [[*CARGO, "-p", name]], MADE / "release" / (name + EXE), "install Rust 1.96 or newer")
+        (name, "cargo", [[*CARGO, "-p", name]], MADE / "release" / (name + EXE))
         for name in WITH_CARGO
     ),
     (
@@ -35,7 +33,6 @@ PIECES = [
         "go",
         [["go", "-C", "readers/go", "build", "-trimpath", "-o", str(MADE / ("forma-go" + EXE)), "."]],
         MADE / ("forma-go" + EXE),
-        "install the Go that builds your code",
     ),
     (
         "forma-csharp",
@@ -48,17 +45,15 @@ PIECES = [
             ]
         ],
         MADE / "forma-csharp",
-        "install the .NET SDK that builds your code",
     ),
     (
         "forma-cpp",
         "cmake",
         [
-            ["cmake", "-S", "readers/cpp", "-B", str(MADE / "cpp"), "-DCMAKE_BUILD_TYPE=Release"],
+            ["cmake", "--fresh", "-S", "readers/cpp", "-B", str(MADE / "cpp"), "-DCMAKE_BUILD_TYPE=Release"],
             ["cmake", "--build", str(MADE / "cpp"), "--config", "Release"],
         ],
         MADE / "cpp" / ("forma-cpp" + EXE),
-        "install CMake 3.28 or newer",
     ),
     (
         # What the reader of Python asks. As its makers build it, one process takes over 6 GB and a quarter of an hour.
@@ -72,53 +67,132 @@ PIECES = [
             ]
         ],
         MADE / "bin" / (PYREFLY + EXE),
-        "",
     ),
 ]
 
 
-def lacks(name, compiler, instead):
-    """What this machine does not have for a program."""
-    if not shutil.which(compiler):
-        return f"{compiler} is not in the PATH: {instead}"
-    if name == "forma-cpp" and not (os.environ.get("CMAKE_PREFIX_PATH") or os.environ.get("CMAKE_TOOLCHAIN_FILE")):
-        return "CMAKE_PREFIX_PATH does not name LLVM's archive: unpack LLVM 23.1 for this system and set it"
-    return ""
+def configure(tools, env):
+    """The compiler and SDK used by the archive must agree, even in a developer prompt."""
+    if env.get("CMAKE_TOOLCHAIN_FILE"):
+        return [], ""
+    archive = tools.archive()
+    if not archive:
+        return [], LLVM
+    flags = [f"-DLLVM_FOLDER={archive.as_posix()}"]
+    if windows():
+        env.setdefault("CMAKE_GENERATOR", "Ninja")
+        if env["CMAKE_GENERATOR"] == "Ninja":
+            if not (ninja := tools.find("ninja")):
+                return [], NEED["ninja"]
+            flags.append(f"-DCMAKE_MAKE_PROGRAM={ninja.as_posix()}")
+        linker = archive / "bin/lld-link.exe"
+        if not linker.is_file():
+            return [], "lld-link in the " + LLVM
+        flags.append(f"-DCMAKE_LINKER={linker.as_posix()}")
+    for key, compiler in (("CC", "clang"), ("CXX", "clang++")):
+        path = archive / "bin" / ("clang-cl.exe" if windows() else compiler)
+        if not env.get(key):
+            if not path.is_file():
+                return [], f"{path.name} in the {LLVM}"
+            env[key] = str(path)
+        tools.chosen[key] = env[key]
+    if sys.platform.startswith("linux") and not headers(env["CXX"], env, "c++", "vector"):
+        return [], "C++ development headers: " + development(env)
+    return flags, ""
+
+
+def compilers(tools, env):
+    """Locate each tool once. A missing optional compiler affects only its own build."""
+    missing = {}
+    for name in ("cargo", "rustc", "go", "dotnet", "cmake"):
+        if not tools.find(name):
+            missing[name] = NEED[name]
+    if "rustc" in missing:
+        missing["cargo"] = NEED["rustc"]
+    elif "cargo" not in missing:
+        env["PATH"] = os.pathsep.join([str(tools.find(n).parent) for n in ("cargo", "rustc")] + [env["PATH"]])
+    if windows():
+        if sdk := tools.sdk():
+            env.update(sdk)
+        else:
+            missing["cargo"] = missing["cmake"] = (
+                "MSVC and Windows SDK (Desktop development with C++) from https://visualstudio.microsoft.com/downloads/"
+            )
+    elif sys.platform == "darwin":
+        if not (sdk := output(["xcrun", "--show-sdk-path"], env).strip()):
+            missing["cargo"] = missing["cmake"] = "macOS SDK: xcode-select --install"
+        else:
+            tools.chosen["SDK"] = env.setdefault("SDKROOT", sdk)
+    else:
+        cc = tools.find("cc") or tools.find("gcc") or tools.find("clang")
+        if cc:
+            env.setdefault("CC", str(cc))
+        if not cc or not headers(cc, env, "c", "stdlib.h"):
+            missing["cargo"] = "C compiler and development headers: " + development(env)
+    return missing
+
+
+def development(env):
+    if shutil.which("dnf", path=env["PATH"]):
+        return "sudo dnf install gcc-c++ glibc-devel"
+    if shutil.which("pacman", path=env["PATH"]):
+        return "sudo pacman -S base-devel"
+    return "sudo apt install build-essential"
+
+
+def headers(compiler, env, language, header):
+    return subprocess.run([compiler, "-x", language, "-fsyntax-only", "-"], env=env, capture_output=True,
+                          input=f"#include <{header}>\n".encode()).returncode == 0
 
 
 def main():
-    os.environ["PATH"] = path_of_compilers(os.environ["PATH"])
     folder = Path(sys.argv[1]).resolve()
     new = folder / "new"
-    # What is installed belongs together: an older reader beside a new server is slower at best.
-    behind = [
-        f"{name}: {why}"
-        for name, compiler, _, made, instead in PIECES
-        if name != PYREFLY and (folder / made.name).exists() and (why := lacks(name, compiler, instead))
-    ]
-    if behind:
-        print("\n".join(["build: nothing was built. These are installed and cannot be built anew here:", *behind]), file=sys.stderr)
+    env = environment(Path(os.environ.get("FORMA_CREDENTIALS", folder)))
+    settings = [project for _, project in projects(env)]
+    needed = {"forma"}
+    for project in settings:
+        keys = set(project.get("readers", {}))
+        if Path(project["built"]).is_dir():
+            keys.update(languages(project["built"]))
+        needed.update("forma-" + key for key in keys)
+    tools = Tools(env, databases(settings))
+    cpp = env.copy()
+    missing = compilers(tools, env)
+    cpp.update({k: env[k] for k in ("PATH", "INCLUDE", "LIB", "SDKROOT") if k in env})
+    flags, why = configure(tools, cpp)
+    if why:
+        missing.setdefault("cmake", why)
+    for name, choice in tools.chosen.items():
+        print(f"build: {name} = {choice}", flush=True)
+    required = False
+    for name, compiler, _, made in PIECES:
+        if compiler in missing and (name == "forma" or compiler != "cargo"):
+            print(f"{name}: needs {missing[compiler]}", file=sys.stderr)
+            required |= name in needed or any((place / made.name).exists() for place in (folder, new))
+    if required:
+        print("build: nothing was built", file=sys.stderr)
         return 1
     # run.sh can be called at any time, and takes whatever is called new.
     building = folder / "building"
     shutil.rmtree(building, ignore_errors=True)
     building.mkdir(parents=True)
     said, failed = [], False
-    for name, compiler, commands, made, instead in PIECES:
-        if why := lacks(name, compiler, instead):
-            said.append(f"{name}: not built, {why}")
-            failed |= name == "forma"
+    for name, compiler, commands, made in PIECES:
+        if compiler in missing:
             continue
         if name == PYREFLY and any((place / made.name).is_file() for place in (folder, new)):
             said.append(f"{name}: there already")
             continue
         print(f"build: {name}", flush=True)
         # Found by its whole path, so that a program in this folder is not taken for it.
-        ended = [
-            subprocess.run([shutil.which(compiler), *command[1:]], cwd=CLONE, check=False).returncode
-            for command in commands
-        ]
-        if any(ended) or not made.exists():
+        def failed_step(command):
+            args = [tools.find(compiler), *command[1:]]
+            if "--fresh" in command:
+                args.extend(flags)
+            return subprocess.run(args, cwd=CLONE, env=cpp if compiler == "cmake" else env, check=False).returncode
+
+        if any(map(failed_step, commands)) or not made.exists():
             said.append(f"{name}: FAILED, what {compiler} said stands above")
             failed = True
             continue
@@ -130,6 +204,7 @@ def main():
     if failed:
         said.append("build: nothing will be installed, for not all of it could be built")
     else:
+        shutil.copy2(CLONE / "deploy/forma_tools.py", building)
         # What an earlier build has left there and this one had no need to make.
         if new.is_dir():
             earlier = folder / "earlier"

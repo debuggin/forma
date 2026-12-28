@@ -51,7 +51,7 @@ def path_of_compilers(path):
     )
 
 
-def settings(folder):
+def environment(folder):
     """The environment of the server: what forma.env says goes before what is set already. ${NAME} in a value is one that
     a line above has set."""
     found = {"FORMA_LISTEN": "127.0.0.1:8771"}
@@ -65,7 +65,11 @@ def settings(folder):
                 found[name.strip()] = value
     # The readers start compilers.
     found["PATH"] = path_of_compilers(found.get("PATH", ""))
-    return found | {"FORMA_TOKEN": (folder / "token.txt").read_text("utf-8").strip()}
+    return found
+
+
+def settings(folder):
+    return environment(folder) | {"FORMA_TOKEN": (folder / "token.txt").read_text("utf-8").strip()}
 
 
 def answers(url):

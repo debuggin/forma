@@ -30,6 +30,12 @@ PIECES = [
         for name in WITH_CARGO
     ),
     (
+        "forma-typescript",
+        "node",
+        [[sys.executable, "readers/typescript/install.py", str(MADE / "forma-typescript")]],
+        MADE / "forma-typescript",
+    ),
+    (
         "forma-go",
         "go",
         [["go", "-C", "readers/go", "build", "-trimpath", "-o", str(MADE / ("forma-go" + EXE)), "."]],
@@ -99,7 +105,7 @@ def compilers(tools, env):
     """Locate each tool once. A missing optional compiler affects only its own build."""
     missing = {}
     need = remedies(sys.platform, platform.machine(), env["PATH"])
-    for name in ("cargo", "rustc", "go", "dotnet", "cmake"):
+    for name in ("cargo", "rustc", "go", "dotnet", "cmake", "node"):
         if not tools.find(name):
             missing[name] = need[name]
     if "rustc" in missing:
@@ -171,7 +177,7 @@ def main():
         print(f"build: {name}", flush=True)
         # Found by its whole path, so that a program in this folder is not taken for it.
         def failed_step(command):
-            args = [tools.find(compiler), *command[1:]]
+            args = command if command[0] == sys.executable else [tools.find(compiler), *command[1:]]
             if "--fresh" in command:
                 args.extend(flags)
             return subprocess.run(args, cwd=CLONE, env=cpp if compiler == "cmake" else env, check=False).returncode

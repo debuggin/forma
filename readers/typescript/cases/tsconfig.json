@@ -1,0 +1,5 @@
+{
+  "compilerOptions": { "jsx": "preserve", "paths": { "shop": ["./lib/index"] } },
+  "include": ["app/*.tsx"],
+  "references": [{ "path": "./lib" }]
+}

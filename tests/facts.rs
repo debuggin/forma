@@ -58,6 +58,22 @@ fn asked(graph: &Graph, name: &str) -> String {
 const HEADER: (&str, &str) = ("a.h", "void base();\ninline void twice() {\n base();\n}\n");
 
 #[test]
+fn javascript_tells_a_passed_function_from_a_call_on_the_same_line() {
+    let tree = Tree::new(&[("a.js", "function offer() {}\nfunction send(x) { x.pay(offer) }\n")]);
+    let graph = tree.take(
+        &(tree.state("a.js")
+            + "F\tts|a|offer\ta.js\t1\t1\td\ta.offer\t-\nF\tts|a|send\ta.js\t2\t2\td\ta.send\t-\n\
+           E\tts|a|send\tts|a|offer\tnames\ta.js\t2\t-\nU\tts|a|send\ta.js\t2\tpay\nZ\ta.js\twhole\n"),
+    );
+    let short = graph.callers_in_short(graph.named("offer")[0]).unwrap();
+    assert_eq!(short, "referenced by 1: line 2 a.send");
+    let answer = asked(&graph, "offer");
+    assert!(answer.contains("referenced by 1") && !answer.contains("called by 1"), "{answer}");
+    let answer = asked(&graph, "send");
+    assert!(answer.contains("references 1") && answer.contains("not settled: line 2 calls pay"), "{answer}");
+}
+
+#[test]
 fn callers_callees_and_reach() {
     let tree = Tree::new(&[HEADER, ("a.cpp", ""), ("b.cpp", "")]);
     let header =

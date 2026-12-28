@@ -103,6 +103,15 @@ local x = 1
 }
 
 #[test]
+fn arrow_functions_of_objects_and_classes() {
+    let text = "const x = {\n  run: () => 4,\n  note: 'a'\n}\nclass A {\n  say = () => x.run()\n}\n";
+    for file in ["a.ts", "a.jsx", "a.mjs", "a.cts"] {
+        assert_eq!(read(file, text), ["run 2-2", "A 5-7", "A.say 6-6"]);
+        assert_eq!(read(file, "export default () => 7\n"), ["default 1-1"]);
+    }
+}
+
+#[test]
 fn rust_python_script_and_shell() {
     let text = "struct A;\nimpl A {\n    fn new() -> A { A }\n}\nfn free() {}\n";
     assert_eq!(read("a.rs", text), ["A 1-1", "A 2-4", "A::new 3-3", "free 5-5"]);

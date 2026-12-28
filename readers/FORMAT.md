@@ -38,7 +38,7 @@ What isn't known is written down too:
 ## Ids
 
 Ids are only ever compared, never parsed or displayed. An id has the form `<language>|<the compiler's own full name>`,
-where the language is `cpp`, `go`, `cs`, `rust`, `lua`, `py`, `sh`, `ps` or `bat`. If that name could stand for several
+where the language is `cpp`, `go`, `cs`, `rust`, `lua`, `py`, `ts`, `sh`, `ps` or `bat`. If that name could stand for several
 functions, `@@<file>:<line>` or `@@<file>` is appended.
 
 - C++: clang's USR and the location of the first declaration.
@@ -46,6 +46,8 @@ functions, `@@<file>:<line>` or `@@<file>` is appended.
   and still holds one and the same function in all of them. For a partial type, the file is the one of ours with the
   shortest path.
 - Go: package and name, with the receiver. Rust: crate, path and name. Lua, Python and scripts: file and name.
+- TypeScript and JavaScript share `ts`. File and name, with the enclosing names. A second declaration with the same
+  name has its position in the file appended, as several may stand on one line.
 - An instance of a generic function has the id of the function as written in the source.
 - A lambda has its own id, and calls inside it count towards the enclosing function.
 - Every id referred to by an E, O or R line is declared by an F or N line of some unit.

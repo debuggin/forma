@@ -50,6 +50,7 @@ installed nor waiting in `new`. Otherwise the build fails and the previous progr
 | `pyrefly`, which `forma-python` calls | Rust. The source of release 1.5.3 is fetched from GitHub, unless the folder already contains a `pyrefly` |
 | `forma-go` | Go 1.27.4 or newer |
 | `forma-csharp` | The .NET 11 SDK |
+| `forma-typescript`, for TypeScript and JavaScript | Node.js 18 or newer. The build fetches a checked copy of TypeScript 6.0.3 for projects without a supported compiler |
 | `forma-cpp` | CMake 3.28 or newer and the full LLVM 23.1 archive for your system, including Clang headers and static libraries. On Windows also install Ninja and Visual Studio's Desktop development with C++ workload |
 
 Unpack the LLVM archive under your home directory or `/opt`, keeping its release folder name. A compiler-only
@@ -88,7 +89,7 @@ registered names, edit the project's file in `~/.forma/projects`. Here is an exa
 |---|---|
 | `built` | The repository, given as the working tree in which you build it. All other worktrees of that repository are covered as well |
 | `readers` | The program for each language; [readers/README.md](../readers/README.md#setting-them-up) describes them |
-| `folders` | Optional: additional folders whose Lua, Python and shell, PowerShell and batch scripts should be read |
+| `folders` | Optional: additional folders whose Lua, Python, TypeScript, JavaScript, shell, PowerShell and batch scripts should be read |
 
 Paths must be absolute, on Windows in the form `C:/Users/me/harbour`; `~` is not expanded.
 

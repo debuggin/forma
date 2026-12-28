@@ -191,7 +191,7 @@ impl Graph {
     }
 
     /// The callers of a function by their places, and the names of those that are not ours.
-    fn callers_of(&self, function: u32) -> (BTreeMap<Place<'_>, Calls>, BTreeSet<&str>) {
+    fn callers_of(&self, function: u32, references: bool) -> (BTreeMap<Place<'_>, Calls>, BTreeSet<&str>) {
         let mut edges: Vec<(Edge, &'static str)> =
             self.callers(function).iter().map(|edge| (*edge, "")).collect();
         for base in self.over(function) {
@@ -212,7 +212,11 @@ impl Graph {
         }
         let mut callers: BTreeMap<Place<'_>, Calls> = BTreeMap::new();
         let mut library = BTreeSet::new();
+        let separate = self.language_of(function) == Some(Language::TypeScript);
         for (edge, how) in &edges {
+            if (separate && edge.kind == Kind::Names) != references {
+                continue;
+            }
             let source = &self.functions[edge.source as usize];
             if let Some(name) = self.of_others(edge.source) {
                 library.insert(name);
@@ -222,7 +226,7 @@ impl Graph {
             let caller = callers.entry((is_test(file), file, source.first, edge.source)).or_default();
             caller.lines.insert(edge.line);
             caller.how.insert(match edge.kind {
-                Kind::Names => self.named_only(function),
+                Kind::Names if !references => self.named_only(function),
                 Kind::Lambda => " (it is written there)",
                 Kind::Virtual if how.is_empty() => " (virtual)",
                 _ if how.is_empty() && edge.told != Told::default() => " (as it last compiled)",
@@ -234,7 +238,17 @@ impl Graph {
 
     /// Who calls it, in one line: those nearest to it first, and tests last. Nothing when no caller is known.
     pub fn callers_in_short(&self, function: u32) -> Option<String> {
-        let (callers, _) = self.callers_of(function);
+        let mut calls = self.short_group(function, false);
+        if self.language_of(function) == Some(Language::TypeScript)
+            && let Some(names) = self.short_group(function, true)
+        {
+            calls = Some(calls.map_or_else(|| names.clone(), |calls| format!("{calls}; {names}")));
+        }
+        calls
+    }
+
+    fn short_group(&self, function: u32, references: bool) -> Option<String> {
+        let (callers, _) = self.callers_of(function, references);
         // One that calls it in several files, as a macro can, counts once.
         let count = callers.keys().map(|(.., id)| *id).collect::<BTreeSet<_>>().len();
         let home = self.files.get(self.functions[function as usize].file as usize).map_or("", String::as_str);
@@ -250,11 +264,12 @@ impl Graph {
             .into_iter()
             .map(|(file, all)| format!("{file}{}{}", if file == "line " { "" } else { ":" }, all.join(", ")))
             .collect();
-        (count > 0).then(|| format!("called by {count}: {}", named.join("; ")))
+        let how = if references { "referenced" } else { "called" };
+        (count > 0).then(|| format!("{how} by {count}: {}", named.join("; ")))
     }
 
     fn called_by(&self, out: &mut String, function: u32) {
-        let (callers, library) = self.callers_of(function);
+        let (callers, library) = self.callers_of(function, false);
         let functions: BTreeSet<(bool, u32)> = callers.keys().map(|(test, _, _, id)| (*test, *id)).collect();
         let tests = functions.iter().filter(|(test, _)| *test).count();
         match functions.len() {
@@ -266,6 +281,18 @@ impl Graph {
             (*file, format!("{} {}{how}", places(lines), self.short(*id)))
         });
         by_file(out, callers);
+        if self.language_of(function) == Some(Language::TypeScript) {
+            let (names, _) = self.callers_of(function, true);
+            if !names.is_empty() {
+                writeln!(out, "referenced by {} without a call:", names.len()).unwrap();
+                by_file(
+                    out,
+                    names.iter().map(|((_, file, _, id), calls)| {
+                        (*file, format!("{} {}", places(&calls.lines), self.short(*id)))
+                    }),
+                );
+            }
+        }
         if !library.is_empty() {
             writeln!(out, " also by {}", others(&library)).unwrap();
         }
@@ -331,6 +358,20 @@ impl Graph {
                 None => seen.push((target, kinds)),
             }
         }
+        if self.language_of(function) == Some(Language::TypeScript) {
+            let names: Vec<_> =
+                seen.extract_if(.., |(_, kinds)| kinds.len() == 1 && kinds.contains(&Kind::Names)).collect();
+            if !names.is_empty() {
+                writeln!(out, "references {} without a call:", names.len()).unwrap();
+                by_file(
+                    out,
+                    names.iter().map(|(id, _)| {
+                        let it = &self.functions[*id as usize];
+                        (self.file_of(*id), format!("{} {}", it.first, self.short(*id)))
+                    }),
+                );
+            }
+        }
         if !seen.is_empty() {
             writeln!(out, "calls {}:", seen.len()).unwrap();
         }
@@ -365,7 +406,7 @@ impl Graph {
             let reached = self.of_type.get(&call.what).map_or(&[][..], Vec::as_slice);
             let (language, pointer) = (self.language_of(function), call.pointer);
             let ours = match language {
-                Some(Language::Cpp) | None => true,
+                Some(Language::Cpp | Language::TypeScript) | None => true,
                 // What a library's interface or function type leads to is ours only when a function of ours is told to fit.
                 _ if pointer => !reached.is_empty(),
                 _ => self.is_a_name(language, &call.what),
@@ -609,7 +650,9 @@ pub(super) fn last_two(name: &str) -> &str {
 fn unsettled(language: Option<Language>) -> &'static str {
     match language {
         Some(Language::Cpp) | None => "which depends on the template's types",
-        Some(Language::Lua | Language::Python) => "on a value that is only known when it runs",
+        Some(Language::Lua | Language::Python | Language::TypeScript) => {
+            "on a value that is only known when it runs"
+        }
         Some(language) if language.is_shell() => "and which one that is shows only when it runs",
         Some(_) => "which the compiler has not understood",
     }

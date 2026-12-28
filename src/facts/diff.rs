@@ -260,7 +260,11 @@ impl Graph {
                 .filter_map(|edge| place(edge.source, edge.file, edge.line, edge.told))
                 .collect();
             told.extend(places.iter().map(|(_, file, line)| (*file, *line)));
-            open += usize::from(self.tell(&mut out, &self.short(*function), *state, "called", places));
+            let names = self.language(self.functions[*function as usize].file)
+                == Some(super::Language::TypeScript)
+                && callers.iter().any(|edge| edge.kind == Kind::Names);
+            let how = if names { "used" } else { "called" };
+            open += usize::from(self.tell(&mut out, &self.short(*function), *state, how, places));
         }
         for (thing, state) in &changed.things {
             let uses = self.uses_of(*thing).iter().filter(|one| !is_changed(one.source, *state));

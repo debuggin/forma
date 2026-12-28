@@ -137,6 +137,8 @@ class Hook(unittest.TestCase):
                 stop.wait() if get is None else self.send_error(get)
 
             def do_POST(self):
+                # Closing with an unread request can reset the connection before Windows sees the reply.
+                self.rfile.read(int(self.headers["Content-Length"]))
                 stop.wait() if post is None else self.send_error(post)
 
             def log_message(self, *_):

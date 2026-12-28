@@ -9,7 +9,7 @@ use super::{Failed, Shared, Unread};
 use anyhow::{Context, Result, anyhow};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::Receiver;
@@ -40,6 +40,7 @@ struct Running {
     language: Language,
     child: Child,
     out: PathBuf,
+    taken: u64,
     units: Vec<Open>,
     /// It gives way to the work of others, for nobody waits for it.
     is_low: bool,
@@ -100,6 +101,7 @@ impl Readers {
         let mut count = 0;
         let mut read: Vec<Stale> = Vec::new();
         let mut shown = Instant::now();
+        let mut checked = shown;
         loop {
             let mut new = Order::new();
             if open.is_empty() && running.is_empty() && elsewhere.is_empty() {
@@ -173,7 +175,7 @@ impl Readers {
                 match self.start(shared, count, &units, is_asked) {
                     Ok((child, out)) => {
                         let is_low = !is_asked;
-                        running.push(Running { language, child, out, units, is_low, _place: place });
+                        running.push(Running { language, child, out, units, taken: 0, is_low, _place: place });
                     }
                     Err(error) => give_up(shared, &units, &error),
                 }
@@ -192,9 +194,19 @@ impl Readers {
                     _ => done.push(running.swap_remove(at)),
                 }
             }
+            // A batch can outlast many changes in other trees. Let them take each finished reading.
+            if checked.elapsed() >= Duration::from_millis(250) {
+                checked = Instant::now();
+                for one in &mut running {
+                    if one.language == Language::Cpp && one.units.len() > 1 {
+                        // A file may still be open for writing only. The last take reports any error.
+                        let _ = one.collect(&mut store, &mut read, false);
+                    }
+                }
+            }
             let waiting = done.is_empty() && read.len() == before;
             for mut one in done {
-                match one.take(&mut store) {
+                match one.take(&mut store, &mut read) {
                     Ok(unread) => {
                         for (unit, why) in unread {
                             match why {
@@ -202,7 +214,6 @@ impl Readers {
                                 None => open.push(unit.unit),
                             }
                         }
-                        read.extend(one.units.into_iter().map(|one| one.unit));
                     }
                     Err(error) => give_up(shared, &one.units, &error),
                 }
@@ -278,33 +289,48 @@ impl Readers {
 }
 
 impl Running {
+    fn collect(&mut self, store: &mut Store, read: &mut Order, ended: bool) -> Result<()> {
+        let mut file = File::open(&self.out)?;
+        let end = file.metadata()?.len();
+        if end <= self.taken {
+            return Ok(());
+        }
+        if !ended {
+            // Clang flushes a T line after each unit. Never take half a piece or part of a line.
+            let mut tail = [0; 4096];
+            let len = end.min(tail.len() as u64) as usize;
+            file.seek(SeekFrom::Start(end - len as u64))?;
+            file.read_exact(&mut tail[..len])?;
+            let mut lines = tail[..len].rsplit(|&c| c == b'\n');
+            if lines.next() != Some(&[][..]) || !lines.next().is_some_and(|l| l.starts_with(b"T\t")) {
+                return Ok(());
+            }
+        }
+        file.seek(SeekFrom::Start(self.taken))?;
+        let by: HashMap<&str, &str> =
+            self.units.iter().map(|one| (one.unit.unit.as_str(), one.unit.reader.as_str())).collect();
+        let mut told = HashSet::new();
+        let reader = |unit: &str| {
+            told.insert(unit.to_string());
+            by.get(unit).copied().unwrap_or_default()
+        };
+        store.take_from(reader, BufReader::new(file.take(end - self.taken)))?;
+        self.taken = end;
+        let done = self.units.extract_if(.., |one| told.contains(&one.unit.unit));
+        read.extend(done.map(|one| one.unit));
+        Ok(())
+    }
+
     /// Keeps what was read, and returns the units that were not, each with the reason. One without a reason is to be read
     /// again: the program went down before it came to it.
-    fn take(&mut self, store: &mut Store) -> Result<Vec<(Open, Option<anyhow::Error>)>> {
+    fn take(&mut self, store: &mut Store, read: &mut Order) -> Result<Vec<(Open, Option<anyhow::Error>)>> {
         let ended = self.child.wait()?;
         let said = std::fs::read_to_string(self.out.with_extension("err")).unwrap_or_default();
-        // A reader may have finished some units before it failed. Record each one at its final line, as
-        // the store takes it, without keeping the whole output or looking through it twice.
-        let mut told = HashSet::new();
-        match File::open(&self.out) {
-            Ok(file) => {
-                let by: HashMap<&str, &str> =
-                    self.units.iter().map(|one| (one.unit.unit.as_str(), one.unit.reader.as_str())).collect();
-                let reader = |unit: &str| {
-                    told.insert(unit.to_string());
-                    by.get(unit).copied().unwrap_or_default()
-                };
-                store.take_from(reader, BufReader::new(file))?;
-            }
-            Err(error) if ended.success() => return Err(error.into()),
-            Err(_) => {}
+        if ended.success() || self.out.exists() {
+            self.collect(store, read, true)?;
         }
         let mut unread = Vec::new();
         for one in std::mem::take(&mut self.units) {
-            if told.contains(one.unit.unit.as_str()) {
-                self.units.push(one);
-                continue;
-            }
             // The one it went down with is the first of which it has told nothing.
             if self.language == Language::Cpp && !ended.success() && !unread.is_empty() {
                 unread.push((one, None));

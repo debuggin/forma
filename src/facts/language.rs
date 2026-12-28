@@ -1,7 +1,7 @@
 //! What is different between the languages: which files are theirs, what one unit is, and how their reader is started.
 
 use super::commands::KEPT;
-use super::store::state;
+use super::store::{hex, state};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
@@ -286,7 +286,7 @@ impl Reader {
                         }
                         hash.update(&bytes[..n]);
                     }
-                    content += &format!("{:x}", hash.finalize());
+                    content += &hex(&hash.finalize());
                 }
                 if stamp != self.program
                     && let Ok(text) = std::fs::read_to_string(stamp)

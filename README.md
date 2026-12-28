@@ -73,7 +73,7 @@ it can read every file the server can read.
 
 ### Add your projects
 
-At this point, `grep` and `ast_grep` already work on any folder. To get callers too, give Forma the root of a Git
+At this point, `grep` already works on any folder. To get callers too, give Forma the root of a Git
 working tree. This example assumes `harbour` is next to Forma.
 
 ```sh
@@ -172,7 +172,6 @@ number. It can still ignore it, but at least now it has to do it on purpose.
 | Tool | What it does |
 |---|---|
 | `grep` | Searches all text files for a regular expression, with the same hits as `rg --engine auto` in ripgrep 16.0.0 |
-| `ast_grep` | Searches the files of one language for a syntax pattern, with the same hits as `ast-grep run` 0.51.3, except that `.h` files also count as C++ |
 | `check_change` | Lists changed functions, types and fields that are still used by code the edit didn't touch. Available only when there is a project in `~/.forma/projects` |
 
 Agents get the full list of arguments from the server through MCP. Two things may surprise you: paths must be absolute,

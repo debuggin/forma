@@ -160,13 +160,13 @@ impl Readers {
                         None => units.push(Open { unit, _ours: None }),
                     }
                 }
-                wait(&open);
                 // Another tree may have read them since they came.
                 let known = self.known(&mut store, shared, units.iter().map(|one| &one.unit));
                 let mut known = known.into_iter();
                 let is_known = |_: &mut Open| known.next().unwrap_or_default();
                 read.extend(units.extract_if(.., is_known).map(|one| one.unit));
                 if units.is_empty() {
+                    wait(&open);
                     continue;
                 }
                 turn.has_begun(units.len());
@@ -179,6 +179,8 @@ impl Readers {
                     }
                     Err(error) => give_up(shared, &units, &error),
                 }
+                // Keep our turn until the last reader has actually started.
+                wait(&open);
             }
             if running.iter().any(|one| one.is_low) && lock(shared).is_asked {
                 for one in running.iter_mut().filter(|one| one.is_low) {

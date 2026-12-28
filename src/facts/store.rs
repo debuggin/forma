@@ -126,11 +126,15 @@ impl Store {
 
     /// Takes in what a reader wrote: each unit's facts take the place of those it told before. Returns how many units.
     pub fn take(&mut self, lines: impl BufRead) -> Result<usize> {
-        self.take_from("", lines)
+        self.take_from(|_| "", lines)
     }
 
-    /// The same, and keeps which reader it was.
-    pub(super) fn take_from(&mut self, reader: &str, lines: impl BufRead) -> Result<usize> {
+    /// The same, and keeps by which reader each unit was read.
+    pub(super) fn take_from<'a>(
+        &mut self,
+        reader: impl Fn(&str) -> &'a str,
+        lines: impl BufRead,
+    ) -> Result<usize> {
         let mut unit = Unit::default();
         let mut count = 0;
         let mut names = Names::default();
@@ -150,7 +154,7 @@ impl Store {
                     continue;
                 }
                 ["Z", path, state] => {
-                    std::mem::take(&mut unit).keep(&tx, &mut names, path, reader, state == "whole")?;
+                    std::mem::take(&mut unit).keep(&tx, &mut names, path, reader(path), state == "whole")?;
                     count += 1;
                     if count % 50 == 0 {
                         tx.commit()?;

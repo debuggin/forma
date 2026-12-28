@@ -7,6 +7,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+/// A reader that has just begun takes about as much more memory, in bytes.
+const STILL_GROWS: u64 = 400 << 20;
+
 /// How many programs may read at once. All trees of a server share it: many agents ask in as many trees, and each reader
 /// takes a processor and up to 1.5 GB.
 #[derive(Clone)]
@@ -54,8 +57,17 @@ impl Places {
         Self { readings: Arc::default(), ..self.clone() }
     }
 
-    /// A place, if one is free. What nobody waits for leaves a quarter of them to the others.
+    pub(super) fn all(&self) -> usize {
+        self.all
+    }
+
+    /// A place, if one is free. What nobody waits for leaves a quarter of them to the others. While memory is short one
+    /// program reads at a time.
     pub(super) fn take(&self, first: bool) -> Option<Place> {
+        let taken = self.taken.load(Ordering::Relaxed) as u64;
+        if taken > 0 && memory().is_some_and(|(free, all)| free < all / 8 + taken * STILL_GROWS) {
+            return None;
+        }
         let most = if first { self.all } else { self.all - self.all / 4 };
         let one_more = |taken| (taken < most).then_some(taken + 1);
         self.taken.try_update(Ordering::Relaxed, Ordering::Relaxed, one_more).ok()?;
@@ -116,6 +128,27 @@ impl Drop for Place {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
     }
+}
+
+/// The memory of this machine in bytes: what is free, and all. None where nobody says it.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn memory() -> Option<(u64, u64)> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut told = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: the structure lives through the call and says its size.
+    let is_told = unsafe { GlobalMemoryStatusEx(&raw mut told) } != 0;
+    is_told.then_some((told.ullAvailPhys, told.ullTotalPhys))
+}
+
+#[cfg(not(windows))]
+fn memory() -> Option<(u64, u64)> {
+    let told = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let of = |name: &str| {
+        let line = told.lines().find_map(|line| line.strip_prefix(name))?;
+        line.split_whitespace().next()?.parse::<u64>().ok()
+    };
+    Some((of("MemAvailable:")? * 1024, of("MemTotal:")? * 1024))
 }
 
 fn lock(readings: &Mutex<Readings>) -> MutexGuard<'_, Readings> {

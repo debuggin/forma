@@ -90,11 +90,12 @@ impl Readers {
             open.sort_by_key(|one| !one.is_urgent());
             while let Some(place) = open.first().and_then(|one| self.places.take(one.is_urgent())) {
                 let (language, is_urgent) = (open[0].unit.language, open[0].is_urgent());
+                let count_open = open.iter().filter(|one| one.unit.language == language).count();
+                let most = language.together(is_urgent, count_open, self.places.all());
                 let mut units = Vec::new();
                 let mut at = 0;
                 while at < open.len() {
-                    let is_with = units.is_empty() || language.reads_many(is_urgent);
-                    if is_with && open[at].unit.language == language {
+                    if units.len() < most && open[at].unit.language == language {
                         units.push(open.remove(at));
                     } else {
                         at += 1;
@@ -118,7 +119,7 @@ impl Readers {
             elsewhere.retain(|(unit, reading)| {
                 let taken = match reading.told() {
                     None => return true,
-                    Some(Ok(lines)) => store.take_from(&unit.reader, lines.as_slice()).map(|_| ()),
+                    Some(Ok(lines)) => store.take_from(|_| &unit.reader, lines.as_slice()).map(|_| ()),
                     Some(Err(why)) => Err(anyhow!("{why}")),
                 };
                 match taken {
@@ -137,7 +138,10 @@ impl Readers {
                 match one.take(&mut store) {
                     Ok(unread) => {
                         for (unit, why) in unread {
-                            give_up(shared, &[unit], &why);
+                            match why {
+                                Some(why) => give_up(shared, &[unit], &why),
+                                None => open.push(unit),
+                            }
                         }
                         read.extend(one.units.into_iter().map(|one| one.unit));
                     }
@@ -186,8 +190,9 @@ impl Readers {
 }
 
 impl Running {
-    /// Keeps what was read, and returns the units that could not be, each with the reason.
-    fn take(&mut self, store: &mut Store) -> Result<Vec<(Open, anyhow::Error)>> {
+    /// Keeps what was read, and returns the units that were not, each with the reason. One without a reason is to be read
+    /// again: the program went down before it came to it.
+    fn take(&mut self, store: &mut Store) -> Result<Vec<(Open, Option<anyhow::Error>)>> {
         let ended = self.child.wait()?;
         let said = std::fs::read_to_string(self.out.with_extension("err")).unwrap_or_default();
         let lines = match std::fs::read(&self.out) {
@@ -202,6 +207,11 @@ impl Running {
                 self.units.push(one);
                 continue;
             }
+            // The one it went down with is the first of which it has told nothing.
+            if self.language == Language::Cpp && !ended.success() && !unread.is_empty() {
+                unread.push((one, None));
+                continue;
+            }
             let start = format!("{}: ", one.unit.unit);
             let own = said.lines().filter_map(|line| line.strip_prefix(&start)).next_back();
             let why = match own.unwrap_or(said.trim()) {
@@ -209,11 +219,13 @@ impl Running {
                 "" => format!("it ended with {ended}"),
                 why => why.to_string(),
             };
-            unread.push((one, anyhow!("the reader of {} says: {why}", self.language.name())));
+            unread.push((one, Some(anyhow!("the reader of {} says: {why}", self.language.name()))));
         }
-        if let Some(one) = self.units.first()
-            && let Err(error) = store.take_from(&one.unit.reader, lines.as_slice())
-        {
+        // Each unit has its own, for its commands are a part of it.
+        let by: HashMap<&str, &str> =
+            self.units.iter().map(|one| (one.unit.unit.as_str(), one.unit.reader.as_str())).collect();
+        let reader = |unit: &str| by.get(unit).copied().unwrap_or_default();
+        if let Err(error) = store.take_from(reader, lines.as_slice()) {
             self.units.extend(unread.into_iter().map(|(one, _)| one));
             return Err(error);
         }

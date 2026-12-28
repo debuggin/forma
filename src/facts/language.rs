@@ -186,13 +186,15 @@ impl Language {
             .unwrap_or_default()
     }
 
-    /// Whether one program reads all its units that are open. A source of C++ has one for itself, so that a place is soon
-    /// free again for what an answer waits for, and Go and Rust have few units.
-    pub(super) fn reads_many(self, is_urgent: bool) -> bool {
+    /// How many of its open units one program reads, when so many programs may run. Go and Rust have few units. Sources of
+    /// C++ share the files they include while one program reads them, but take long: the fewer are left, the fewer go
+    /// together, so that all programs end at about the same time.
+    pub(super) fn together(self, is_urgent: bool, open: usize, programs: usize) -> usize {
         match self {
-            Self::Cpp | Self::Go | Self::Rust | Self::Names => false,
-            Self::CSharp => !is_urgent,
-            _ => true,
+            Self::Go | Self::Rust | Self::Names => 1,
+            Self::Cpp | Self::CSharp if is_urgent => 1,
+            Self::Cpp => open.div_ceil(2 * programs).min(16),
+            _ => usize::MAX,
         }
     }
 }

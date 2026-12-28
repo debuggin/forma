@@ -66,29 +66,66 @@ static std::string ours(llvm::StringRef path) {
 
 namespace {
 
-/// Gives the bytes of a file, never the file mapped into memory: Windows lets nobody save a file that is mapped, and a file that
-/// changes while it is mapped changes under the compiler.
-class Copied : public llvm::vfs::File {
+/// The files as this program has first found them. The sources of a project read the same headers, and look for them in the same
+/// folders, so each is asked of the disk once. It gives the bytes, never the file mapped into memory: Windows lets nobody save a
+/// file that is mapped, and a file that changes while it is mapped changes under the compiler.
+class Files : public llvm::vfs::ProxyFileSystem {
   public:
-    explicit Copied(std::unique_ptr<llvm::vfs::File> file) : file_(std::move(file)) {}
-    llvm::ErrorOr<llvm::vfs::Status> status() override { return file_->status(); }
-    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> getBuffer(const llvm::Twine& name, int64_t, bool ends_with_null, bool) override {
-        return file_->getBuffer(name, -1, ends_with_null, true);
+    Files() : ProxyFileSystem(llvm::vfs::getRealFileSystem()) {}
+
+    llvm::ErrorOr<llvm::vfs::Status> status(const llvm::Twine& path) override {
+        One& one = known(path);
+        if (!one.status) { return one.status.getError(); }
+        return llvm::vfs::Status::copyWithNewName(*one.status, path);
     }
-    std::error_code close() override { return file_->close(); }
+
+    llvm::ErrorOr<std::unique_ptr<llvm::vfs::File>> openFileForRead(const llvm::Twine& path) override {
+        One& one = known(path);
+        if (!one.status) { return one.status.getError(); }
+        if (!one.bytes) {
+            auto file = ProxyFileSystem::openFileForRead(path);
+            if (!file) { return file.getError(); }
+            // The state is that of the bytes, should the file have changed since it was first asked for.
+            auto status = (*file)->status();
+            auto bytes = (*file)->getBuffer(path, -1, true, true);
+            if (!status || !bytes) { return status ? bytes.getError() : status.getError(); }
+            one.status = *status;
+            one.bytes = std::move(*bytes);
+        }
+        return std::make_unique<Read>(llvm::vfs::Status::copyWithNewName(*one.status, path), one.bytes->getBuffer());
+    }
 
   private:
-    std::unique_ptr<llvm::vfs::File> file_;
-};
+    struct One {
+        llvm::ErrorOr<llvm::vfs::Status> status = std::error_code();
+        std::unique_ptr<llvm::MemoryBuffer> bytes;
+    };
 
-class CopiedFiles : public llvm::vfs::ProxyFileSystem {
-  public:
-    CopiedFiles() : ProxyFileSystem(llvm::vfs::getRealFileSystem()) {}
-    llvm::ErrorOr<std::unique_ptr<llvm::vfs::File>> openFileForRead(const llvm::Twine& path) override {
-        auto file = ProxyFileSystem::openFileForRead(path);
-        if (!file) { return file; }
-        return std::make_unique<Copied>(std::move(*file));
+    class Read : public llvm::vfs::File {
+      public:
+        Read(llvm::vfs::Status status, llvm::StringRef bytes) : status_(std::move(status)), bytes_(bytes) {}
+        llvm::ErrorOr<llvm::vfs::Status> status() override { return status_; }
+        llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> getBuffer(const llvm::Twine& name, int64_t, bool, bool) override {
+            return llvm::MemoryBuffer::getMemBuffer(bytes_, name.str());
+        }
+        std::error_code close() override { return {}; }
+
+      private:
+        llvm::vfs::Status status_;
+        llvm::StringRef bytes_;
+    };
+
+    One& known(const llvm::Twine& path) {
+        llvm::SmallString<260> whole;
+        path.toVector(whole);
+        // Two commands can be given in two folders.
+        (void)makeAbsolute(whole);
+        auto [at, fresh] = known_.try_emplace(whole);
+        if (fresh) { at->second.status = ProxyFileSystem::status(path); }
+        return at->second;
     }
+
+    llvm::StringMap<One> known_;
 };
 
 class Reader : public RecursiveASTVisitor<Reader> {
@@ -1010,8 +1047,9 @@ int main(int count, char** words) {
         }
     }
     int bad = 0;
-    const auto run = [&adjusted](const std::string& file, tooling::ToolAction& action) {
-        tooling::ClangTool tool(*adjusted, {file}, std::make_shared<PCHContainerOperations>(), llvm::makeIntrusiveRefCnt<CopiedFiles>());
+    const auto files = llvm::makeIntrusiveRefCnt<Files>();
+    const auto run = [&adjusted, &files](const std::string& file, tooling::ToolAction& action) {
+        tooling::ClangTool tool(*adjusted, {file}, std::make_shared<PCHContainerOperations>(), files);
         return tool.run(&action);
     };
     for (const std::string& file : units) {

@@ -55,8 +55,7 @@ fn projects() -> Result<Projects> {
     let mut files: Vec<_> =
         files.into_iter().filter(|file| file.extension() == Some("json".as_ref())).collect();
     files.sort();
-    // A reader takes a processor and up to 1.5 GB, and builds run beside it.
-    let at_once = std::thread::available_parallelism().map_or(4, usize::from).div_ceil(2);
+    let at_once = std::thread::available_parallelism().map_or(4, usize::from);
     let places = Places::new(at_once);
     for file in files {
         match open(&file, &stores, &places) {

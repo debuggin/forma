@@ -7,12 +7,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Set once at the start, when facts are kept.
 pub static TREES: OnceLock<Projects> = OnceLock::new();
+
+/// A session can take searches before it knows which readers are available.
+pub static OPENING: AtomicBool = AtomicBool::new(false);
 
 /// The facts on a tree are loaded when it is first asked about, which can take some seconds. A question waits this long
 /// for it.

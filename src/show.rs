@@ -1,7 +1,7 @@
 //! Makes the answer: the hits as lines, each under its file and its function. A function that has them all, or few
 //! that have, comes whole.
 
-use crate::calls::{TREES, callers, calls, tied};
+use crate::calls::{OPENING, TREES, callers, calls, tied};
 use crate::facts::{Language, Written};
 use crate::find::{Counted, Counts, Finder, Found, Place};
 use crate::holders::{Holder, at, known, language};
@@ -200,6 +200,7 @@ type Callers = HashMap<(usize, usize, usize), String>;
 
 /// Who calls the functions with hits that don't come whole, and before that what of it is not known yet.
 fn callers_of(files: &[Shown], whole: &[(usize, Holder)], since: Instant) -> (String, Callers) {
+    let opening = OPENING.load(Ordering::Relaxed) && TREES.get().is_none();
     let mut keys = Vec::new();
     let mut asked = Vec::new();
     for (i, file) in files.iter().enumerate() {
@@ -207,6 +208,10 @@ fn callers_of(files: &[Shown], whole: &[(usize, Holder)], since: Instant) -> (St
             let Some(holder) = at(&file.holders, line.number).filter(|holder| holder.function) else {
                 continue;
             };
+            if opening && Language::of(&file.file).is_some() {
+                let notice = "Callers in configured projects will be shown as soon as the projects open.\n";
+                return (notice.into(), Callers::new());
+            }
             let key = (i, holder.first, holder.last);
             if keys.last() == Some(&key) || whole.iter().any(|(at, whole)| *at == i && whole == holder) {
                 continue;

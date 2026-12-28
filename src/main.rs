@@ -7,7 +7,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
 use axum::response::{IntoResponse, Response};
-use forma::calls::{TREES, update};
+use forma::calls::{OPENING, TREES, update};
 use forma::facts::{Base, LANGUAGES, Language, Places, Projects, Reader, Trees};
 use forma::tools::{INSTRUCTIONS, call, paths, tools};
 use rmcp::model::{
@@ -284,10 +284,12 @@ async fn main() -> Result<()> {
         Ok(())
     };
     if std::env::var("FORMA_DISCOVERY").as_deref() == Ok("session") {
+        OPENING.store(true, Ordering::Relaxed);
         std::thread::spawn(move || {
             if let Err(error) = start() {
                 tracing::error!("could not open projects: {error:#}");
             }
+            OPENING.store(false, Ordering::Relaxed);
         });
     } else {
         start()?;
@@ -343,11 +345,20 @@ mod tests {
         let session = projects.notice(&root, None);
         assert!(session.contains("go.dev") && session.contains(".NET"));
         assert!(projects.notice(home.path(), None).is_empty());
-        assert!(TREES.set(projects).is_ok());
         let ask = |pattern: &str, mode: &str| {
             let args = serde_json::json!({"path": [root], "pattern": pattern, "output_mode": mode});
             call("grep", args.as_object().unwrap(), &AtomicBool::new(false)).unwrap()
         };
+        let plain = ask("fare", "content");
+        let text = ask("ticket", "content");
+        OPENING.store(true, Ordering::Relaxed);
+        let waiting = ask("fare", "content");
+        let notice = "Callers in configured projects will be shown as soon as the projects open.\n";
+        assert_eq!(waiting, plain.replacen('\n', &format!("\n{notice}"), 1));
+        assert_eq!(ask("ticket", "content"), text);
+        OPENING.store(false, Ordering::Relaxed);
+        assert_eq!(ask("fare", "content"), plain);
+        assert!(TREES.set(projects).is_ok());
         for mode in ["content", "count"] {
             let answer = ask("fare", mode);
             assert!(answer.contains("2 hits") && answer.contains("a.go"), "{answer}");

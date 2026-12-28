@@ -5,6 +5,7 @@ import os
 import platform
 import re
 import shutil
+import sys
 import subprocess
 from functools import cache
 from pathlib import Path
@@ -29,6 +30,24 @@ EXTENSIONS = {
 
 def windows():
     return os.name == "nt"
+
+
+def missing_headers(compiler, env, cpp=False):
+    language, header = ("c++", "vector") if cpp else ("c", "stdlib.h")
+    if compiler:
+        try:
+            run = subprocess.run([compiler, "-x", language, "-fsyntax-only", "-"], env=env, capture_output=True,
+                                 input=f"#include <{header}>\n".encode(), timeout=10)
+            if run.returncode == 0:
+                return ""
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    command = "sudo apt install build-essential"
+    if shutil.which("dnf", path=env["PATH"]):
+        command = "sudo dnf install gcc-c++ glibc-devel"
+    elif shutil.which("pacman", path=env["PATH"]):
+        command = "sudo pacman -S base-devel"
+    return f"{language.upper()} compiler and development headers: {command}"
 
 
 def output(command, env):
@@ -318,12 +337,15 @@ def prepare(env):
             if key in unavailable:
                 missing[key] = unavailable[key]
             elif not binary.is_file():
-                if key == "cpp" and windows() and not tools.sdk():
-                    missing[key] = WINDOWS_SDK
-                elif key == "cpp" and not tools.archive():
-                    missing[key] = LLVM
-                else:
-                    missing[key] = f"{binary.name}: sh deploy/build.sh"
+                missing[key] = f"{binary.name}: sh deploy/build.sh"
+                if key == "cpp":
+                    if windows() and not tools.sdk():
+                        missing[key] = WINDOWS_SDK
+                    elif not (archive := tools.archive()):
+                        missing[key] = LLVM
+                    elif sys.platform.startswith("linux"):
+                        compiler = env.get("CXX", archive / "bin/clang++")
+                        missing[key] = missing_headers(compiler, env, cpp=True) or missing[key]
             elif key in ("cpp", "csharp") and isinstance(reader.get("commands"), str) and not (
                 Path(reader["commands"]) / "compile_commands.json"
             ).is_file():

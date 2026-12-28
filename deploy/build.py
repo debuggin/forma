@@ -15,7 +15,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
 from forma_start import environment
-from forma_tools import EXE, LLVM, NEED, WINDOWS_SDK, Tools, databases, languages, output, projects, windows
+from forma_tools import EXE, LLVM, NEED, WINDOWS_SDK, Tools, databases, languages, missing_headers, output, projects, windows
 
 CLONE = Path(__file__).resolve().parent.parent
 MADE = CLONE / "target" / "deploy"
@@ -96,8 +96,8 @@ def configure(tools, env):
                 return [], f"{path.name} in the {LLVM}"
             env[key] = str(path)
         tools.chosen[key] = env[key]
-    if sys.platform.startswith("linux") and not headers(env["CXX"], env, "c++", "vector"):
-        return [], "C++ development headers: " + development(env)
+    if sys.platform.startswith("linux") and (why := missing_headers(env["CXX"], env, cpp=True)):
+        return [], why
     return flags, ""
 
 
@@ -122,25 +122,12 @@ def compilers(tools, env):
         else:
             tools.chosen["SDK"] = env.setdefault("SDKROOT", sdk)
     else:
-        cc = tools.find("cc") or tools.find("gcc") or tools.find("clang")
+        cc = env.get("CC") or tools.find("cc") or tools.find("gcc") or tools.find("clang")
         if cc:
             env.setdefault("CC", str(cc))
-        if not cc or not headers(cc, env, "c", "stdlib.h"):
-            missing["cargo"] = "C compiler and development headers: " + development(env)
+        if why := missing_headers(cc, env):
+            missing["cargo"] = why
     return missing
-
-
-def development(env):
-    if shutil.which("dnf", path=env["PATH"]):
-        return "sudo dnf install gcc-c++ glibc-devel"
-    if shutil.which("pacman", path=env["PATH"]):
-        return "sudo pacman -S base-devel"
-    return "sudo apt install build-essential"
-
-
-def headers(compiler, env, language, header):
-    return subprocess.run([compiler, "-x", language, "-fsyntax-only", "-"], env=env, capture_output=True,
-                          input=f"#include <{header}>\n".encode()).returncode == 0
 
 
 def main():

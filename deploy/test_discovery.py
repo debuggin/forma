@@ -124,6 +124,15 @@ class Discovery(unittest.TestCase):
                         self.assertEqual((folder / "new" / made.name).read_text(), "old")
 
 
+    def test_the_missing_headers_are_named_in_the_session_too(self):
+        reader = {"program": str(tools.program(self.place, "cpp"))}
+        self.file(self.projects / "one.json", json.dumps({"built": str(self.root), "readers": {"cpp": reader}}))
+        with mock.patch.object(tools, "languages", return_value={"cpp"}), mock.patch("sys.platform", "linux"):
+            with mock.patch.object(tools.Tools, "archive", return_value=self.home), mock.patch("shutil.which", return_value=None):
+                with mock.patch("subprocess.run", return_value=mock.Mock(returncode=1)):
+                    missing = json.loads(tools.prepare(self.env)["FORMA_MISSING"])
+                    self.assertIn("sudo apt install build-essential", missing["one"]["cpp"])
+
     def test_missing_runtime_tools_are_reported_only_for_the_project_using_them(self):
         readers = {k: {"program": str(tools.program(self.place, k))} for k in ("go", "cpp", "csharp", "rust")}
         self.file(self.projects / "one.json", json.dumps({"built": str(self.root), "readers": readers}))

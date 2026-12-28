@@ -139,9 +139,11 @@ def stamp(folder, name):
         return
     if (folder / name).is_dir():
         folder /= name
-    parts = sorted(p for p in folder.iterdir() if p.is_file() and (p.name == name or p.name.startswith(name + ".")))
+    target = folder / (name + ".facts")
+    parts = sorted(p for p in folder.iterdir()
+                   if p != target and p.is_file() and (p.name == name or p.name.startswith(name + ".")))
     content = "".join(hashlib.sha256(p.read_bytes()).hexdigest() for p in parts)
-    (folder / (name + ".facts")).write_text(content + " " + versions[name], encoding="ascii")
+    target.write_text(content + " " + versions[name], encoding="ascii")
 
 
 def main():

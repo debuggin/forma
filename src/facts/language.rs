@@ -2,7 +2,9 @@
 
 use super::commands::KEPT;
 use super::store::state;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -270,14 +272,27 @@ impl Reader {
             _ => {
                 let stamp = self.program.with_extension("facts");
                 let mut content = String::new();
+                let mut bytes = [0; 32768];
                 for (path, ..) in &parts {
-                    if path != &stamp {
-                        content += &state(std::fs::read(path).ok()?);
+                    if path == &stamp && path != &self.program {
+                        continue;
                     }
+                    let mut part = std::fs::File::open(path).ok()?;
+                    let mut hash = Sha256::new();
+                    loop {
+                        let n = part.read(&mut bytes).ok()?;
+                        if n == 0 {
+                            break;
+                        }
+                        hash.update(&bytes[..n]);
+                    }
+                    content += &format!("{:x}", hash.finalize());
                 }
-                if let Ok(text) = std::fs::read_to_string(stamp)
+                if stamp != self.program
+                    && let Ok(text) = std::fs::read_to_string(stamp)
                     && let Some((built, version)) = text.split_once(' ')
-                    && built == content && !version.is_empty()
+                    && built == content
+                    && !version.is_empty()
                 {
                     content = version.to_string();
                 }

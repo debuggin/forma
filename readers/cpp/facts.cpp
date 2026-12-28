@@ -1000,15 +1000,19 @@ static void write_lines(const llvm::StringSet<>& all) {
 /// Writes it as one unit. Left out are only the lines that no command compiles.
 static void write_unit(const std::string& file) {
     if (told.empty()) { return; }
-    llvm::StringSet<> all;
-    for (const auto& lines : told) {
-        for (const auto& line : lines) {
-            const llvm::StringRef text = line.getKey();
-            const auto has = [&](const llvm::StringSet<>& others) { return others.contains(text); };
-            if (!text.starts_with("S\t") || llvm::all_of(told, has)) { all.insert(text); }
+    if (told.size() == 1) {
+        write_lines(told.front());
+    } else {
+        llvm::StringSet<> all;
+        for (const auto& lines : told) {
+            for (const auto& line : lines) {
+                const llvm::StringRef text = line.getKey();
+                const auto has = [&](const llvm::StringSet<>& others) { return others.contains(text); };
+                if (!text.starts_with("S\t") || llvm::all_of(told, has)) { all.insert(text); }
+            }
         }
+        write_lines(all);
     }
-    write_lines(all);
     *out << "Z\t" << ours(file) << '\t' << (is_whole ? "whole" : "errors") << '\n';
     told.clear();
     is_whole = true;

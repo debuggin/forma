@@ -97,9 +97,18 @@ impl Readers {
             wait(&open);
             while let Some(place) = open.first().and_then(|unit| self.places.take_in(&turn, unit.first)) {
                 let (language, most) = (open[0].language, open[0].language.together(open[0].first));
+                let first = open[0].first;
+                let folder = open[0].unit.rsplit_once('/').map(|(folder, _)| folder.to_owned());
+                let beside = |one: &Stale| {
+                    one.language == language && one.first == first
+                        && one.unit.rsplit_once('/').map(|(folder, _)| folder) == folder.as_deref()
+                };
                 let mut units = Vec::new();
                 let mut at = 0;
                 while at < open.len() && units.len() < most {
+                    if language == Language::Cpp && !beside(&open[at]) {
+                        break;
+                    }
                     if open[at].language != language {
                         at += 1;
                         continue;
@@ -111,6 +120,12 @@ impl Readers {
                         Some(Claim::Ours(ours)) => units.push(Open { unit, _ours: Some(ours) }),
                         None => units.push(Open { unit, _ours: None }),
                     }
+                }
+                // Start another folder before loading the same headers in another process.
+                if language == Language::Cpp {
+                    let rest = open.iter().take_while(|one| beside(one)).count();
+                    let end = open.partition_point(|one| one.first == first);
+                    open[..end].rotate_left(rest);
                 }
                 wait(&open);
                 // Another tree may have read them since they came.

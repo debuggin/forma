@@ -57,6 +57,9 @@ struct Open {
 /// pieces. The spelling only decides who runs together. Clang resolves every include in its
 /// own command and reports the actual file and state, even when the spelling is the same.
 fn cpp_batches(root: &Path, open: &[Stale]) -> HashMap<String, usize> {
+    if open.iter().filter(|unit| unit.language == Language::Cpp).nth(1).is_none() {
+        return HashMap::new();
+    }
     let mut headers = HashMap::new();
     let mut batch = HashMap::new();
     let mut parent: Vec<_> = (0..open.len()).collect();
@@ -78,7 +81,7 @@ fn cpp_batches(root: &Path, open: &[Stale]) -> HashMap<String, usize> {
                 _ => continue,
             };
             if let Some((name, _)) = name[1..].split_once(end) {
-                let other = *headers.entry(name.to_string()).or_insert(i);
+                let other = *headers.entry((end, name.to_string())).or_insert(i);
                 let (a, b) = (group(i, &parent), group(other, &parent));
                 parent[a.max(b)] = a.min(b);
             }
@@ -105,6 +108,7 @@ impl Readers {
         loop {
             let mut new = Order::new();
             if open.is_empty() && running.is_empty() && elsewhere.is_empty() {
+                batches = HashMap::new();
                 // The graph has what answers need. Give back the store's page cache between readings.
                 let _ = store.conn.execute_batch("PRAGMA shrink_memory");
                 match orders.recv() {
@@ -175,7 +179,15 @@ impl Readers {
                 match self.start(shared, count, &units, is_asked) {
                     Ok((child, out)) => {
                         let is_low = !is_asked;
-                        running.push(Running { language, child, out, units, taken: 0, is_low, _place: place });
+                        running.push(Running {
+                            language,
+                            child,
+                            out,
+                            units,
+                            taken: 0,
+                            is_low,
+                            _place: place,
+                        });
                     }
                     Err(error) => give_up(shared, &units, &error),
                 }
@@ -303,8 +315,9 @@ impl Running {
             let len = end.min(tail.len() as u64) as usize;
             file.seek(SeekFrom::Start(end - len as u64))?;
             file.read_exact(&mut tail[..len])?;
-            let mut lines = tail[..len].rsplit(|&c| c == b'\n');
-            if lines.next() != Some(&[][..]) || !lines.next().is_some_and(|l| l.starts_with(b"T\t")) {
+            let Some(through) = tail[..len].strip_suffix(b"\n") else { return Ok(()) };
+            let Some(last) = through.iter().rposition(|&c| c == b'\n') else { return Ok(()) };
+            if !through[last + 1..].starts_with(b"T\t") {
                 return Ok(());
             }
         }
@@ -327,10 +340,14 @@ impl Running {
     /// again: the program went down before it came to it.
     fn take(&mut self, store: &mut Store, read: &mut Order) -> Result<Vec<(Open, Option<anyhow::Error>)>> {
         let ended = self.child.wait()?;
-        let said = std::fs::read_to_string(self.out.with_extension("err")).unwrap_or_default();
         if ended.success() || self.out.exists() {
             self.collect(store, read, true)?;
         }
+        let said = if self.units.is_empty() {
+            String::new()
+        } else {
+            std::fs::read_to_string(self.out.with_extension("err")).unwrap_or_default()
+        };
         let mut unread = Vec::new();
         for one in std::mem::take(&mut self.units) {
             // The one it went down with is the first of which it has told nothing.

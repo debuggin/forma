@@ -53,17 +53,20 @@ class Projects(unittest.TestCase):
         self.addCleanup(forma_start.stop, program, self.place, url + "/mcp")
         subprocess.run(hook, env=env, check=True)
 
-        def grep(root):
+        def ask(root, command=None):
             headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json",
                        "Accept": "application/json, text/event-stream"}
-            args = {"path": [str(root)], "pattern": "function fare"}
+            if command:
+                name, args = "searches", {"path": str(root), "commands": [command]}
+            else:
+                name, args = "grep", {"path": [str(root)], "pattern": "function fare"}
             request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                       "params": {"name": "grep", "arguments": args}}
+                       "params": {"name": name, "arguments": args}}
             call = urllib.request.Request(url + "/mcp", json.dumps(request).encode(), headers)
             with urllib.request.urlopen(call, timeout=5) as reply:
                 return json.load(reply)["result"]["content"][0]["text"]
 
-        for first in ("session", "search"):
+        for first in ("session", "search", "read", "pipe"):
             with self.subTest(first=first):
                 root = self.tree(first, "fare.ts")
                 (root / "fare.ts").write_text("function fare() { return 2 }\nfunction sell() { return fare() }\n")
@@ -71,7 +74,8 @@ class Projects(unittest.TestCase):
                     session = subprocess.run([*hook, "session"], cwd=root, env=env, check=True, capture_output=True)
                     self.assertEqual(session.stdout, b"")
                 else:
-                    self.assertIn("1:function fare", grep(root))
+                    commands = {"read": "sed -n 1p fare.ts", "pipe": "rg -n fare fare.ts | head -1"}
+                    self.assertIn("1:function fare", ask(root, commands.get(first)))
                 # A second search could set up the project itself. Wait for the first request to finish the reading.
                 end = time.monotonic() + 20
                 while True:
@@ -83,9 +87,9 @@ class Projects(unittest.TestCase):
                 project = json.loads((self.folder / f"{first}.json").read_bytes())
                 reader = project["readers"]["typescript"]
                 self.assertEqual(Path(reader["program"]), tools.program(program.parent, "typescript"))
-                answer = grep(root)
+                answer = ask(root)
                 self.assertIn("called by 1", answer)
-                self.assertIn("fare.ts:2 fare.sell", answer)
+                self.assertIn("fare.ts:2-2 fare.sell @2", answer)
 
     def test_a_worktree_names_the_main_tree_but_can_have_its_own_language(self):
         main = self.tree("café Δ")

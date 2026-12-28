@@ -9,7 +9,7 @@ use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
 use axum::response::{IntoResponse, Response};
 use forma::calls::{OPENING, SETUP, TREES, discover, update};
 use forma::facts::{Base, LANGUAGES, Language, Places, Projects, Reader, Trees, start_reader};
-use forma::tools::{INSTRUCTIONS, call, paths, tools};
+use forma::tools::{INSTRUCTIONS, call, no_answer, paths, tools};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListToolsResult,
     PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -256,7 +256,7 @@ impl ServerHandler for FormaServer {
         };
         let result = match answer {
             Ok(answer) => CallToolResult::success(vec![ContentBlock::text(answer)]),
-            Err(e) => CallToolResult::error(vec![ContentBlock::text(format!("{e:#}"))]),
+            Err(e) => no_answer(&e)?,
         };
         Ok(result.into())
     }
@@ -385,8 +385,21 @@ async fn told_to_stop() {
             _ = tokio::signal::ctrl_c() => {}
         }
     }
-    #[cfg(not(unix))]
-    tokio::signal::ctrl_c().await.expect("the signal can be waited for");
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows;
+        let wait = "the signal can be waited for";
+        let (mut ctrl_c, mut ctrl_break) =
+            (windows::ctrl_c().expect(wait), windows::ctrl_break().expect(wait));
+        let (mut close, mut shutdown) =
+            (windows::ctrl_close().expect(wait), windows::ctrl_shutdown().expect(wait));
+        tokio::select! {
+            _ = ctrl_c.recv() => {}
+            _ = ctrl_break.recv() => {}
+            _ = close.recv() => {}
+            _ = shutdown.recv() => {}
+        }
+    }
 }
 
 #[cfg(test)]

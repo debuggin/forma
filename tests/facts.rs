@@ -66,11 +66,24 @@ fn javascript_tells_a_passed_function_from_a_call_on_the_same_line() {
            E\tts|a|send\tts|a|offer\tnames\ta.js\t2\t-\nU\tts|a|send\ta.js\t2\tpay\nZ\ta.js\twhole\n"),
     );
     let short = graph.callers_in_short(graph.named("offer")[0]).unwrap();
-    assert_eq!(short, "referenced by 1: line 2 a.send");
+    assert_eq!(short, "referenced by 1: line 2-2 a.send @2");
     let answer = asked(&graph, "offer");
-    assert!(answer.contains("referenced by 1") && !answer.contains("called by 1"), "{answer}");
+    assert!(
+        answer.contains("referenced by 1 without a call:\n a.js:2-2 a.send @2\n")
+            && !answer.contains("called by 1"),
+        "{answer}"
+    );
     let answer = asked(&graph, "send");
-    assert!(answer.contains("references 1") && answer.contains("not settled: line 2 calls pay"), "{answer}");
+    assert!(
+        answer.contains("references 1 without a call:\n a.js:1-1 a.offer\n")
+            && answer.contains("not settled: line 2 calls pay"),
+        "{answer}"
+    );
+    let change = graph.untouched("--- a/a.js\n+++ b/a.js\n@@ -1 +1 @@\n-old\n+new\n", &Both::default());
+    assert!(
+        change.contains("a.js:1-1 a.offer is used by 1 function unchanged:\n a.js:2-2 a.send @2\n"),
+        "{change}"
+    );
 }
 
 #[test]
@@ -86,14 +99,33 @@ fn callers_callees_and_reach() {
     let graph = tree.take(&(a + &b));
     assert_eq!(
         asked(&graph, "twice"),
-        "called by 1:\n b.cpp:7 space::user\ncalls 1:\n a.cpp:2 space::base\na change reaches 1 function: . 1\n"
+        "called by 1:\n b.cpp:5-9 space::user @7\ncalls 1:\n a.cpp:2-2 space::base\na change reaches 1 function: . 1\n"
     );
     assert_eq!(
         asked(&graph, "base"),
-        "called by 1:\n a.h:3 space::twice\na change reaches 2 functions: . 2\n"
+        "called by 1:\n a.h:2-4 space::twice @3\na change reaches 2 functions: . 2\n"
     );
     let at = graph.functions_at(Path::new("b.cpp"), &[4, 5, 9, 10]);
     assert_eq!(at.iter().map(Option::is_some).collect::<Vec<_>>(), [false, true, true, false]);
+}
+
+#[test]
+fn the_range_belongs_to_the_caller_and_the_sites_to_their_own_file() {
+    let tree = Tree::new(&[("a.cpp", ""), ("call.h", "")]);
+    let told = function("work", "a.cpp", 1, 3, "d")
+        + &function("twice", "a.cpp", 5, 10, "d")
+        + &edge("twice", "work", "call", "a.cpp", 9)
+        + &edge("twice", "work", "call", "a.cpp", 6)
+        + &function("via", "a.cpp", 12, 15, "d")
+        + &edge("via", "work", "call", "call.h", 2)
+        + "E\toutside:a.cpp\tcpp|work\tcall\ta.cpp\t17\t-\nZ\ta.cpp\twhole\n";
+    let graph = tree.take(&told);
+    let callers = "17 outside any function, 5-10 space::twice @6,9, 12-15 space::via @call.h:2";
+    let short = graph.callers_in_short(graph.named("work")[0]).unwrap();
+    assert_eq!(short, format!("called by 3: line {callers}"));
+    assert!(asked(&graph, "work").starts_with(&format!("called by 3:\n a.cpp:{callers}\n")));
+    let changed = graph.untouched("--- a/a.cpp\n+++ b/a.cpp\n@@ -2 +2 @@\n-old\n+new\n", &Both::default());
+    assert!(changed.contains(&format!("unchanged:\n a.cpp:{callers}\n")), "{changed}");
 }
 
 #[test]
@@ -130,8 +162,8 @@ fn a_virtual_call_reaches_what_overrides() {
         + &edge("user", "Base::run", "virtual", "a.cpp", 5)
         + "Z\ta.cpp\twhole\n";
     let graph = tree.take(&told);
-    assert!(asked(&graph, "user").contains("a.cpp:1 Base::run (or what overrides it: Left::run"));
-    assert!(asked(&graph, "Left::run").starts_with("called by 1:\n a.cpp:5 space::user (virtual)"));
+    assert!(asked(&graph, "user").contains("a.cpp:1-1 Base::run (or what overrides it: a.cpp:2-2 Left::run"));
+    assert!(asked(&graph, "Left::run").starts_with("called by 1:\n a.cpp:4-6 space::user @5 (virtual)"));
 }
 
 #[test]
@@ -153,7 +185,7 @@ fn what_is_not_settled_or_not_seen_is_named() {
     assert!(work.contains("files not read by any unit of this build: b_linux.cpp:2\n"), "{work}");
     assert!(work.contains("lines this build leaves out: a.cpp:2\n"), "{work}");
     let user = asked(&graph, "user");
-    assert!(user.contains("line 32 calls through void (); it can hold space::work"), "{user}");
+    assert!(user.contains("line 32 calls through void (); it can hold a.cpp:10-20 space::work"), "{user}");
 }
 
 #[test]
@@ -170,7 +202,7 @@ fn a_function_of_one_name_in_two_programs() {
     let graph = tree.take(&told);
     for program in ["start@@a.cpp:1", "start@@b.cpp:1"] {
         let answer = asked(&graph, program);
-        assert!(answer.contains("user (or another program's function of this name)"), "{answer}");
+        assert!(answer.contains("user @2 (or another program's function of this name)"), "{answer}");
     }
 }
 
@@ -202,7 +234,7 @@ fn a_changed_file_that_the_answer_shows_is_named() {
         std::fs::write(tree.root().join(file), "gone").unwrap();
     }
     let answer = facts.answer(&tree.root().join("b.cpp"), 1, 1, Instant::now()).unwrap();
-    assert!(answer.contains("calls 1:\n a.cpp:2 space::base\n"), "{answer}");
+    assert!(answer.contains("calls 1:\n a.cpp:2-4 space::base\n"), "{answer}");
     assert!(
         answer.starts_with("not read yet: 2 sources; what stands here can change with a.cpp\n"),
         "{answer}"
@@ -238,7 +270,7 @@ fn a_type_with_its_builders_and_fields() {
     let facts = Facts::open(Store::open(&tree.store()).unwrap(), &tree.root(), None).unwrap();
     assert_eq!(
         facts.answer(&tree.root().join("a.h"), 1, 4, Instant::now()).unwrap(),
-        "built in 1 function:\n a.cpp:2 space::make\nnamed in 1 function:\n a.cpp:2 space::make\n \
+        "built in 1 function:\n a.cpp:1-5 space::make @2\nnamed in 1 function:\n a.cpp:1-5 space::make @2\n \
          size: written at a.cpp:2; read at a.cpp:3\n depth: written nowhere; read nowhere\n"
     );
 }
@@ -267,9 +299,9 @@ fn a_diff_names_who_depends_on_it_untouched() {
     assert_eq!(
         answer,
         "changed: 3 functions, types and fields; 3 of them are used where nothing is changed\n\
-         space::work is called by 1 function unchanged:\n b.cpp:4 space::far\n also by code of others: std::sort\n\
-         space::near is called by code of others: std::sort\n\
-         T::size is used by 1 function unchanged:\n b.cpp:7 space::far\n\
+         a.cpp:1-5 space::work is called by 1 function unchanged:\n b.cpp:1-9 space::far @4\n also by code of others: std::sort\n\
+         a.cpp:10-12 space::near is called by code of others: std::sort\n\
+         T::size is used by 1 function unchanged:\n b.cpp:1-9 space::far @7\n\
          not seen: changed, and no compiler has told of them: run.lua\n"
     );
 }
@@ -289,7 +321,7 @@ fn each_language_in_its_own_words() {
         + "Z\td.lua\twhole\n";
     let graph = tree.take(&told);
     let get = asked(&graph, "Box.get");
-    assert!(get.contains("a.go:5 deep.use (names it without a call)\n"), "{get}");
+    assert!(get.contains("a.go:4-9 deep.use @5 (names it without a call)\n"), "{get}");
     assert!(get.contains(" may be called through a pointer of its type at a.go:6\n"), "{get}");
     assert!(get.contains(" code of others may call it as io.Reader.Read\n"), "{get}");
     assert!(
@@ -297,7 +329,7 @@ fn each_language_in_its_own_words() {
         "{get}"
     );
     let user = asked(&graph, "use");
-    assert!(user.contains("line 6 calls through io.Reader.Read; it can hold Box.get\n"), "{user}");
+    assert!(user.contains("line 6 calls through io.Reader.Read; it can hold a.go:1-2 Box.get\n"), "{user}");
     assert!(!user.contains("Writer"), "nothing of ours fits it: {user}");
     let run = asked(&graph, "M:run");
     assert!(run.contains("line 2 calls run, on a value that is only known when it runs\n"), "{run}");
@@ -325,7 +357,10 @@ fn python_says_what_only_a_run_decides() {
         "{work}"
     );
     let user = asked(&graph, "a.use");
-    assert!(user.contains("not settled: line 8 calls through a value; it can hold a.work\n"), "{user}");
+    assert!(
+        user.contains("not settled: line 8 calls through a value; it can hold a.py:1-2 a.work\n"),
+        "{user}"
+    );
     assert!(asked(&graph, "Box.__len__").contains(" Python or code of others may call it as __len__\n"));
 }
 
@@ -374,7 +409,7 @@ fn a_command_is_called_by_its_whole_name() {
     assert!(!info.contains("$cmd"), "nothing that was asked for: {info}");
     assert!(asked(&graph, "Get-Box").contains("is named Get-Box at b.ps1:7\n"), "capitals do not count");
     assert!(asked(&graph, "Box.Size").contains("is named Size at b.ps1:8\n"));
-    assert!(asked(&graph, ":two").contains(" c.bat:2 :one (goes there and does not come back)\n"));
+    assert!(asked(&graph, ":two").contains(" c.bat:1-2 :one @2 (goes there and does not come back)\n"));
 }
 
 #[test]
@@ -402,13 +437,14 @@ fn all_callers_are_named_and_those_of_one_file_stand_together() {
     }
     told += &(function("check", "tests/c.cpp", 1, 9, "d") + &edge("check", "work", "call", "tests/c.cpp", 3));
     let graph = tree.take(&(told + "Z\ta.cpp\twhole\n"));
-    let named: Vec<String> = (0..15).map(|i| format!("{} space::f{i:02}", 10 * i + 5)).collect();
+    let named: Vec<String> =
+        (0..15).map(|i| format!("{}-{} space::f{i:02} @{}", 10 * i + 1, 10 * i + 9, 10 * i + 5)).collect();
     let named = format!("src/deep/b.cpp:{}", named.join(", "));
     let answer = asked(&graph, "work");
-    let all = format!("called by 16, 1 in tests:\n {named}\n tests/c.cpp:3 space::check\n");
+    let all = format!("called by 16, 1 in tests:\n {named}\n tests/c.cpp:1-9 space::check @3\n");
     assert!(answer.starts_with(&all), "{answer}");
     let short = graph.callers_in_short(graph.named("work")[0]).unwrap();
-    assert_eq!(short, format!("called by 16: {named}; tests/c.cpp:3 space::check"));
+    assert_eq!(short, format!("called by 16: {named}; tests/c.cpp:1-9 space::check @3"));
 }
 
 /// A reader can name a piece it has told before by its hash alone.
@@ -427,11 +463,13 @@ fn a_piece_that_is_told_once_counts_for_all_units_that_name_it() {
     };
     let told = unit("a", &format!("=\t01\n{header}=\t02\n{twice}")) + &unit("b", "=\t01\n=\t02\n");
     let graph = tree.take(&told);
-    assert!(asked(&graph, "twice").starts_with("called by 2:\n a.cpp:1 space::a\n b.cpp:1 space::b\n"));
-    assert!(asked(&graph, "base").starts_with("called by 1:\n a.h:3 space::twice\n"));
+    assert!(
+        asked(&graph, "twice").starts_with("called by 2:\n a.cpp:1-1 space::a @1\n b.cpp:1-1 space::b @1\n")
+    );
+    assert!(asked(&graph, "base").starts_with("called by 1:\n a.h:2-4 space::twice @3\n"));
     // Without the first unit the second still holds them.
     Store::open(&tree.store()).unwrap().forget("a.cpp").unwrap();
     let graph = tree.take(&unit("b", "=\t01\n=\t02\n"));
-    assert!(asked(&graph, "base").starts_with("called by 1:\n a.h:3 space::twice\n"));
-    assert!(asked(&graph, "twice").starts_with("called by 1:\n b.cpp:1 space::b\n"));
+    assert!(asked(&graph, "base").starts_with("called by 1:\n a.h:2-4 space::twice @3\n"));
+    assert!(asked(&graph, "twice").starts_with("called by 1:\n b.cpp:1-1 space::b @1\n"));
 }

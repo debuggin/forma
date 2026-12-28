@@ -82,7 +82,7 @@ fn a_declaration_that_has_moved_keeps_all_its_callers() {
     for (unit, more) in [("b.cpp", B), ("a.cpp", OWN)] {
         tree.read(unit, "int", 3, more, "whole");
         let told = answer(&tree.graph(), Path::new("a.cpp"));
-        assert!(told.starts_with("called by 2:\n b.cpp:5 b\n c.cpp:8 c\n"), "after {unit}: {told}");
+        assert!(told.starts_with("called by 2:\n b.cpp:4-6 b @5\n c.cpp:7-9 c @8\n"), "after {unit}: {told}");
     }
 }
 
@@ -101,7 +101,7 @@ fn a_function_that_has_moved_is_found_in_its_new_lines() {
     let graph = tree.graph();
     assert_eq!(graph.functions_at(Path::new("a.h"), &[10, 12]).iter().flatten().count(), 1);
     let work = graph.answer(graph.named("work")[0]);
-    assert!(work.starts_with("called by 1:\n a.h:13 g\n"), "{work}");
+    assert!(work.starts_with("called by 1:\n a.h:12-13 g @13\n"), "{work}");
 }
 
 #[test]
@@ -111,23 +111,28 @@ fn a_changed_signature_names_the_callers_that_no_longer_compile() {
     std::fs::write(tree.root().join("a.h"), "// what it does\nint work(int, char);\n").unwrap();
     let diff = "@@ -2 +2 @@\n-int work(int);\n+int work(int, char);\n";
     let expected = "changed: 1 functions, types and fields; 1 of them are used where nothing is changed\n\
-                    work, as it was before the change, is called by 2 functions unchanged:\n b.cpp:5 b\n c.cpp:8 c\n";
+                    a.cpp:3-5 work, as it was before the change, is called by 2 functions unchanged:\n b.cpp:4-6 b @5\n c.cpp:7-9 c @8\n";
     assert_eq!(tree.untouched(diff, &[]), expected, "before anything is read anew");
     tree.read("a.cpp", "int, char", 2, OWN, "whole");
+    // Of the old signature only its declaration remains in the other units.
+    let expected = expected.replace("a.cpp:3-5", "a.h:2-2");
     assert_eq!(tree.untouched(diff, &[]), expected, "after the one that has it was read");
     // The compiler tells nothing of a call that doesn't fit.
     tree.read("b.cpp", "int, char", 2, B.split_once("E\t").unwrap().0, "errors");
     tree.read("c.cpp", "int, char", 2, C.split_once("E\t").unwrap().0, "errors");
-    assert!(tree.untouched(diff, &[]).starts_with(expected), "{}", tree.untouched(diff, &[]));
+    assert!(tree.untouched(diff, &[]).starts_with(&expected), "{}", tree.untouched(diff, &[]));
     let told = answer(&tree.graph(), Path::new("a.cpp"));
     let gone = "(calls one of this name that is not there any more)";
-    assert!(told.starts_with(&format!("called by 2:\n b.cpp:5 b {gone}\n c.cpp:8 c {gone}\n")), "{told}");
+    assert!(
+        told.starts_with(&format!("called by 2:\n b.cpp:4-6 b @5 {gone}\n c.cpp:7-9 c @8 {gone}\n")),
+        "{told}"
+    );
     // Once it compiles again nothing is left of what was.
     for (unit, more) in [("b.cpp", B), ("c.cpp", C)] {
         tree.read(unit, "int, char", 2, more, "whole");
     }
     let told = answer(&tree.graph(), Path::new("a.cpp"));
-    assert!(told.starts_with("called by 2:\n b.cpp:5 b\n c.cpp:8 c\n"), "{told}");
+    assert!(told.starts_with("called by 2:\n b.cpp:4-6 b @5\n c.cpp:7-9 c @8\n"), "{told}");
 }
 
 #[test]
@@ -144,7 +149,7 @@ fn a_file_with_errors_is_told_of_as_it_was_before() {
     ["a.cpp", "b.cpp", "c.cpp"].into_iter().for_each(store);
     let told = tree.untouched(diff, &[]);
     assert!(
-        told.contains("work, as it was before the change, is called by 2 functions unchanged:\n b.cpp:5 b\n"),
+        told.contains("a.cpp:3-5 work, as it was before the change, is called by 2 functions unchanged:\n b.cpp:4-6 b @5\n"),
         "{told}"
     );
     assert!(
@@ -164,7 +169,7 @@ fn a_state_between_two_changes_is_told_by_name() {
     let told = tree.untouched(diff, &["work"]);
     assert!(
         told.contains(
-            "work, as it was when it was last read, is called by 1 function unchanged:\n b.cpp:5 b\n"
+            "a.cpp:3-5 work, as it was when it was last read, is called by 1 function unchanged:\n b.cpp:4-6 b @5\n"
         ),
         "{told}"
     );
@@ -178,7 +183,7 @@ fn an_old_line_is_given_where_it_stands_now() {
     tree.read("a.cpp", "int", 2, more, "whole");
     std::fs::write(tree.root().join("a.h"), "changed").unwrap();
     let told = tree.untouched("@@ -2 +2,3 @@\n-int work(int);\n+int work(\n+    int,\n+    char);\n", &[]);
-    assert!(told.contains("unchanged:\n a.h:13 g\n"), "{told}");
+    assert!(told.contains("unchanged:\n a.h:12-14 g @13\n"), "{told}");
 }
 
 /// Two files of a language that finds a function only when it runs: `near` calls `work`, and each is a unit of its own.
@@ -233,8 +238,7 @@ impl Pair {
 
 const NEAR_IS: &str = "F\tpy|near\tnear.py\t2\t3\td\tnear.near\tdef\n";
 const CALL: &str = "E\tpy|near\tpy|work\tcall\tnear.py\t3\t-\n";
-const TOLD: &str =
-    "work.work, as it was before the change, is called by 1 function unchanged:\n near.py:3 near.near\n";
+const TOLD: &str = "work.py:1-2 work.work, as it was before the change, is called by 1 function unchanged:\n near.py:2-3 near.near @3\n";
 
 #[test]
 fn a_deleted_file_names_who_still_calls_into_it() {
@@ -269,6 +273,6 @@ fn a_deleted_function_names_who_still_calls_it_in_whatever_order_they_are_read()
         let root = pair.folder.path();
         let graph = Graph::load(&pair.store(), root, root).unwrap();
         let told = graph.answer(graph.named("work.work")[0]);
-        assert!(told.starts_with("called by 1:\n near.py:3 near.near\n"), "{told}");
+        assert!(told.starts_with("called by 1:\n near.py:2-3 near.near @3\n"), "{told}");
     }
 }

@@ -1,12 +1,13 @@
 //! Makes the answer: the hits as lines, each under its file and its function. A function that has them all, or few
 //! that have, comes whole.
 
-use crate::calls::{calls, tied, until};
+use crate::calls::{callers, calls, tied, until};
+use crate::facts::Written;
 use crate::find::{Counted, Counts, Finder, Found, Place};
 use crate::holders::{Holder, at, known, language};
 use anyhow::{Result, bail};
 use rayon::prelude::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,6 +20,9 @@ const LONGEST: usize = 30_000;
 /// Functions come whole when there are no more of them, and no more lines in all of them together.
 const FEW: usize = 3;
 const FEW_LINES: usize = 120;
+/// So many callers are named in all; each function with a hit has its share, at least one and at most four. Where there are
+/// more functions than that, only the number of callers stands with them.
+const CALLERS: usize = 24;
 /// Of a longer line only the part around the hit is shown.
 const LONG_LINE: usize = 400;
 /// So many files are named with their counts; beyond that, folders.
@@ -116,13 +120,19 @@ impl Question {
         // Of a few hits it is worth to know who uses what is made there.
         let few = all && shown.iter().map(|file| file.found.hits).sum::<usize>() <= FEW;
         let until = until();
+        let (behind, callers) = callers_of(&shown, &whole, until);
+        *out += &behind;
+        // What is said of callers takes no room from the hits.
+        let mut said = behind.len();
         // What finds no room any more, with its hits.
         let mut rest: Vec<Counted> = Vec::new();
-        for (file, counted) in shown.iter().zip(files.iter()) {
-            let left = if room == 0 || out.len() >= LONGEST {
+        for ((at, file), counted) in shown.iter().enumerate().zip(files.iter()) {
+            let left = if room == 0 || out.len() >= LONGEST + said {
                 file.found.hits
             } else {
-                let left = file.write(out, &whole, &mut room, until);
+                let told =
+                    |holder: &Holder| callers.get(&(at, holder.first, holder.last)).map(String::as_str);
+                let left = file.write(out, &whole, &told, &mut said, &mut room, until);
                 if few {
                     file.tied(out, &whole, until);
                 }
@@ -172,6 +182,39 @@ fn whole(files: &[Shown], all: bool) -> Vec<(usize, Holder)> {
     if lines > FEW_LINES { Vec::new() } else { whole }
 }
 
+/// By the number of the file and the lines of the function who calls it.
+type Callers = HashMap<(usize, usize, usize), String>;
+
+/// Who calls the functions with hits that don't come whole, and before that what of it is not known yet.
+fn callers_of(files: &[Shown], whole: &[(usize, Holder)], until: Instant) -> (String, Callers) {
+    let mut keys = Vec::new();
+    let mut asked = Vec::new();
+    for (i, file) in files.iter().enumerate() {
+        for line in file.found.lines.iter().filter(|line| line.hit) {
+            let Some(holder) = at(&file.holders, line.number).filter(|holder| holder.function) else {
+                continue;
+            };
+            let key = (i, holder.first, holder.last);
+            if keys.last() == Some(&key) || whole.iter().any(|(at, whole)| *at == i && whole == holder) {
+                continue;
+            }
+            keys.push(key);
+            asked.push(Written {
+                file: &file.file,
+                first: holder.first,
+                last: holder.last,
+                name: &holder.name,
+            });
+        }
+    }
+    if asked.is_empty() {
+        return Default::default();
+    }
+    let most = if asked.len() > CALLERS { 0 } else { (CALLERS / 2 / asked.len()).clamp(1, 4) };
+    let (behind, told) = callers(&asked, most, until);
+    (behind, keys.into_iter().zip(told).filter_map(|(key, told)| Some((key, told?))).collect())
+}
+
 impl Shown {
     /// Who uses by name what is made in the lines with hits, for those that no whole function has told of.
     fn tied(&self, out: &mut String, whole: &[(usize, Holder)], until: Instant) {
@@ -186,7 +229,16 @@ impl Shown {
     }
 
     /// Writes the file with its hits and returns how many of them found no room.
-    fn write(&self, out: &mut String, whole: &[(usize, Holder)], room: &mut usize, until: Instant) -> usize {
+    /// `told` says of a function who calls it, and `said` counts the room this takes.
+    fn write<'a>(
+        &self,
+        out: &mut String,
+        whole: &[(usize, Holder)],
+        told: &dyn Fn(&Holder) -> Option<&'a str>,
+        said: &mut usize,
+        room: &mut usize,
+        until: Instant,
+    ) -> usize {
         writeln!(out, "{}", self.path).unwrap();
         if self.found.binary {
             writeln!(out, " no text, but it has a hit").unwrap();
@@ -201,17 +253,22 @@ impl Shown {
             if line.number <= done {
                 continue;
             }
-            if out.len() >= LONGEST || line.begins > 0 && *room == 0 {
+            if out.len() >= LONGEST + *said || line.begins > 0 && *room == 0 {
                 let left = self.found.lines.iter().filter(|l| l.number >= line.number);
                 return left.map(|l| l.begins).sum();
             }
             let holder = at(&self.holders, line.number);
             if holder != around {
                 match holder {
-                    Some(h) => writeln!(out, " in {} {}-{}", h.name, h.first, h.last),
-                    None => writeln!(out, " outside"),
+                    Some(h) => write!(out, " in {} {}-{}", h.name, h.first, h.last),
+                    None => write!(out, " outside"),
                 }
                 .unwrap();
+                if let Some(callers) = holder.and_then(told) {
+                    write!(out, ", {callers}").unwrap();
+                    *said += callers.len() + 2;
+                }
+                out.push('\n');
                 around = holder;
             } else if last > 0 && line.number > last + 1 && self.found.lines.iter().any(|l| !l.hit) {
                 writeln!(out, "--").unwrap();

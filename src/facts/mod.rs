@@ -42,6 +42,14 @@ pub type Old<'a> = dyn Fn(&[&String]) -> HashMap<String, Vec<u8>> + 'a;
 /// Stands before an answer that rests on less than there is.
 const SO_FAR: &str = "without that, ";
 
+/// A function as it is written in a file.
+pub struct Written<'a> {
+    pub file: &'a Path,
+    pub first: usize,
+    pub last: usize,
+    pub name: &'a str,
+}
+
 pub struct Facts {
     shared: Arc<Shared>,
     /// The tree whose build made the files that are not in git.
@@ -124,6 +132,22 @@ impl Facts {
             out += &names.answer(&self.graph(), &path, first, last);
         }
         (!out.is_empty()).then_some(out)
+    }
+
+    /// Of each function written in these lines of these files who calls it, in one line that names so many of the callers;
+    /// and before that what of all this is behind. The lines come with the name the text itself gives the function.
+    pub fn callers(&self, asked: &[Written], most: usize) -> (Option<String>, Vec<Option<String>>) {
+        let files: Vec<PathBuf> = asked.iter().map(|one| Self::real(one.file)).collect();
+        let languages: BTreeSet<Language> = files.iter().filter_map(|file| Language::of(file)).collect();
+        let behind = self.renew(&|language| languages.contains(&language));
+        let graph = self.graph();
+        let told = files.iter().zip(asked).map(|(file, one)| {
+            let state = self.path(file).and_then(|path| self.state(&path));
+            let name = Some(one.name.to_string());
+            let lines = answer::Lines { first: one.first, last: one.last, state, name };
+            graph.callers_in_short(graph.function_at(file, &lines)?, most)
+        });
+        (behind, told.collect())
     }
 
     /// Who uses what is made in these lines and known by a name, as a table or a setting.

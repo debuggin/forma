@@ -27,7 +27,7 @@ regular expression cannot say, such as calls over several lines. The answer has 
 
 /// Said of grep when the compilers' facts are there.
 const WITH_CALLS: &str = " Such a function comes with who calls it, what it calls and how far a change of it reaches, as the \
-compiler knows it; a type with who builds it and where its fields are written and read. What is tied by a registered name \
+compiler knows it, and any other function with a hit has some of its callers behind its name; a type with who builds it and where its fields are written and read. What is tied by a registered name \
 and no call is told apart from that: a script and the function of its host, a statement and its table, a setting, a file.";
 
 const CHECK_CHANGE: &str = "\

@@ -1,9 +1,9 @@
 # Forma
 
 Forma is a code search server for AI agents that also shows them what a change could break. Agents grep as they always
-have and get the same hits, grouped by function. When a search narrows down to a few functions, Forma adds a list of
-callers for each one, as resolved by the compiler. It speaks [MCP](https://modelcontextprotocol.io), runs on your own
-machine and doesn't upload your code.
+have and get the same hits, grouped by function. Each function comes with its callers, as resolved by the compiler, and
+when a search narrows down to a few functions, you get them in detail. It speaks
+[MCP](https://modelcontextprotocol.io), runs on your own machine and doesn't upload your code.
 
 Say you have a small Rust repository called `harbour` that sells ferry tickets, and you ask an agent to lower the child
 fare. The code has two functions called `price`, one for passengers and one for freight. The agent greps for `fn price`,
@@ -199,8 +199,11 @@ characters, and Forma then lists how many hits are left in each file or folder. 
 
 ## Who calls whom
 
-When a function is shown in full, Forma also lists its callers and the functions it calls, and counts the functions that
-a change to it can affect. For a type, it lists the code that constructs it and the code that reads and writes its
+Every function with a hit has its callers after its name, on the same line: how many there are, and the first of them by
+name and place. A search that hits more than 24 functions gives only the numbers. If nothing is there, no caller is known.
+
+When a function is shown in full, Forma also lists all of this in detail, with the functions it calls, and counts the
+functions that a change to it can affect. For a type, it lists the code that constructs it and the code that reads and writes its
 fields. Where this information comes from depends on the language:
 
 | What | Source of the information |

@@ -1,7 +1,7 @@
 //! Who calls a function and what it calls, as the compilers know it. This is the one place where it comes into an
 //! answer.
 
-use crate::facts::{Facts, Projects};
+use crate::facts::{Facts, Projects, Written};
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -46,6 +46,39 @@ pub fn calls(file: &Path, first: usize, last: usize, until: Instant) -> Option<S
         Ok(None) => Some(format!("callers and callees are not known: {}\n", projects.broken.join("; "))),
         Err(error) => Some(format!("callers and callees are not known: {error:#}\n")),
     }
+}
+
+/// Of each of these functions who calls it, in one line that names so many of the callers. Before that stands what of it
+/// is not known yet.
+pub fn callers(asked: &[Written], most: usize, until: Instant) -> (String, Vec<Option<String>>) {
+    let (mut behind, mut told) = (String::new(), vec![None; asked.len()]);
+    let Some(projects) = TREES.get() else { return (behind, told) };
+    // Most often all are in one tree.
+    let mut trees: Vec<(Arc<Facts>, Vec<usize>)> = Vec::new();
+    for (at, one) in asked.iter().enumerate() {
+        match facts(projects, one.file, until) {
+            Ok(Some(facts)) => match trees.iter_mut().find(|(known, _)| Arc::ptr_eq(known, &facts)) {
+                Some((_, all)) => all.push(at),
+                None => trees.push((facts, vec![at])),
+            },
+            Ok(None) => {}
+            Err(error) => {
+                let why = format!("callers are not known: {error:#}\n");
+                if !behind.contains(&why) {
+                    behind += &why;
+                }
+            }
+        }
+    }
+    for (facts, all) in trees {
+        let of: Vec<Written> = all.iter().map(|at| Written { ..asked[*at] }).collect();
+        let (late, lines) = facts.callers(&of, most);
+        behind += &late.unwrap_or_default();
+        for (at, line) in all.into_iter().zip(lines) {
+            told[at] = line;
+        }
+    }
+    (behind, told)
 }
 
 /// Who uses what is made in these lines of a file and known by a name, as a table or a setting.

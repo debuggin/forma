@@ -219,7 +219,8 @@ impl Graph {
         self.keys[function as usize].strip_prefix("other:")
     }
 
-    fn called_by(&self, out: &mut String, function: u32) {
+    /// The callers of a function by their places, and the names of those that are not ours.
+    fn callers_of(&self, function: u32) -> (BTreeMap<Place<'_>, Calls>, BTreeSet<&str>) {
         let mut edges: Vec<(Edge, &'static str)> =
             self.callers(function).iter().map(|edge| (*edge, "")).collect();
         for base in self.over(function) {
@@ -257,6 +258,26 @@ impl Graph {
                 _ => how,
             });
         }
+        (callers, library)
+    }
+
+    /// Who calls it, in one line with so many of the callers. Nothing when no caller is known.
+    pub fn callers_in_short(&self, function: u32, most: usize) -> Option<String> {
+        let (callers, _) = self.callers_of(function);
+        // One that calls it in several files, as a macro can, counts once.
+        let count = callers.keys().map(|(.., id)| *id).collect::<BTreeSet<_>>().len();
+        let named = callers.iter().take(most).map(|((_, file, _, id), calls)| {
+            let line = calls.lines.first().copied().unwrap_or_default();
+            format!("{file}:{line} {}", self.short(*id))
+        });
+        let named: Vec<String> = named.collect();
+        let more = if named.is_empty() { "" } else { &some(callers.len() - named.len(), " and ", " more") };
+        let between = if named.is_empty() { "" } else { ": " };
+        (count > 0).then(|| format!("called by {count}{between}{}{more}", named.join(", ")))
+    }
+
+    fn called_by(&self, out: &mut String, function: u32) {
+        let (callers, library) = self.callers_of(function);
         let functions: BTreeSet<(bool, u32)> = callers.keys().map(|(test, _, _, id)| (*test, *id)).collect();
         let tests = functions.iter().filter(|(test, _)| *test).count();
         match functions.len() {

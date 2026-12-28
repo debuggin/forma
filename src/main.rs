@@ -385,8 +385,21 @@ async fn told_to_stop() {
             _ = tokio::signal::ctrl_c() => {}
         }
     }
-    #[cfg(not(unix))]
-    tokio::signal::ctrl_c().await.expect("the signal can be waited for");
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows;
+        let wait = "the signal can be waited for";
+        let (mut ctrl_c, mut ctrl_break) =
+            (windows::ctrl_c().expect(wait), windows::ctrl_break().expect(wait));
+        let (mut close, mut shutdown) =
+            (windows::ctrl_close().expect(wait), windows::ctrl_shutdown().expect(wait));
+        tokio::select! {
+            _ = ctrl_c.recv() => {}
+            _ = ctrl_break.recv() => {}
+            _ = close.recv() => {}
+            _ = shutdown.recv() => {}
+        }
+    }
 }
 
 #[cfg(test)]

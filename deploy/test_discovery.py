@@ -95,6 +95,8 @@ class Discovery(unittest.TestCase):
             self.assertIsNone(tools_here.sdk())
             self.file(kit / "Include/10.9/ucrt/stdlib.h")
             self.assertIn("10.9", tools_here.sdk()["INCLUDE"])
+            copied = {k.upper(): v for k, v in env.items()}
+            self.assertIn("10.9", tools.Tools(copied).sdk()["INCLUDE"])
 
     def test_missing_is_a_failure_only_where_needed(self):
         self.enterContext(mock.patch.object(build, "languages", return_value=set()))

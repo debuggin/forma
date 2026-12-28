@@ -15,7 +15,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
 from forma_start import environment
-from forma_tools import EXE, LLVM, NEED, Tools, databases, languages, output, projects, windows
+from forma_tools import EXE, LLVM, NEED, WINDOWS_SDK, Tools, databases, languages, output, projects, windows
 
 CLONE = Path(__file__).resolve().parent.parent
 MADE = CLONE / "target" / "deploy"
@@ -115,9 +115,7 @@ def compilers(tools, env):
         if sdk := tools.sdk():
             env.update(sdk)
         else:
-            missing["cargo"] = missing["cmake"] = (
-                "MSVC and Windows SDK (Desktop development with C++) from https://visualstudio.microsoft.com/downloads/"
-            )
+            missing["cargo"] = missing["cmake"] = WINDOWS_SDK
     elif sys.platform == "darwin":
         if not (sdk := output(["xcrun", "--show-sdk-path"], env).strip()):
             missing["cargo"] = missing["cmake"] = "macOS SDK: xcode-select --install"

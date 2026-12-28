@@ -6,13 +6,13 @@ import platform
 import re
 import shutil
 import subprocess
-import sys
 from functools import cache
 from pathlib import Path
 
 EXE = ".exe" if os.name == "nt" else ""
 RUST = "Rust 1.96 or newer from https://rustup.rs/"
 LLVM = "LLVM 23.1 archive from https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.7"
+WINDOWS_SDK = "MSVC and Windows SDK (Desktop development with C++) from https://visualstudio.microsoft.com/downloads/"
 NEED = {
     "go": "Go 1.27.4 or newer from https://go.dev/dl/",
     "dotnet": ".NET 11 SDK from https://dotnet.microsoft.com/download/dotnet/11.0",
@@ -46,10 +46,10 @@ def roots(env):
     home = Path.home()
     yield from (home, home / ".local")
     if windows():
-        yield Path(env.get("ProgramFiles", "C:/Program Files"))
+        yield Path(env.get("PROGRAMFILES", "C:/Program Files"))
         yield Path(env.get("LOCALAPPDATA", home / "AppData/Local")) / "Programs"
         yield home / "scoop/apps"
-        yield Path(env.get("SystemDrive", "C:") + "/")
+        yield Path(env.get("SYSTEMDRIVE", "C:") + "/")
     else:
         yield from map(Path, ("/usr", "/usr/lib", "/usr/local", "/usr/local/opt", "/opt", "/opt/homebrew", "/opt/homebrew/opt"))
 
@@ -172,14 +172,14 @@ class Tools:
 
     @cache
     def visual_studio(self):
-        folder = Path(self.env.get("ProgramFiles(x86)", "C:/Program Files (x86)"))
+        folder = Path(self.env.get("PROGRAMFILES(X86)", "C:/Program Files (x86)"))
         vswhere = folder / "Microsoft Visual Studio/Installer/vswhere.exe"
         listed = output([vswhere, "-products", "*", "-all", "-property", "installationPath", "-utf8"], self.env)
         return [Path(p) for p in listed.splitlines() if p]
 
     def sdk(self):
-        env = self.env
-        kit = env.get("WindowsSdkDir")
+        env = {k.upper(): v for k, v in self.env.items()}
+        kit = env.get("WINDOWSSDKDIR")
         if not kit:
             import winreg
             try:
@@ -188,8 +188,8 @@ class Tools:
             except OSError:
                 return None
         arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
-        versions = Path(kit, "Lib").glob(env.get("WindowsSDKVersion", "*").rstrip("\\/"))
-        vc = [Path(env["VCToolsInstallDir"])] if env.get("VCToolsInstallDir") else [
+        versions = Path(kit, "Lib").glob(env.get("WINDOWSSDKVERSION", "*").rstrip("\\/"))
+        vc = [Path(env["VCTOOLSINSTALLDIR"])] if env.get("VCTOOLSINSTALLDIR") else [
             d for vs in self.visual_studio() for d in (vs / "VC/Tools/MSVC").glob("*")]
         tools = newest(d for d in vc if (d / "lib" / arch / "libcpmt.lib").is_file()
                        and (d / "include/vector").is_file())
@@ -287,7 +287,7 @@ def add(root, place, env):
             binary = Path(reader["program"])
             if binary == program(place, key) and program(place / "new", key).is_file():
                 binary = program(place / "new", key)
-            if binary.is_file() and key not in missing and (not dest.exists() or not (dest / "compile_commands.json").exists()):
+            if binary.is_file() and key not in missing and not (dest / "compile_commands.json").exists():
                 subprocess.run([binary, "commands", root, dest], cwd=root, env=env | reader.get("environment", {}),
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False)
         print(f"{key}: {reader['program']}", reader.get("commands", ""))
@@ -318,7 +318,9 @@ def prepare(env):
             if key in unavailable:
                 missing[key] = unavailable[key]
             elif not binary.is_file():
-                if key == "cpp" and not tools.archive():
+                if key == "cpp" and windows() and not tools.sdk():
+                    missing[key] = WINDOWS_SDK
+                elif key == "cpp" and not tools.archive():
                     missing[key] = LLVM
                 else:
                     missing[key] = f"{binary.name}: sh deploy/build.sh"

@@ -210,15 +210,19 @@ impl Store {
     /// The same, and keeps by which reader each unit was read.
     pub(super) fn take_from<'a>(
         &mut self,
-        reader: impl Fn(&str) -> &'a str,
-        lines: impl BufRead,
+        mut reader: impl FnMut(&str) -> &'a str,
+        mut lines: impl BufRead,
     ) -> Result<usize> {
         self.change(|tx, tree, counts| {
             let mut unit = Unit::default();
             let mut count = 0;
             let mut names = Names::default();
-            for line in lines.split(b'\n') {
-                let line = line?;
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                if lines.read_until(b'\n', &mut line)? == 0 {
+                    break;
+                }
                 // Most lines are of a piece that is known. One it has begun with ends at the next line that is of none.
                 match line.first() {
                     Some(b'=' | b'H' | b'Z') => unit.close(tx, &mut names)?,
@@ -226,7 +230,7 @@ impl Store {
                     _ => {}
                 }
                 let line = String::from_utf8_lossy(&line);
-                let line = line.trim_end_matches('\r');
+                let line = line.trim_end_matches(['\r', '\n']);
                 if let Some(open) = &mut unit.open
                     && !line.starts_with(['=', 'H', 'Z'])
                 {

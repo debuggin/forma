@@ -9,6 +9,7 @@ use super::{Failed, Shared, Unread};
 use anyhow::{Context, Result, anyhow};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
+use std::io::BufReader;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::mpsc::Receiver;
@@ -236,12 +237,22 @@ impl Running {
     fn take(&mut self, store: &mut Store) -> Result<Vec<(Open, Option<anyhow::Error>)>> {
         let ended = self.child.wait()?;
         let said = std::fs::read_to_string(self.out.with_extension("err")).unwrap_or_default();
-        let lines = match std::fs::read(&self.out) {
-            // It may have handed over the units it could read before it said that it failed.
+        // A reader may have finished some units before it failed. Record each one at its final line, as
+        // the store takes it, without keeping the whole output or looking through it twice.
+        let mut told = HashSet::new();
+        match File::open(&self.out) {
+            Ok(file) => {
+                let by: HashMap<&str, &str> =
+                    self.units.iter().map(|one| (one.unit.unit.as_str(), one.unit.reader.as_str())).collect();
+                let reader = |unit: &str| {
+                    told.insert(unit.to_string());
+                    by.get(unit).copied().unwrap_or_default()
+                };
+                store.take_from(reader, BufReader::new(file))?;
+            }
             Err(error) if ended.success() => return Err(error.into()),
-            read => read.unwrap_or_default(),
-        };
-        let told = told(&lines);
+            Err(_) => {}
+        }
         let mut unread = Vec::new();
         for one in std::mem::take(&mut self.units) {
             if told.contains(one.unit.unit.as_str()) {
@@ -262,14 +273,6 @@ impl Running {
             };
             unread.push((one, Some(anyhow!("the reader of {} says: {why}", self.language.name()))));
         }
-        // Each unit has its own, for its commands are a part of it.
-        let by: HashMap<&str, &str> =
-            self.units.iter().map(|one| (one.unit.unit.as_str(), one.unit.reader.as_str())).collect();
-        let reader = |unit: &str| by.get(unit).copied().unwrap_or_default();
-        if let Err(error) = store.take_from(reader, lines.as_slice()) {
-            self.units.extend(unread.into_iter().map(|(one, _)| one));
-            return Err(error);
-        }
         if unread.is_empty() {
             std::fs::remove_file(&self.out)?;
             std::fs::remove_file(self.out.with_extension("list"))?;
@@ -277,12 +280,6 @@ impl Running {
         }
         Ok(unread)
     }
-}
-
-/// The units a reader has told of: the last line of each names it.
-fn told(lines: &[u8]) -> HashSet<&str> {
-    let ends = lines.split(|byte| *byte == b'\n').filter_map(|line| line.strip_prefix(b"Z\t"));
-    ends.filter_map(|rest| std::str::from_utf8(rest.split(|byte| *byte == b'\t').next()?).ok()).collect()
 }
 
 fn lock(shared: &Shared) -> MutexGuard<'_, Unread> {

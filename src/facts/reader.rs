@@ -201,12 +201,14 @@ impl Readers {
             let wait = |open: &Order| turn.wait(open.len(), lock(shared).is_asked);
             wait(&open);
             while let Some(place) = open.first().and_then(|unit| self.places.take_in(&turn, unit.first)) {
-                // On a large tree Clang took about 80 MiB to start and four per reachable
-                // include. Cargo and Go started whole builds of their own.
+                // On a large tree Clang took about 80 MiB to start, five per reachable
+                // include up to 200, then two more per include. Count the compilers
+                // that Cargo and Go run too, leaving room for small sources beside them.
                 let estimate = |unit: &Stale| match unit.language {
-                    Language::Cpp => batches.get(&unit.unit).map_or(0, |&(_, n)| 80 + n * 4),
+                    Language::Cpp => batches.get(&unit.unit).map_or(0, |&(_, n)| 80 + n * 2 + n.min(200) * 3),
                     Language::CSharp => 500,
-                    Language::Go | Language::Rust => 2400,
+                    Language::Go => 2000,
+                    Language::Rust => 2250,
                     _ => 0,
                 };
                 if !(open[0].first && is_asked || batches.is_empty()) {

@@ -117,7 +117,22 @@ pub(super) struct Held {
 struct Unit {
     /// By the function and the file the facts belong to.
     pieces: BTreeMap<(String, String), Vec<String>>,
+    /// Those that the reader itself has told apart, by their numbers.
+    told: Vec<u32>,
+    /// The one of them that is being told, with its hash, and whether it is one that is known.
+    open: Option<(Vec<u8>, Vec<String>)>,
+    is_known: bool,
     reads: Vec<(String, String)>,
+}
+
+/// The function and the file that a fact belongs to.
+fn place<'a>(fields: &[&'a str]) -> Option<(&'a str, &'a str)> {
+    Some(match fields {
+        ["F" | "P" | "U", id, file, ..] | ["E" | "R", id, _, _, file, ..] => (id, file),
+        ["N", _, file, ..] | ["S", file, ..] => ("", file),
+        ["O" | "I", id, ..] => (id, ""),
+        _ => return None,
+    })
 }
 
 impl Store {
@@ -204,29 +219,36 @@ impl Store {
             let mut names = Names::default();
             for line in lines.split(b'\n') {
                 let line = line?;
+                // Most lines are of a piece that is known. One it has begun with ends at the next line that is of none.
+                match line.first() {
+                    Some(b'=' | b'H' | b'Z') => unit.close(tx, &mut names)?,
+                    _ if unit.is_known => continue,
+                    _ => {}
+                }
                 let line = String::from_utf8_lossy(&line);
                 let line = line.trim_end_matches('\r');
+                if let Some(open) = &mut unit.open
+                    && !line.starts_with(['=', 'H', 'Z'])
+                {
+                    open.1.push(line.to_string());
+                    continue;
+                }
                 let fields: Vec<&str> = line.split('\t').collect();
-                let piece = match fields[..] {
-                    ["F" | "P" | "U", id, file, ..] | ["E" | "R", id, _, _, file, ..] => (id, file),
-                    ["N", _, file, ..] => ("", file),
-                    ["O" | "I", id, ..] => (id, ""),
-                    ["S", file, ..] => ("", file),
-                    ["H", file, sha256] => {
-                        unit.reads.push((file.to_string(), sha256.to_string()));
-                        continue;
-                    }
+                match fields[..] {
+                    ["=", hash] => unit.begin(tx, hash)?,
+                    ["H", file, sha256] => unit.reads.push((file.to_string(), sha256.to_string())),
                     ["Z", path, state] => {
                         let (unit, reader) = (std::mem::take(&mut unit), reader(path));
                         let reading = unit.keep(tx, &mut names, path, reader, state == "whole")?;
                         hold(tx, tree, counts, reading)?;
                         count += 1;
-                        continue;
                     }
-                    _ => continue,
-                };
-                let piece = (piece.0.to_string(), piece.1.to_string());
-                unit.pieces.entry(piece).or_default().push(line.to_string());
+                    _ => {
+                        let Some((of, file)) = place(&fields) else { continue };
+                        let piece = (of.to_string(), file.to_string());
+                        unit.pieces.entry(piece).or_default().push(line.to_string());
+                    }
+                }
             }
             Ok(count)
         })
@@ -621,6 +643,34 @@ fn number(
 }
 
 impl Unit {
+    /// From here on the reader tells a piece with this hash, or nothing when it has told it before.
+    fn begin(&mut self, tx: &Transaction, hash: &str) -> Result<()> {
+        let pairs =
+            hash.as_bytes().chunks(2).map(|pair| u8::from_str_radix(str::from_utf8(pair).ok()?, 16).ok());
+        let hash =
+            pairs.collect::<Option<Vec<u8>>>().with_context(|| format!("no hash of a piece: {hash}"))?;
+        match known_piece(tx, &hash)? {
+            Some(piece) => {
+                self.told.push(piece);
+                self.is_known = true;
+            }
+            None => self.open = Some((hash, Vec::new())),
+        }
+        Ok(())
+    }
+
+    /// The piece that was being told is at its end.
+    fn close(&mut self, tx: &Transaction, names: &mut Names) -> Result<()> {
+        self.is_known = false;
+        if let Some((hash, lines)) = self.open.take() {
+            let fields: Vec<&str> = lines.first().context("a piece without a line")?.split('\t').collect();
+            let (_, file) =
+                place(&fields).with_context(|| format!("no fact begins a piece: {}", lines[0]))?;
+            self.told.push(new_piece(tx, names, &hash, file, &lines)?);
+        }
+        Ok(())
+    }
+
     /// Writes down what came of this unit, and returns the number of the reading.
     fn keep(self, tx: &Transaction, names: &mut Names, path: &str, reader: &str, whole: bool) -> Result<i64> {
         let unit = number(tx, &mut names.units, "units", "path", path)? as u32;
@@ -638,7 +688,7 @@ impl Unit {
                     .insert(params![file, sha256])? as u32,
             });
         }
-        let mut pieces = Vec::new();
+        let mut pieces = self.told;
         for ((_, file), mut lines) in self.pieces {
             lines.sort_unstable();
             let mut hash = Sha256::new();
@@ -647,22 +697,9 @@ impl Unit {
                 hash.update(b"\n");
             }
             let hash = hash.finalize();
-            let known: Option<u32> = tx
-                .prepare_cached("SELECT id FROM pieces WHERE hash = ?1")?
-                .query_row([hash.as_slice()], |row| row.get(0))
-                .optional()?;
-            pieces.push(match known {
+            pieces.push(match known_piece(tx, &hash)? {
                 Some(piece) => piece,
-                None => {
-                    let file = (!file.is_empty()).then(|| names.file(tx, &file)).transpose()?;
-                    let piece = tx
-                        .prepare_cached("INSERT INTO pieces(hash, file) VALUES (?1, ?2)")?
-                        .insert(params![hash.as_slice(), file])?;
-                    for line in &lines {
-                        write(tx, names, piece, line)?;
-                    }
-                    piece as u32
-                }
+                None => new_piece(tx, names, &hash, &file, &lines)?,
             });
         }
         for all in [&mut states, &mut pieces] {
@@ -685,6 +722,21 @@ impl Unit {
             )?
             .insert(params![unit, reader, whole, states, pieces, now()])?)
     }
+}
+
+fn known_piece(tx: &Transaction, hash: &[u8]) -> Result<Option<u32>> {
+    let mut find = tx.prepare_cached("SELECT id FROM pieces WHERE hash = ?1")?;
+    Ok(find.query_row([hash], |row| row.get(0)).optional()?)
+}
+
+fn new_piece(tx: &Transaction, names: &mut Names, hash: &[u8], file: &str, lines: &[String]) -> Result<u32> {
+    let file = (!file.is_empty()).then(|| names.file(tx, file)).transpose()?;
+    let piece =
+        tx.prepare_cached("INSERT INTO pieces(hash, file) VALUES (?1, ?2)")?.insert(params![hash, file])?;
+    for line in lines {
+        write(tx, names, piece, line)?;
+    }
+    Ok(piece as u32)
 }
 
 /// The name of a function without the place of its declaration, which moves with every line above it.

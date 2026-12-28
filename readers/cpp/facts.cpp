@@ -14,6 +14,9 @@
 //   X from file line name                    a call of a function that is not ours, or of a value that can be called
 //   N id file line kind name                 a type, field, constant or global of ours
 //   R from id kind file line                 a use of it: writes, reads, type; builds: an object of the type is made
+//   = hash                                   the lines behind it are one piece, all that is told of one function in one file; without
+//                                            any it is one that this program has written before
+// Most of what a source tells stands in headers, and others have told it already. G, L and X are written only with `against`.
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Mangle.h"
@@ -42,6 +45,7 @@
 #include "llvm/Support/SHA256.h"
 #include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/Support/xxhash.h"
 #include <algorithm>
 #include <chrono>
 #include <string>
@@ -152,6 +156,8 @@ class Reader : public RecursiveASTVisitor<Reader> {
     bool shouldWalkTypesOfTypeLocs() const { return false; }
 
     void say(const std::string& line) { lines_.insert(line); }
+    /// What the server has no use for.
+    void say_against(const std::string& line) { if (against) { say(line); } }
 
     const std::string& file_of(FileID id) {
         auto [at, fresh] = files_.try_emplace(id);
@@ -265,7 +271,7 @@ class Reader : public RecursiveASTVisitor<Reader> {
         say("F\t" + made + "\t" + file + "\t" + std::to_string(begin_file == file ? begin : first) + "\t" + std::to_string(end_file == file ? end : first) + "\t" +
             (flags.empty() ? "-" : flags) + "\t" + name + "\t" + shown->getType().getAsString(ast_.getPrintingPolicy()));
         if (shown->isExternC() && shown->isExternallyVisible() && shown->isThisDeclarationADefinition() && shown->getIdentifier()) {
-            say("G\tc\t" + shown->getName().str() + "\toffers\t" + made + "\t" + file + "\t" + std::to_string(first));
+            say_against("G\tc\t" + shown->getName().str() + "\toffers\t" + made + "\t" + file + "\t" + std::to_string(first));
         }
         if (const auto* method = dyn_cast<CXXMethodDecl>(shown)) {
             for (const CXXMethodDecl* base : method->overridden_methods()) {
@@ -309,7 +315,7 @@ class Reader : public RecursiveASTVisitor<Reader> {
         auto [file, line] = place(where);
         if (target.empty()) {
             if (!file.empty() && to->getIdentifier()) {
-                say("X\t" + from() + "\t" + file + "\t" + std::to_string(line) + "\t" + to->getName().str());
+                say_against("X\t" + from() + "\t" + file + "\t" + std::to_string(line) + "\t" + to->getName().str());
             }
             return;
         }
@@ -513,6 +519,7 @@ class Reader : public RecursiveASTVisitor<Reader> {
     bool TraversePredefinedExpr(PredefinedExpr*) { return true; }
 
     bool VisitStringLiteral(StringLiteral* text) {
+        if (!against) { return true; }
         auto [file, line] = place(text->getBeginLoc());
         if (file.empty() || text->getLength() == 0) { return true; }
         std::string whole;
@@ -525,7 +532,7 @@ class Reader : public RecursiveASTVisitor<Reader> {
             }
         }
         const std::string source = from();
-        say("L\t" + (source.empty() ? "outside:" + file : source) + "\t" + file + "\t" + std::to_string(line) + "\t" + one_line(whole));
+        say_against("L\t" + (source.empty() ? "outside:" + file : source) + "\t" + file + "\t" + std::to_string(line) + "\t" + one_line(whole));
         return true;
     }
 
@@ -574,7 +581,7 @@ class Reader : public RecursiveASTVisitor<Reader> {
                     std::string table = "-";
                     if (const auto* object = dyn_cast_or_null<DeclRefExpr>(into ? into->IgnoreParenImpCasts() : nullptr)) { table = object->getDecl()->getNameAsString(); }
                     if (!target.empty() && !file.empty()) {
-                        say("G\tbound\t" + one_line(name->getString()) + "\toffers\t" + target + "\t" + file + "\t" + std::to_string(line) + "\t" + table + "\t" + function->getType().getCanonicalType().getAsString());
+                        say_against("G\tbound\t" + one_line(name->getString()) + "\toffers\t" + target + "\t" + file + "\t" + std::to_string(line) + "\t" + table + "\t" + function->getType().getCanonicalType().getAsString());
                     }
                 }
             }
@@ -658,7 +665,7 @@ class Reader : public RecursiveASTVisitor<Reader> {
         }
         auto [file, line] = place(value->getExprLoc());
         if (!name.empty() && !file.empty()) {
-            say("X\t" + from() + "\t" + file + "\t" + std::to_string(line) + "\t" + name);
+            say_against("X\t" + from() + "\t" + file + "\t" + std::to_string(line) + "\t" + name);
         }
     }
 
@@ -950,6 +957,45 @@ class Consumer : public ASTConsumer {
 static std::vector<llvm::StringSet<>> told;
 static bool is_whole = true;
 
+/// The function and the file that a fact belongs to, as one text; empty for a line that is no such fact.
+static std::string piece_of(llvm::StringRef line) {
+    llvm::SmallVector<llvm::StringRef, 8> fields;
+    line.split(fields, '\t', 5);
+    const auto both = [](llvm::StringRef id, llvm::StringRef file) { return (id + "\t" + file).str(); };
+    switch (line.front()) {
+        case 'F': case 'P': case 'U': return both(fields[1], fields[2]);
+        case 'E': case 'R': return both(fields[1], fields[4]);
+        case 'N': return both("", fields[2]);
+        case 'S': return both("", fields[1]);
+        case 'O': case 'I': return both(fields[1], "");
+        default: return {};
+    }
+}
+
+static void write_lines(const llvm::StringSet<>& all) {
+    if (against) {
+        for (const auto& line : all) { *out << line.getKey() << '\n'; }
+        return;
+    }
+    llvm::StringMap<std::vector<llvm::StringRef>> pieces;
+    for (const auto& line : all) {
+        const std::string piece = piece_of(line.getKey());
+        if (piece.empty()) { *out << line.getKey() << '\n'; } else { pieces[piece].push_back(line.getKey()); }
+    }
+    static std::map<std::pair<uint64_t, uint64_t>, std::string> written; // a quick hash of each piece, and its name
+    for (auto& piece : pieces) {
+        auto& lines = piece.second;
+        llvm::sort(lines);
+        std::string text;
+        for (const llvm::StringRef line : lines) { text += line; text += '\n'; }
+        const llvm::XXH128_hash_t quick = llvm::xxh3_128bits(llvm::arrayRefFromStringRef(text));
+        auto [at, fresh] = written.try_emplace({quick.high64, quick.low64});
+        if (fresh) { at->second = llvm::toHex(llvm::SHA256::hash(llvm::arrayRefFromStringRef(text)), true); }
+        *out << "=\t" << at->second << '\n';
+        if (fresh) { *out << text; }
+    }
+}
+
 /// Writes it as one unit. Left out are only the lines that no command compiles.
 static void write_unit(const std::string& file) {
     if (told.empty()) { return; }
@@ -961,7 +1007,7 @@ static void write_unit(const std::string& file) {
             if (!text.starts_with("S\t") || llvm::all_of(told, has)) { all.insert(text); }
         }
     }
-    for (const auto& line : all) { *out << line.getKey() << '\n'; }
+    write_lines(all);
     *out << "Z\t" << ours(file) << '\t' << (is_whole ? "whole" : "errors") << '\n';
     told.clear();
     is_whole = true;

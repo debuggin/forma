@@ -18,6 +18,11 @@ it holds. "Ours" on this page means code that belongs to the tree, as opposed to
 | H | file, sha256 | A file this unit depends on, with the lowercase hash of its bytes. An empty hash means that the file was looked for and doesn't exist; the unit is re-read if it appears |
 | Z | unit, `whole` or `errors` | The last line of a unit. Without it, the unit counts as not read. A reader that can't read one of its units still delivers the others, prints `<unit>: <why>` to stderr and exits with an error |
 
+A reader that tells the same facts for many units, as that of C++ does with headers, can write them once. For that it sorts
+the F, E, O, I, N, R, P, U and S lines into pieces: all lines about one function in one file, or, for N and S, about one
+file. A line `=`, with a hash of the piece's lines, comes before each piece. If the same run has already written that piece,
+the line stands alone. The other lines of a unit then come before its first piece.
+
 What isn't known is written down too:
 
 | Line | Fields | Meaning |

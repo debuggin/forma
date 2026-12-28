@@ -357,3 +357,28 @@ fn many_callers_are_a_number_and_places() {
     let rest = " src/deep/b.cpp:115 space::f11\n and 4 more:\n src/deep: b.cpp:125, b.cpp:135, b.cpp:145\n 1 function in tests\n";
     assert!(answer.contains(rest), "{answer}");
 }
+
+/// A reader can name a piece it has told before by its hash alone.
+#[test]
+fn a_piece_that_is_told_once_counts_for_all_units_that_name_it() {
+    let tree = Tree::new(&[HEADER, ("a.cpp", "a"), ("b.cpp", "b")]);
+    let header = function("base", "a.h", 1, 1, "-");
+    let twice = function("twice", "a.h", 2, 4, "d") + &edge("twice", "base", "call", "a.h", 3);
+    let own = |name: &str| {
+        let file = format!("{name}.cpp");
+        format!("=\t0{name}\n") + &function(name, &file, 1, 1, "d") + &edge(name, "twice", "call", &file, 1)
+    };
+    let unit = |name: &str, header: &str| {
+        let file = format!("{name}.cpp");
+        tree.state("a.h") + &tree.state(&file) + header + &own(name) + &format!("Z\t{file}\twhole\n")
+    };
+    let told = unit("a", &format!("=\t01\n{header}=\t02\n{twice}")) + &unit("b", "=\t01\n=\t02\n");
+    let graph = tree.take(&told);
+    assert!(asked(&graph, "twice").starts_with("called by 2:\n a.cpp:1 space::a\n b.cpp:1 space::b\n"));
+    assert!(asked(&graph, "base").starts_with("called by 1:\n a.h:3 space::twice\n"));
+    // Without the first unit the second still holds them.
+    Store::open(&tree.store()).unwrap().forget("a.cpp").unwrap();
+    let graph = tree.take(&unit("b", "=\t01\n=\t02\n"));
+    assert!(asked(&graph, "base").starts_with("called by 1:\n a.h:3 space::twice\n"));
+    assert!(asked(&graph, "twice").starts_with("called by 1:\n b.cpp:1 space::b\n"));
+}

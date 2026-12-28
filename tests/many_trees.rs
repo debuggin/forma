@@ -159,7 +159,9 @@ impl World {
             let file = self.tree(tree).join("a.h");
             let facts = trees.of(&file).unwrap().unwrap();
             until(|| {
-                facts.answer(&file, 1, 2).is_some_and(|told| told.starts_with(&format!("called by {UNITS}:")))
+                facts
+                    .answer(&file, 1, 2, Instant::now())
+                    .is_some_and(|told| told.starts_with(&format!("called by {UNITS}:")))
             });
             facts
         });
@@ -182,7 +184,9 @@ impl World {
                     scope.spawn(move || {
                         start.wait();
                         until(|| {
-                            facts.answer(&file, 1, 2).is_some_and(|told| !told.contains("not read yet"))
+                            facts
+                                .answer(&file, 1, 2, Instant::now())
+                                .is_some_and(|told| !told.contains("not read yet"))
                         });
                     })
                 })
@@ -242,7 +246,9 @@ fn later() {
     let change = |tree: usize, text: &str| {
         let file = world.tree(tree).join("a.h");
         std::fs::write(&file, text).unwrap();
-        until(|| facts[tree].answer(&file, 1, 2).is_some_and(|told| !told.contains("not read yet")));
+        until(|| {
+            facts[tree].answer(&file, 1, 2, Instant::now()).is_some_and(|told| !told.contains("not read yet"))
+        });
     };
     change(1, text);
     assert_eq!(world.read(text), UNITS);
@@ -262,7 +268,7 @@ fn later() {
     let trees = world.trees();
     let facts = trees.of(&new).unwrap().unwrap();
     until(|| {
-        let told = facts.answer(&new.join("a.h"), 1, 2).unwrap_or_default();
+        let told = facts.answer(&new.join("a.h"), 1, 2, Instant::now()).unwrap_or_default();
         told.starts_with(&format!("called by {UNITS}:"))
     });
     assert_eq!((world.read(text), world.read(&was)), (UNITS, read_was), "it was read again");
@@ -299,7 +305,7 @@ fn built() {
     let calls = |tree: usize, callers: usize| {
         let (file, end) = (world.tree(tree).join("a.h"), Instant::now() + Duration::from_secs(15));
         loop {
-            let told = facts[tree].answer(&file, 1, 2).unwrap_or_default();
+            let told = facts[tree].answer(&file, 1, 2, Instant::now()).unwrap_or_default();
             if told.starts_with(&format!("called by {callers}:")) {
                 return;
             }
@@ -322,7 +328,7 @@ fn built() {
     let before = (read("3.cpp"), read("4.cpp"));
     change(&|all| all[3]["command"] = "cc -DMORE 3.cpp".into());
     until(|| {
-        facts[0].answer(&world.tree(0).join("a.h"), 1, 2);
+        facts[0].answer(&world.tree(0).join("a.h"), 1, 2, Instant::now());
         read("3.cpp") > before.0
     });
     assert_eq!((read("3.cpp"), read("4.cpp")), (before.0 + 1, before.1), "only the one with another command");
@@ -393,7 +399,7 @@ fn serve(folder: &Path) {
     let world = World { folder: folder.to_path_buf(), _kept: None };
     let trees = world.trees();
     let file = world.tree(0).join("a.h");
-    trees.of(&file).unwrap().unwrap().answer(&file, 1, 2);
+    trees.of(&file).unwrap().unwrap().answer(&file, 1, 2, Instant::now());
     std::thread::sleep(Duration::from_secs(60));
 }
 

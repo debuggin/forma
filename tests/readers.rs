@@ -119,7 +119,7 @@ impl Tree {
 fn until(facts: &Facts, root: &Path, text: &str) -> String {
     let end = Instant::now() + Duration::from_secs(10);
     loop {
-        let answer = facts.answer(&root.join("a.go"), 2, 2).unwrap_or_default();
+        let answer = facts.answer(&root.join("a.go"), 2, 2, Instant::now()).unwrap_or_default();
         if answer.contains(text) {
             return answer;
         }
@@ -149,7 +149,7 @@ fn a_replaced_reader_reads_again() {
     drop(facts);
     // One that is the same reads nothing again.
     let facts = tree.open();
-    let answer = facts.answer(&tree.root.join("a.go"), 2, 2).unwrap();
+    let answer = facts.answer(&tree.root.join("a.go"), 2, 2, Instant::now()).unwrap();
     assert!(answer.contains("called by nothing") && !answer.contains("not read"), "{answer}");
 }
 
@@ -178,7 +178,7 @@ fn one_that_cannot_be_read_keeps_no_other_from_being_read() {
     let facts = tree.open_with(Reader { language: Language::Lua, ..tree.reader() });
     let end = Instant::now() + Duration::from_secs(10);
     let answer = loop {
-        let answer = facts.answer(&tree.root.join("good.lua"), 1, 2).unwrap_or_default();
+        let answer = facts.answer(&tree.root.join("good.lua"), 1, 2, Instant::now()).unwrap_or_default();
         if answer.contains("called by") && !answer.contains("not read yet") {
             break answer;
         }
@@ -239,10 +239,14 @@ fn named_folders_have_facts_of_their_own() {
     for folder in [&hidden, &far] {
         let facts = trees.of(&folder.join("deep/a.lua")).unwrap().unwrap();
         while !facts
-            .answer(&folder.join("deep/a.lua"), 1, 1)
+            .answer(&folder.join("deep/a.lua"), 1, 1, Instant::now())
             .is_some_and(|text| text.contains("called by nothing"))
         {
-            assert!(Instant::now() < end, "{:?}", facts.answer(&folder.join("deep/a.lua"), 1, 1));
+            assert!(
+                Instant::now() < end,
+                "{:?}",
+                facts.answer(&folder.join("deep/a.lua"), 1, 1, Instant::now())
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -284,7 +288,7 @@ fn each_project_answers_for_itself() {
     // What the last one has read changes nothing for the first.
     for (root, says) in asked {
         let facts = projects.of(&root.join("a.go")).unwrap().unwrap();
-        let answer = facts.answer(&root.join("a.go"), 2, 2).unwrap();
+        let answer = facts.answer(&root.join("a.go"), 2, 2, Instant::now()).unwrap();
         assert!(answer.contains(says), "{answer}");
     }
     assert!(projects.of(two.root.parent().unwrap()).unwrap().is_none(), "it is in no project");

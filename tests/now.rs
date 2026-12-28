@@ -6,6 +6,7 @@ use forma::facts::{
 };
 use std::fs::{create_dir_all, remove_file, write};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 const KEPT: &str = "function kept()\nend\n";
 const USER: &str = "function user()\n  kept()\nend\n";
@@ -74,7 +75,7 @@ fn asked(facts: &Facts, file: &Path) -> String {
     // What is gone is forgotten by a thread of its own.
     let mut last = String::new();
     for _ in 0..40 {
-        last = facts.answer(file, 1, 2).unwrap_or_default();
+        last = facts.answer(file, 1, 2, Instant::now()).unwrap_or_default();
         if !last.contains("not read yet") {
             break;
         }

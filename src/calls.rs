@@ -19,7 +19,7 @@ pub static TREES: OnceLock<Projects> = OnceLock::new();
 const LOADING: Duration = Duration::from_millis(500);
 
 /// The facts on the tree a file is in, once they are loaded. None when it is in no tree that facts are kept of.
-fn facts(projects: &'static Projects, file: &Path, until: Instant) -> Result<Option<Arc<Facts>>> {
+fn facts(projects: &'static Projects, file: &Path, since: Instant) -> Result<Option<Arc<Facts>>> {
     let Some(loaded) = projects.loaded(file) else { return Ok(None) };
     if loaded.is_some() {
         return Ok(loaded);
@@ -30,18 +30,18 @@ fn facts(projects: &'static Projects, file: &Path, until: Instant) -> Result<Opt
         // Nobody may wait any more.
         let _ = done.send(projects.of(&file));
     });
-    let left = until.saturating_duration_since(Instant::now());
+    let left = LOADING.saturating_sub(since.elapsed());
     facts
         .recv_timeout(left)
         .unwrap_or_else(|_| bail!("what is known of this tree is being loaded, ask again soon"))
 }
 
 /// The lines on the callers and callees of the function that stands in these lines of a file, or nothing when no
-/// compiler has told of it. `until` is when the question stops to wait for a tree that is being loaded.
-pub fn calls(file: &Path, first: usize, last: usize, until: Instant) -> Option<String> {
+/// compiler has told of it. `since` is when the question began.
+pub fn calls(file: &Path, first: usize, last: usize, since: Instant) -> Option<String> {
     let projects = TREES.get()?;
-    match facts(projects, file, until) {
-        Ok(Some(facts)) => facts.answer(file, first, last),
+    match facts(projects, file, since) {
+        Ok(Some(facts)) => facts.answer(file, first, last, since),
         Ok(None) if projects.broken.is_empty() => None,
         Ok(None) => Some(format!("callers and callees are not known: {}\n", projects.broken.join("; "))),
         Err(error) => Some(format!("callers and callees are not known: {error:#}\n")),
@@ -50,13 +50,13 @@ pub fn calls(file: &Path, first: usize, last: usize, until: Instant) -> Option<S
 
 /// Of each of these functions who calls it, in one line that names so many of the callers. Before that stands what of it
 /// is not known yet.
-pub fn callers(asked: &[Written], most: usize, until: Instant) -> (String, Vec<Option<String>>) {
+pub fn callers(asked: &[Written], most: usize, since: Instant) -> (String, Vec<Option<String>>) {
     let (mut behind, mut told) = (String::new(), vec![None; asked.len()]);
     let Some(projects) = TREES.get() else { return (behind, told) };
     // Most often all are in one tree.
     let mut trees: Vec<(Arc<Facts>, Vec<usize>)> = Vec::new();
     for (at, one) in asked.iter().enumerate() {
-        match facts(projects, one.file, until) {
+        match facts(projects, one.file, since) {
             Ok(Some(facts)) => match trees.iter_mut().find(|(known, _)| Arc::ptr_eq(known, &facts)) {
                 Some((_, all)) => all.push(at),
                 None => trees.push((facts, vec![at])),
@@ -72,7 +72,7 @@ pub fn callers(asked: &[Written], most: usize, until: Instant) -> (String, Vec<O
     }
     for (facts, all) in trees {
         let of: Vec<Written> = all.iter().map(|at| Written { ..asked[*at] }).collect();
-        let (late, lines) = facts.callers(&of, most);
+        let (late, lines) = facts.callers(&of, most, since);
         behind += &late.unwrap_or_default();
         for (at, line) in all.into_iter().zip(lines) {
             told[at] = line;
@@ -82,19 +82,14 @@ pub fn callers(asked: &[Written], most: usize, until: Instant) -> (String, Vec<O
 }
 
 /// Who uses what is made in these lines of a file and known by a name, as a table or a setting.
-pub fn tied(file: &Path, lines: &[usize], until: Instant) -> Option<String> {
-    match facts(TREES.get()?, file, until) {
-        Ok(facts) => facts?.answer_lines(file, lines),
+pub fn tied(file: &Path, lines: &[usize], since: Instant) -> Option<String> {
+    match facts(TREES.get()?, file, since) {
+        Ok(facts) => facts?.answer_lines(file, lines, since),
         Err(error) => {
             let has_names = file.to_str().is_some_and(forma_lines::has_names);
             has_names.then(|| format!("by name: not known: {error:#}\n"))
         }
     }
-}
-
-/// Until when a question that begins now waits for a tree that is being loaded.
-pub fn until() -> Instant {
-    Instant::now() + LOADING
 }
 
 /// The trees that are being updated, each with whether somebody has wished for it since it began to look.

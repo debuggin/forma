@@ -33,7 +33,7 @@ use files::Files;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
 use std::time::Instant;
 use store::Store;
 
@@ -67,8 +67,8 @@ struct Shared {
     files: Mutex<Files>,
     graph: RwLock<Arc<Graph>>,
     unread: Mutex<Unread>,
-    /// When the files were last looked at, by the beginning of it.
-    looked: Mutex<Option<Instant>>,
+    /// When the files were last looked at, by the beginning of it, and for which graph: another one can name more files.
+    looked: Mutex<Option<(Instant, Weak<Graph>)>>,
     /// Told whenever fewer units wait.
     read: Condvar,
 }
@@ -132,9 +132,9 @@ impl Facts {
     /// Of the function written in these lines of a file: who calls it, what it calls, how far a change reaches and what
     /// of that is not known. Of a type: who builds and names it, and where its fields are written and read. Nothing
     /// when no compiler has told of either there, but for why it could not. After that what is tied to it by name.
-    pub fn answer(&self, file: &Path, first: usize, last: usize) -> Option<String> {
+    pub fn answer(&self, file: &Path, first: usize, last: usize, since: Instant) -> Option<String> {
         let file = Self::real(file);
-        let mut out = self.by_calls(&file, first, last).unwrap_or_default();
+        let mut out = self.by_calls(&file, first, last, since).unwrap_or_default();
         if let (Some(names), Some(path)) = (self.known(), self.path(&file)) {
             out += &names.answer(&self.graph(), &path, first, last);
         }
@@ -143,10 +143,15 @@ impl Facts {
 
     /// Of each function written in these lines of these files who calls it, in one line that names so many of the callers;
     /// and before that what of all this is behind. The lines come with the name the text itself gives the function.
-    pub fn callers(&self, asked: &[Written], most: usize) -> (Option<String>, Vec<Option<String>>) {
+    pub fn callers(
+        &self,
+        asked: &[Written],
+        most: usize,
+        since: Instant,
+    ) -> (Option<String>, Vec<Option<String>>) {
         let files: Vec<PathBuf> = asked.iter().map(|one| Self::real(one.file)).collect();
         let languages: BTreeSet<Language> = files.iter().filter_map(|file| Language::of(file)).collect();
-        let behind = self.renew(&|language| languages.contains(&language));
+        let behind = self.renew(&|language| languages.contains(&language), since);
         let graph = self.graph();
         let told = files.iter().zip(asked).map(|(file, one)| {
             let state = self.path(file).and_then(|path| self.state(&path));
@@ -158,8 +163,8 @@ impl Facts {
     }
 
     /// Who uses what is made in these lines and known by a name, as a table or a setting.
-    pub fn answer_lines(&self, file: &Path, lines: &[usize]) -> Option<String> {
-        self.renew(&|_| false);
+    pub fn answer_lines(&self, file: &Path, lines: &[usize], since: Instant) -> Option<String> {
+        self.renew(&|_| false, since);
         let out = self.known()?.answer_lines(&self.graph(), &self.path(&Self::real(file))?, lines);
         (!out.is_empty()).then_some(out)
     }
@@ -178,8 +183,8 @@ impl Facts {
         file.canonicalize().map_or_else(|_| file.to_path_buf(), |real| trees::plain(&real))
     }
 
-    fn by_calls(&self, file: &Path, first: usize, last: usize) -> Option<String> {
-        let changed = self.renew(&|one| Some(one) == Language::of(file));
+    fn by_calls(&self, file: &Path, first: usize, last: usize, since: Instant) -> Option<String> {
+        let changed = self.renew(&|one| Some(one) == Language::of(file), since);
         let language = Language::of(file)?;
         if self.reader.is_some() && !self.readers.iter().any(|(known, _)| known.language == language) {
             return Some(format!(
@@ -210,7 +215,7 @@ impl Facts {
     /// Which functions, types and fields a diff in git's form has changed that are used where it has changed nothing. The
     /// diff has to lead to the files as they are now; `old` gives files as they were before.
     pub fn untouched(&self, diff: &str, old: &Old) -> String {
-        let unread = self.renew(&|_| true);
+        let unread = self.renew(&|_| true, Instant::now());
         let graph = self.graph();
         let changes = diff::changes(diff);
         let before = old(&changes.keys().collect::<Vec<_>>());
@@ -250,7 +255,7 @@ impl Facts {
     /// For each line of a file the name of the innermost function it stands in.
     pub fn functions_at(&self, file: &Path, lines: &[usize]) -> Vec<Option<String>> {
         let file = Self::real(file);
-        self.renew(&|language| Some(language) == Language::of(&file));
+        self.renew(&|language| Some(language) == Language::of(&file), Instant::now());
         let graph = self.graph();
         graph
             .functions_at(&file, lines)
@@ -261,9 +266,9 @@ impl Facts {
 
     /// Whether somebody has looked at the files since then and nothing is left to read.
     pub fn is_up_to_date(&self, since: Instant) -> bool {
-        let looked = *self.shared.looked.lock().unwrap_or_else(|broken| broken.into_inner());
+        let looked = self.shared.looked.lock().unwrap_or_else(|broken| broken.into_inner()).clone();
         let unread = self.shared.unread.lock().unwrap_or_else(|broken| broken.into_inner());
-        looked.is_some_and(|looked| looked >= since) && unread.waiting.is_empty()
+        looked.is_some_and(|(at, _)| at >= since) && unread.waiting.is_empty()
     }
 
     /// Reads what has changed, and what changes meanwhile, and returns when all is read. No answer waits for this.
@@ -271,7 +276,7 @@ impl Facts {
         let start = Instant::now();
         let mut ordered = BTreeSet::new();
         loop {
-            let (_, new) = self.look(&|_| false);
+            let (_, new) = self.look(&|_| false, Instant::now());
             // What is behind again in the state in which it was just read would be read for ever.
             if !new.is_empty() && new.iter().all(|one| ordered.contains(one)) {
                 tracing::error!("read twice in one state: {}", new[0].0);
@@ -302,25 +307,33 @@ impl Facts {
     }
 
     /// Has read anew what has changed, and says what of it is not read yet in the languages that are asked for. It waits
-    /// for nothing.
-    fn renew(&self, asked: &dyn Fn(Language) -> bool) -> Option<String> {
-        self.look(asked).0
+    /// for nothing. A question that began at `since` looks at the files once, however often it comes here.
+    fn renew(&self, asked: &dyn Fn(Language) -> bool, since: Instant) -> Option<String> {
+        self.look(asked, since).0
     }
 
     /// The same, with the units that are read from now on, each in its state.
-    fn look(&self, asked: &dyn Fn(Language) -> bool) -> (Option<String>, Vec<(String, String)>) {
+    fn look(
+        &self,
+        asked: &dyn Fn(Language) -> bool,
+        since: Instant,
+    ) -> (Option<String>, Vec<(String, String)>) {
         let shared = &self.shared;
         let (stale, held, mut unread) = loop {
             let graph = self.graph();
             let (stale, held) = {
                 let mut files = shared.files.lock().unwrap_or_else(|broken| broken.into_inner());
-                let last = self.names.as_ref().map(names::Watch::last).unwrap_or_default();
-                let start = Instant::now();
-                files.look(&shared.root, &self.built, &graph, last.files());
-                *shared.looked.lock().unwrap_or_else(|broken| broken.into_inner()) = Some(start);
-                if let Some(names) = &self.names {
-                    names.renew(&files);
+                let mut looked = shared.looked.lock().unwrap_or_else(|broken| broken.into_inner());
+                if looked.as_ref().is_none_or(|(at, of)| *at < since || of.as_ptr() != Arc::as_ptr(&graph)) {
+                    let last = self.names.as_ref().map(names::Watch::last).unwrap_or_default();
+                    let start = Instant::now();
+                    files.look(&shared.root, &self.built, &graph, last.files());
+                    *looked = Some((start, Arc::downgrade(&graph)));
+                    if let Some(names) = &self.names {
+                        names.renew(&files);
+                    }
                 }
+                drop(looked);
                 let readable = |(reader, commands): &(Reader, Option<Mutex<Commands>>)| {
                     let (language, reader) = (reader.language, reader.identity());
                     let commands = commands.as_ref().map(|commands| {

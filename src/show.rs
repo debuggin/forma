@@ -1,7 +1,7 @@
 //! Makes the answer: the hits as lines, each under its file and its function. A function that has them all, or few
 //! that have, comes whole.
 
-use crate::calls::{callers, calls, tied, until};
+use crate::calls::{callers, calls, tied};
 use crate::facts::Written;
 use crate::find::{Counted, Counts, Finder, Found, Place};
 use crate::holders::{Holder, at, known, language};
@@ -119,8 +119,8 @@ impl Question {
         let whole = whole(&shown, all);
         // Of a few hits it is worth to know who uses what is made there.
         let few = all && shown.iter().map(|file| file.found.hits).sum::<usize>() <= FEW;
-        let until = until();
-        let (behind, callers) = callers_of(&shown, &whole, until);
+        let since = Instant::now();
+        let (behind, callers) = callers_of(&shown, &whole, since);
         *out += &behind;
         // What is said of callers takes no room from the hits.
         let mut said = behind.len();
@@ -132,9 +132,9 @@ impl Question {
             } else {
                 let told =
                     |holder: &Holder| callers.get(&(at, holder.first, holder.last)).map(String::as_str);
-                let left = file.write(out, &whole, &told, &mut said, &mut room, until);
+                let left = file.write(out, &whole, &told, &mut said, &mut room, since);
                 if few {
-                    file.tied(out, &whole, until);
+                    file.tied(out, &whole, since);
                 }
                 left
             };
@@ -186,7 +186,7 @@ fn whole(files: &[Shown], all: bool) -> Vec<(usize, Holder)> {
 type Callers = HashMap<(usize, usize, usize), String>;
 
 /// Who calls the functions with hits that don't come whole, and before that what of it is not known yet.
-fn callers_of(files: &[Shown], whole: &[(usize, Holder)], until: Instant) -> (String, Callers) {
+fn callers_of(files: &[Shown], whole: &[(usize, Holder)], since: Instant) -> (String, Callers) {
     let mut keys = Vec::new();
     let mut asked = Vec::new();
     for (i, file) in files.iter().enumerate() {
@@ -211,19 +211,19 @@ fn callers_of(files: &[Shown], whole: &[(usize, Holder)], until: Instant) -> (St
         return Default::default();
     }
     let most = 2 - (asked.len().saturating_sub(1) / CALLERS).min(2);
-    let (behind, told) = callers(&asked, most, until);
+    let (behind, told) = callers(&asked, most, since);
     (behind, keys.into_iter().zip(told).filter_map(|(key, told)| Some((key, told?))).collect())
 }
 
 impl Shown {
     /// Who uses by name what is made in the lines with hits, for those that no whole function has told of.
-    fn tied(&self, out: &mut String, whole: &[(usize, Holder)], until: Instant) {
+    fn tied(&self, out: &mut String, whole: &[(usize, Holder)], since: Instant) {
         let hits = self.found.lines.iter().filter(|line| line.hit).map(|line| line.number);
         let told = |line: &usize| {
             at(&self.holders, *line).is_some_and(|holder| whole.iter().any(|(_, whole)| whole == holder))
         };
         let lines: Vec<usize> = hits.filter(|line| !told(line)).collect();
-        if let Some(tied) = (!lines.is_empty()).then(|| tied(&self.file, &lines, until)).flatten() {
+        if let Some(tied) = (!lines.is_empty()).then(|| tied(&self.file, &lines, since)).flatten() {
             writeln!(out, "{}", tied.trim_end()).unwrap();
         }
     }
@@ -237,7 +237,7 @@ impl Shown {
         told: &dyn Fn(&Holder) -> Option<&'a str>,
         said: &mut usize,
         room: &mut usize,
-        until: Instant,
+        since: Instant,
     ) -> usize {
         writeln!(out, "{}", self.path).unwrap();
         if self.found.binary {
@@ -283,7 +283,7 @@ impl Shown {
                     let at = hit.map_or(0, |l| l.at);
                     writeln!(out, "{number}{sign}{}", cut(text[number - 1], at)).unwrap();
                 }
-                if let Some(calls) = calls(&self.file, holder.first, holder.last, until) {
+                if let Some(calls) = calls(&self.file, holder.first, holder.last, since) {
                     writeln!(out, "{}", calls.trim_end()).unwrap();
                 }
                 done = holder.last;

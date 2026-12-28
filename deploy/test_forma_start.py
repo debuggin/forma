@@ -22,6 +22,21 @@ import forma_start
 
 
 class Settings(unittest.TestCase):
+    def test_windowsapps_can_hold_python_or_the_store_redirector(self):
+        python = self.folder / "WindowsApps" / "python"
+        python.parent.mkdir()
+        python.write_text('#!/bin/sh\necho ran >> "$MARK"\necho 51000000\n', "utf-8")
+        python.chmod(0o755)
+        marker = self.folder / "ran"
+        script = Path(__file__).with_name("python.sh").resolve().as_posix()
+        for target, works in (("AppInstallerPythonRedirector.exe", False), ("python3.13.exe", True)):
+            with self.subTest(target=target):
+                env = dict(os.environ, PYTHON=python.as_posix(), MARK=marker.as_posix(), TARGET=target)
+                check = 'readlink() { echo "/Program Files/WindowsApps/$TARGET"; }; . "$1"'
+                run = subprocess.run(["sh", "-c", check, "test", script], env=env, capture_output=True)
+                self.assertEqual(marker.exists(), works)
+                self.assertEqual(run.returncode == 0, works, run.stderr)
+
     def test_an_absent_or_old_python_has_an_install_command(self):
         script = Path(__file__).with_name("build.sh")
         for present in (False, True):

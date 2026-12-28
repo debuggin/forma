@@ -2,8 +2,15 @@
 export PYTHONUTF8=1
 best=0
 try_python() {
-  case "$1" in */WindowsApps/python*|'') return ;; esac
-  [ -x "$1" ] || return 0
+  [ -x "$1" ] && [ -s "$1" ] || return 0
+  # Git Bash sees both Store Python and the installer shortcut as links.
+  # Identify the shortcut without executing it, even for an explicit PYTHON.
+  case "$1" in
+    *[Ww]indows[Aa]pps*)
+      target=$(readlink "$1" 2>/dev/null) || { [ ! -L "$1" ] || return 0; }
+      case "$target" in *AppInstallerPythonRedirector.exe) return 0 ;; esac
+      ;;
+  esac
   version=$("$1" -c 'import sys, tomllib; print(sys.hexversion if sys.version_info >= (3, 11) else 0)' 2>/dev/null) || return 0
   if [ "$version" -gt "$best" ]; then
     best=$version

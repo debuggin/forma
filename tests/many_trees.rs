@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 const TREES: usize = 6;
 const UNITS: usize = 10;
 const AT_ONCE: usize = 4;
-const PATIENCE: Duration = Duration::from_secs(1);
 
 fn main() {
     let words: Vec<String> = std::env::args().collect();
@@ -32,7 +31,7 @@ fn main() {
         ("what_one_tree_has_read_serves_all_others_later", later),
         ("all_trees_can_be_opened_at_the_same_time", all_opened),
         ("what_a_build_changes_is_read_while_the_server_runs", built),
-        ("a_question_waits_once_however_many_functions_it_shows", patient),
+        ("no_answer_waits_for_a_reading", patient),
     ] {
         // As cargo's own tests are told and chosen.
         let chosen = words.get(1).filter(|word| !word.starts_with('-'));
@@ -146,7 +145,6 @@ impl World {
             names: None,
             places: Places::new(AT_ONCE),
             folders: Vec::new(),
-            patience: PATIENCE,
         })
         .unwrap()
     }
@@ -157,9 +155,7 @@ impl World {
             let file = self.tree(tree).join("a.h");
             let facts = trees.of(&file).unwrap().unwrap();
             until(|| {
-                facts
-                    .answer(&file, 1, 2, trees.until())
-                    .is_some_and(|told| told.starts_with(&format!("called by {UNITS}:")))
+                facts.answer(&file, 1, 2).is_some_and(|told| told.starts_with(&format!("called by {UNITS}:")))
             });
             facts
         });
@@ -167,7 +163,7 @@ impl World {
     }
 
     /// Changes the header in every tree and asks in all of them at the same time. Returns the most readers seen.
-    fn change_all(&self, trees: &Trees, facts: &[Arc<Facts>], text: &dyn Fn(usize) -> String) -> usize {
+    fn change_all(&self, facts: &[Arc<Facts>], text: &dyn Fn(usize) -> String) -> usize {
         for tree in 0..TREES {
             std::fs::write(self.tree(tree).join("a.h"), text(tree)).unwrap();
         }
@@ -182,9 +178,7 @@ impl World {
                     scope.spawn(move || {
                         start.wait();
                         until(|| {
-                            facts
-                                .answer(&file, 1, 2, trees.until())
-                                .is_some_and(|told| !told.contains("not read yet"))
+                            facts.answer(&file, 1, 2).is_some_and(|told| !told.contains("not read yet"))
                         });
                     })
                 })
@@ -217,7 +211,7 @@ fn counted() {
     let world = World::new();
     let trees = world.trees();
     let facts = world.all_read(&trees);
-    let most = world.change_all(&trees, &facts, &|tree| format!("int base() {{ // {tree}\n}}\n"));
+    let most = world.change_all(&facts, &|tree| format!("int base() {{ // {tree}\n}}\n"));
     assert!(most <= AT_ONCE, "{most} readers ran at once, {AT_ONCE} may");
     assert_eq!(world.read("int base() { // 3\n}\n"), UNITS);
 }
@@ -227,7 +221,7 @@ fn once() {
     let trees = world.trees();
     let facts = world.all_read(&trees);
     let same = "int base() { // the same everywhere\n}\n";
-    world.change_all(&trees, &facts, &|_| same.to_string());
+    world.change_all(&facts, &|_| same.to_string());
     let read = world.read(same);
     assert_eq!(read, UNITS, "{UNITS} units in {TREES} trees with the same content were read {read} times");
 }
@@ -244,9 +238,7 @@ fn later() {
     let change = |tree: usize, text: &str| {
         let file = world.tree(tree).join("a.h");
         std::fs::write(&file, text).unwrap();
-        until(|| {
-            facts[tree].answer(&file, 1, 2, trees.until()).is_some_and(|told| !told.contains("not read yet"))
-        });
+        until(|| facts[tree].answer(&file, 1, 2).is_some_and(|told| !told.contains("not read yet")));
     };
     change(1, text);
     assert_eq!(world.read(text), UNITS);
@@ -266,7 +258,7 @@ fn later() {
     let trees = world.trees();
     let facts = trees.of(&new).unwrap().unwrap();
     until(|| {
-        let told = facts.answer(&new.join("a.h"), 1, 2, trees.until()).unwrap_or_default();
+        let told = facts.answer(&new.join("a.h"), 1, 2).unwrap_or_default();
         told.starts_with(&format!("called by {UNITS}:"))
     });
     assert_eq!((world.read(text), world.read(&was)), (UNITS, read_was), "it was read again");
@@ -303,7 +295,7 @@ fn built() {
     let calls = |tree: usize, callers: usize| {
         let (file, end) = (world.tree(tree).join("a.h"), Instant::now() + Duration::from_secs(15));
         loop {
-            let told = facts[tree].answer(&file, 1, 2, trees.until()).unwrap_or_default();
+            let told = facts[tree].answer(&file, 1, 2).unwrap_or_default();
             if told.starts_with(&format!("called by {callers}:")) {
                 return;
             }
@@ -326,7 +318,7 @@ fn built() {
     let before = (read("3.cpp"), read("4.cpp"));
     change(&|all| all[3]["command"] = "cc -DMORE 3.cpp".into());
     until(|| {
-        facts[0].answer(&world.tree(0).join("a.h"), 1, 2, trees.until());
+        facts[0].answer(&world.tree(0).join("a.h"), 1, 2);
         read("3.cpp") > before.0
     });
     assert_eq!((read("3.cpp"), read("4.cpp")), (before.0 + 1, before.1), "only the one with another command");
@@ -345,25 +337,25 @@ fn patient() {
     let world = World::new();
     assert!(TREES_KEPT.set(Projects { open: vec![world.trees()], ..Projects::default() }).is_ok());
     world.all_read(&TREES_KEPT.get().unwrap().open[0]);
+    // Whatever is read from now on takes twenty seconds.
     std::fs::write(world.folder.join("slow"), "").unwrap();
-    let header = "int base() {\n}\n\nint more() {\n}\n\nint last() {\n}\n";
-    std::fs::write(world.tree(0).join("a.h"), header).unwrap();
-    let args = serde_json::json!({ "pattern": "^int", "path": [world.tree(0).join("a.h")] });
+    std::fs::write(world.tree(0).join("a.h"), "int base() { // changed\n}\n").unwrap();
+    let args = serde_json::json!({ "pattern": "changed", "path": [world.tree(0).join("a.h")] });
     let start = Instant::now();
     let told = forma::tools::call("grep", args.as_object().unwrap(), &AtomicBool::new(false)).unwrap();
     let took = start.elapsed();
-    assert_eq!(told.matches("not read yet").count(), 3, "{told}");
-    assert!(
-        took >= PATIENCE && took < 2 * PATIENCE,
-        "it took {took:.1?}, and a question may wait {PATIENCE:.1?}"
-    );
+    assert!(took < Duration::from_secs(5), "it took {took:.1?}");
+    assert!(told.contains("1:int base() { // changed\n"), "the hits are those of the disk: {told}");
+    let behind =
+        format!("not read yet: {UNITS} sources whose files, commands or reader have changed (a.h)\n");
+    assert!(told.contains(&format!("{behind}without that, called by {UNITS}:")), "{told}");
 }
 
 fn serve(folder: &Path) {
     let world = World { folder: folder.to_path_buf(), _kept: None };
     let trees = world.trees();
     let file = world.tree(0).join("a.h");
-    trees.of(&file).unwrap().unwrap().answer(&file, 1, 2, trees.until());
+    trees.of(&file).unwrap().unwrap().answer(&file, 1, 2);
     std::thread::sleep(Duration::from_secs(60));
 }
 

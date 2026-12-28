@@ -26,7 +26,7 @@ type Readings = HashMap<(String, String), Arc<Reading>>;
 #[derive(Default)]
 pub(super) struct Reading {
     has_ended: AtomicBool,
-    /// An answer waits for it, be it in another tree.
+    /// Somebody has changed a file it reads, be it in another tree.
     urgent: AtomicBool,
 }
 
@@ -59,7 +59,7 @@ impl Places {
         self.all
     }
 
-    /// A place, if one is free. What nobody waits for leaves a quarter of them to the others. While memory is short one
+    /// A place, if one is free. What nobody has just changed leaves a quarter of them to the others. While memory is short one
     /// program reads at a time.
     pub(super) fn take(&self, first: bool) -> Option<Place> {
         let taken = self.taken.load(Ordering::Relaxed) as u64;

@@ -74,9 +74,7 @@ fn asked(facts: &Facts, file: &Path) -> String {
     // What is gone is forgotten by a thread of its own.
     let mut last = String::new();
     for _ in 0..40 {
-        last = facts
-            .answer(file, 1, 2, std::time::Instant::now() + std::time::Duration::from_secs(20))
-            .unwrap_or_default();
+        last = facts.answer(file, 1, 2).unwrap_or_default();
         if !last.contains("not read yet") {
             break;
         }

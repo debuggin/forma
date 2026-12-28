@@ -1,43 +1,65 @@
 //! Who calls a function and what it calls, as the compilers know it. This is the one place where it comes into an
 //! answer.
 
-use crate::facts::Projects;
+use crate::facts::{Facts, Projects};
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
-use std::time::Instant;
+use std::sync::mpsc::channel;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Set once at the start, when facts are kept.
 pub static TREES: OnceLock<Projects> = OnceLock::new();
 
+/// The facts on a tree are loaded when it is first asked about, which can take some seconds. A question waits this long
+/// for it.
+const LOADING: Duration = Duration::from_millis(500);
+
+/// The facts on the tree a file is in, once they are loaded. None when it is in no tree that facts are kept of.
+fn facts(projects: &'static Projects, file: &Path, until: Instant) -> Result<Option<Arc<Facts>>> {
+    let Some(loaded) = projects.loaded(file) else { return Ok(None) };
+    if loaded.is_some() {
+        return Ok(loaded);
+    }
+    let (done, facts) = channel();
+    let file = file.to_path_buf();
+    std::thread::spawn(move || {
+        // Nobody may wait any more.
+        let _ = done.send(projects.of(&file));
+    });
+    let left = until.saturating_duration_since(Instant::now());
+    facts
+        .recv_timeout(left)
+        .unwrap_or_else(|_| bail!("what is known of this tree is being loaded, ask again soon"))
+}
+
 /// The lines on the callers and callees of the function that stands in these lines of a file, or nothing when no
-/// compiler has told of it. `until` is when the question stops to wait for what has changed.
+/// compiler has told of it. `until` is when the question stops to wait for a tree that is being loaded.
 pub fn calls(file: &Path, first: usize, last: usize, until: Instant) -> Option<String> {
     let projects = TREES.get()?;
-    match projects.of(file) {
-        Ok(Some(facts)) => facts.answer(file, first, last, until),
+    match facts(projects, file, until) {
+        Ok(Some(facts)) => facts.answer(file, first, last),
         Ok(None) if projects.broken.is_empty() => None,
         Ok(None) => Some(format!("callers and callees are not known: {}\n", projects.broken.join("; "))),
-        Err(error) => Some(format!("callers and callees are not known: {error:#}")),
+        Err(error) => Some(format!("callers and callees are not known: {error:#}\n")),
     }
 }
 
 /// Who uses what is made in these lines of a file and known by a name, as a table or a setting.
 pub fn tied(file: &Path, lines: &[usize], until: Instant) -> Option<String> {
-    TREES.get()?.of(file).ok()??.answer_lines(file, lines, until)
+    facts(TREES.get()?, file, until).ok()??.answer_lines(file, lines)
 }
 
-/// Until when a question that begins now waits for what has changed.
+/// Until when a question that begins now waits for a tree that is being loaded.
 pub fn until() -> Instant {
-    TREES.get().map_or_else(Instant::now, Projects::until)
+    Instant::now() + LOADING
 }
 
 /// What was changed in the tree this path is in since a commit, and is used where nothing was changed.
 pub fn check(path: &Path, since: &str) -> Result<String> {
-    let until = until();
     let projects = TREES.get().context("no facts are kept here")?;
     let facts = projects.of(path)?.with_context(|| {
         let broken: String = projects.broken.iter().map(|one| format!("; {one}")).collect();
@@ -55,7 +77,7 @@ pub fn check(path: &Path, since: &str) -> Result<String> {
         bail!("{} is left out by git, which keeps nothing to compare it with", root.display());
     }
     let old = |files: &[&String]| contents(root, since, files).unwrap_or_default();
-    Ok(facts.untouched(&String::from_utf8_lossy(&told), &old, until))
+    Ok(facts.untouched(&String::from_utf8_lossy(&told), &old))
 }
 
 /// Files as they were at a commit; one that was not there is left out.

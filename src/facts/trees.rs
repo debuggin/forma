@@ -8,7 +8,6 @@ use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
 
 /// The tree that was built, by whose compile databases all others are read, and the folder the facts are kept in.
 pub struct Base {
@@ -21,8 +20,6 @@ pub struct Base {
     pub places: Places,
     /// Folders beside it whose code needs no build, as scripts: in git or not, and also where git ignores them.
     pub folders: Vec<PathBuf>,
-    /// A question waits this long at most for what has changed.
-    pub patience: Duration,
 }
 
 /// The file with the facts on a repository, for all its trees. Once each tree had one of its own.
@@ -62,9 +59,9 @@ impl Projects {
         self.open.iter().find_map(|trees| trees.of(file).transpose()).transpose()
     }
 
-    /// Until when a question that begins now waits for what has changed. It is the same for all of them.
-    pub fn until(&self) -> Instant {
-        self.open.first().map_or_else(Instant::now, Trees::until)
+    /// The same, but it waits for nothing: nothing within when the facts are not loaded yet.
+    pub fn loaded(&self, file: &Path) -> Option<Option<Arc<Facts>>> {
+        self.open.iter().find_map(|trees| trees.loaded(file))
     }
 }
 
@@ -102,15 +99,27 @@ impl Trees {
         Ok(trees)
     }
 
-    /// Until when a question that begins now waits for what has changed.
-    pub fn until(&self) -> Instant {
-        Instant::now() + self.base.patience
-    }
-
     /// The facts on the tree or named folder a file is in. None when it is in none of them.
     pub fn of(&self, file: &Path) -> Result<Option<Arc<Facts>>> {
+        let Some((home, root, tree)) = self.tree(file) else { return Ok(None) };
+        let mut facts = lock(&tree);
+        if facts.is_none() {
+            *facts = Some(Arc::new(self.begin(home, &root)?));
+        }
+        Ok(facts.clone())
+    }
+
+    /// The same without waiting: nothing within when they are not loaded yet.
+    fn loaded(&self, file: &Path) -> Option<Option<Arc<Facts>>> {
+        let (_, _, tree) = self.tree(file)?;
+        // Whoever holds it is loading them.
+        Some(tree.try_lock().ok().and_then(|facts| facts.clone()))
+    }
+
+    /// The tree a file is in, and the folder of the settings it belongs to.
+    fn tree(&self, file: &Path) -> Option<(&Home, PathBuf, Arc<Tree>)> {
         let there = file.ancestors().find_map(|part| part.canonicalize().ok()).map(|part| plain(&part));
-        let Some(there) = there else { return Ok(None) };
+        let there = there?;
         let tree = there.ancestors().find(|folder| folder.join(".git").exists());
         let within = self.homes.iter().filter(|home| there.starts_with(&home.root));
         let nearest = within.max_by_key(|home| home.root.components().count());
@@ -118,12 +127,11 @@ impl Trees {
         let nearest =
             nearest.filter(|home| tree.is_none_or(|tree| tree == home.root || !tree.starts_with(&home.root)));
         let root = nearest.map(|home| home.root.as_path()).or(tree);
-        let Some(root) = root.map(Path::to_path_buf) else { return Ok(None) };
+        let root = root.map(Path::to_path_buf)?;
         let home = nearest.or_else(|| {
             let own = repository(&root)?;
             self.homes.iter().find(|home| home.repository.as_ref() == Some(&own))
-        });
-        let Some(home) = home else { return Ok(None) };
+        })?;
         let is_there = |root: &PathBuf| {
             root.exists() && (self.homes.iter().any(|home| home.root == *root) || root.join(".git").exists())
         };
@@ -133,11 +141,7 @@ impl Trees {
             open.retain(|root, _| is_there(root));
             open.entry(root.clone()).or_default().clone()
         };
-        let mut facts = lock(&tree);
-        if facts.is_none() {
-            *facts = Some(Arc::new(self.begin(home, &root)?));
-        }
-        Ok(facts.clone())
+        Some((home, root, tree))
     }
 
     fn begin(&self, home: &Home, root: &Path) -> Result<Facts> {

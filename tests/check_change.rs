@@ -9,7 +9,6 @@ use forma::tools::{call, tools};
 use serde_json::json;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
 
 #[test]
 fn a_change_names_the_caller_it_did_not_touch() {
@@ -78,7 +77,6 @@ fn a_change_names_the_caller_it_did_not_touch() {
         names: None,
         places: Places::new(1),
         folders: folders.clone(),
-        patience: Duration::from_secs(20),
     };
     assert!(!tools().iter().any(|tool| tool.name == "check_change"), "without facts there is no such tool");
     assert!(TREES.set(Projects { open: vec![Trees::new(base).unwrap()], ..Projects::default() }).is_ok());
@@ -88,7 +86,15 @@ fn a_change_names_the_caller_it_did_not_touch() {
             .map_err(|error| format!("{error:#}"))
     };
     // The facts are of the edited file, so before the edit it is one that has changed; the reader that would read it is not there.
-    let before = ask(json!({ "path": root })).unwrap();
+    let mut before = ask(json!({ "path": root })).unwrap();
+    for _ in 0..100 {
+        if before.starts_with("not read as it is now") {
+            break;
+        }
+        assert!(before.starts_with("not read yet: 1 source"), "{before}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        before = ask(json!({ "path": root })).unwrap();
+    }
     assert!(before.starts_with("not read as it is now: a.cpp: starting none: "), "{before}");
     assert!(before.contains("\nwithout that, changed: 0 functions, types and fields; 0 of them"), "{before}");
     std::fs::write(root.join("a.cpp"), edited).unwrap();

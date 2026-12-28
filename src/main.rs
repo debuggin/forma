@@ -23,7 +23,6 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tracing::{Level, info};
@@ -39,9 +38,6 @@ const LISTEN: &str = "127.0.0.1:8771";
 /// the server only searches. With it goes a folder for the facts.
 const PROJECTS_VAR: &str = "FORMA_PROJECTS";
 const STORES_VAR: &str = "FORMA_STORES";
-
-/// An agent waits this long at most for what has changed; its own program gives up after a minute.
-const PATIENCE: Duration = Duration::from_secs(20);
 
 /// The projects these settings name. One that cannot be opened holds up no other.
 fn projects() -> Result<Projects> {
@@ -90,7 +86,7 @@ fn open(file: &Path, stores: &Path, places: &Places) -> Result<Trees> {
     let (readers, names) = readers_of(readers)?;
     let folder = stores.join(file.file_stem().context("it has no name")?);
     std::fs::create_dir_all(&folder)?;
-    Trees::new(Base { root, folder, readers, names, places: places.clone(), folders, patience: PATIENCE })
+    Trees::new(Base { root, folder, readers, names, places: places.clone(), folders })
 }
 
 /// The readers of the languages, and the one for names with its file.

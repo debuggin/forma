@@ -14,8 +14,6 @@ use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-const PATIENCE: Duration = Duration::from_secs(20);
-
 const HOST: &str = "int ring() {\n    return 1;\n}\nint hum() {\n    return 2;\n}\nvoid start() {\n    \
                     set(\"ring\", ring);\n    exec(\"UPDATE bells SET rung = 1\");\n}\n";
 const SQL: &str = "CREATE TABLE bells (\n    rung INTEGER\n);\n";
@@ -42,6 +40,7 @@ fn main() {
     let tree = Tree::new();
     tree.tells(&tree.root, HOST, "ring");
     assert!(TREES.set(Projects { open: vec![tree.trees()], ..Projects::default() }).is_ok());
+    assert!(TREES.get().unwrap().of(&tree.root).unwrap().is_some());
     nobody_waits_for_the_first_reading(&tree);
     a_function_is_told_with_who_uses_it_by_name(&tree);
     a_function_is_told_with_what_it_uses_by_name(&tree);
@@ -138,7 +137,6 @@ impl Tree {
             names,
             places: Places::new(1),
             folders: Vec::new(),
-            patience: PATIENCE,
         })
         .unwrap()
     }
@@ -241,7 +239,7 @@ fn another_tree_begins_with_the_reading_of_the_first(tree: &Tree) {
     let other = tree.root.with_file_name("other");
     tree.git(&["worktree", "add", "-q", "--detach", other.to_str().unwrap()]);
     let runs = tree.runs();
-    let answer = ask(&other);
+    let answer = tree.until(|| ask(&other), |answer| !answer.contains("is being loaded"));
     assert!(answer.contains("by name, Lua bell.ring: used in 1 file:\n day.lua:1\n"), "{answer}");
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(tree.runs(), runs, "nothing is other there, so nothing is read");

@@ -56,7 +56,7 @@ pub(super) struct Stale {
     /// same, what could not be read is not tried again.
     pub state: String,
     pub is_gone: bool,
-    /// The answer waits for this one.
+    /// It is read before the others.
     pub first: bool,
     /// Which reader is to read it, by its identity.
     pub reader: String,
@@ -265,8 +265,8 @@ impl Files {
     }
 
     /// The units that have to be read anew. One unit of each changed file goes first: the file itself when it is one, or
-    /// else the one that reads the fewest files. No answer waits for those that were never read, or by another reader:
-    /// there can be thousands of them. Only one whose file came in just now goes first too.
+    /// else the one that reads the fewest files. Those that were never read, or by another reader, come after them: there
+    /// can be thousands. Only one whose file came in just now goes first too.
     pub fn stale(&self, graph: &Graph, languages: &[Readable]) -> Vec<Stale> {
         let mut stale: HashMap<&str, Changed> = HashMap::new();
         let known: HashMap<&str, &str> =
@@ -315,7 +315,7 @@ impl Files {
             let state = self.now.get(file).map_or("", |stamp| stamp.sha256.as_str());
             let other = reads.iter().filter(|(sha256, _)| sha256 != state).flat_map(|(_, units)| units);
             let old: Vec<&super::graph::Unit> = other.map(|unit| &graph.units[*unit as usize]).collect();
-            // Once anyone has read the file as it is now, its own functions are known and nobody waits any more.
+            // Once anyone has read the file as it is now, its own functions are known and there is no hurry any more.
             let is_known = reads.iter().any(|(sha256, _)| sha256 == state);
             let own = old.iter().find(|unit| unit.path == *file);
             let first = own.or_else(|| old.iter().min_by_key(|unit| unit.reads)).filter(|_| !is_known);
@@ -439,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_waits_until_one_unit_has_read_what_changed_and_no_longer() {
+    fn one_unit_that_reads_what_changed_goes_first() {
         let folder = tempfile::tempdir().unwrap();
         let mut store = crate::facts::store::Store::open(&folder.path().join("facts.db")).unwrap();
         let unit = |name: &str, state: &str| format!("H\ta.h\t{state}\nH\t{name}\tsame\nZ\t{name}\twhole\n");
@@ -456,13 +456,13 @@ mod tests {
             files.now.insert(name.into(), stamp("same"));
             store.take(unit(name, "old").as_bytes()).unwrap();
         }
-        let mut waits = || {
+        let mut first = || {
             let stale = files.stale(&Graph::load(&store, folder.path(), folder.path()).unwrap(), &[]);
             let answer = (stale.len(), stale.iter().filter(|unit| unit.first).count());
             store.take(unit(["c.cpp", "b.cpp", "a.cpp"][3 - stale.len()], "new").as_bytes()).unwrap();
             answer
         };
-        assert_eq!([waits(), waits(), waits()], [(3, 1), (2, 0), (1, 0)]);
+        assert_eq!([first(), first(), first()], [(3, 1), (2, 0), (1, 0)]);
     }
 
     #[test]

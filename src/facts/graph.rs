@@ -7,6 +7,7 @@ use anyhow::Result;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub(super) const NONE: u32 = u32::MAX;
 
@@ -520,14 +521,22 @@ impl Graph {
         let mut known: HashMap<String, u32> =
             (0..).zip(&self.files).map(|(id, path)| (path.clone(), id)).collect();
         let mut unseen = Vec::new();
-        for entry in ignore::WalkBuilder::new(&self.root).hidden(false).build().flatten() {
-            let path = entry.path();
+        let paths = Mutex::new(Vec::new());
+        ignore::WalkBuilder::new(&self.root).hidden(false).threads(8).build_parallel().run(|| {
+            Box::new(|entry| {
+                if let Ok(entry) = entry
+                    && (Language::is_script(entry.path()) || Language::of(entry.path()).is_some())
+                {
+                    paths.lock().unwrap_or_else(|broken| broken.into_inner()).push(entry.into_path());
+                }
+                ignore::WalkState::Continue
+            })
+        });
+        let mut paths = paths.into_inner().unwrap_or_else(|broken| broken.into_inner());
+        paths.sort_unstable();
+        for path in &paths {
             let is_script = Language::is_script(path);
-            let Some(relative) =
-                path.strip_prefix(&self.root).ok().filter(|_| is_script || Language::of(path).is_some())
-            else {
-                continue;
-            };
+            let Ok(relative) = path.strip_prefix(&self.root) else { continue };
             let relative = relative.to_string_lossy().replace('\\', "/");
             let language = Language::of(path).map(|_| match whole.get(&relative) {
                 None => Some(Why::NoReader),
@@ -548,7 +557,7 @@ impl Graph {
                 self.files.push(relative);
                 next
             });
-            unseen.extend(whys.into_iter().map(|why| (file, why, entry.path().to_path_buf())));
+            unseen.extend(whys.into_iter().map(|why| (file, why, path)));
         }
         let read = unseen.into_par_iter().filter_map(|(file, why, path)| {
             let text = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();

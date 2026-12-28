@@ -220,7 +220,7 @@ If Forma doesn't know something, it says so on a line of its own:
 |---|---|
 | `not settled` | This code might refer to the function or type, but no compiler can tell |
 | `not seen` | This code is not part of any build, or is in lines that this build leaves out |
-| `not read yet` | A file has changed and Forma is still reading it; ask again in a moment |
+| `not read yet` | A file has changed and Forma is still reading it; what follows is from before the change |
 | `not looked at` | Another program has the file locked, so Forma uses what it last knew about that file |
 | `not read as it is now` | The reader failed on this part of the code, for the reason given, such as a missing `Cargo.lock`. The rest was read normally |
 | `with errors for the compiler` | A changed file doesn't compile right now, so Forma can't tell what the change added |
@@ -228,7 +228,8 @@ If Forma doesn't know something, it says so on a line of its own:
 If some of the code hasn't been read in its current state, that warning comes first, and what Forma does know follows
 after the words `without that,`.
 
-When you search, Forma first re-reads any files that have changed. Halfway through a change, when much of the code
+No answer waits for a reader. When files have changed, Forma re-reads them in the background and answers from what it knew
+before, though the hits always come from the files as they are now. Halfway through a change, when much of the code
 doesn't compile, it falls back on what it learned the last time it did. That way, `check_change` still lists the callers
 of `price` after you add a parameter, delete the function or remove the whole file. Such results are marked `as it was`,
 meaning either before the change or when the code was last read. Code that has never compiled since Forma first read it

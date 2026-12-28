@@ -2,7 +2,7 @@
 
 A reader is a program that extracts facts from the code of one language. It uses that language's own compiler where
 there is one, finds out who calls whom, and writes the result in the line format described in [FORMAT.md](FORMAT.md).
-When a query comes in, the server runs the readers on whatever has changed. If a language has no reader, answers say
+When a query comes in, the server runs the readers on whatever has changed, and answers without waiting for them. If a language has no reader, answers say
 that its callers are not known, and the other languages work as usual.
 
 | Folder | Language | One unit is | Source of its facts | Needed to build it | Needed to run it |
@@ -46,8 +46,8 @@ describes the rest of that file. A language that isn't listed is not read. This 
 - `file` applies only to `names` and is the path of its names file within the working tree. If git ignores that file,
   the copy in the tree named by `built` applies to all worktrees.
 
-Answers never wait for the `names` reader. They use its last results and say what has changed since, while a new run
-proceeds in the background.
+Answers never wait for a reader. They use its last results and say what has changed since, while a new run proceeds in the
+background.
 
 No reader fetches anything from the network.
 

@@ -161,7 +161,7 @@ impl Readers {
                     Err(error) => give_up(shared, &one.units, &error),
                 }
             }
-            // The graph is made anew when an answer waits for it, when nothing is left, and now and then between.
+            // The graph is made anew when somebody has asked for one of them, when nothing is left, and now and then between.
             let last = open.is_empty() && running.is_empty() && elsewhere.is_empty();
             if read.is_empty() || !last && !read.iter().any(|unit| unit.first) && shown.elapsed() < SHOWN {
                 continue;
@@ -176,7 +176,6 @@ impl Readers {
                         unread.waiting.remove(&unit.unit);
                         unread.failed.retain(|one| one.unit != unit.unit);
                     }
-                    shared.read.notify_all();
                 }
                 Err(error) => failed(shared, &read.iter().collect::<Vec<_>>(), &error),
             }
@@ -277,5 +276,4 @@ fn failed(shared: &Shared, units: &[&Stale], error: &anyhow::Error) {
         let why = format!("{error:#}").lines().next().unwrap_or_default().to_string();
         unread.failed.push(Failed { unit: unit.unit.clone(), state: unit.state.clone(), why });
     }
-    shared.read.notify_all();
 }

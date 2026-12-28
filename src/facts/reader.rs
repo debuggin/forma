@@ -43,6 +43,7 @@ struct Running {
     taken: u64,
     units: Vec<Open>,
     yielded: bool,
+    includes: usize,
     /// It gives way to the work of others, for nobody waits for it.
     is_low: bool,
     _place: Place,
@@ -54,44 +55,71 @@ struct Open {
     _ours: Option<Ours>,
 }
 
-/// Sources that include a common header can share the reader's file cache and dictionary of
-/// pieces. The spelling only decides who runs together. Clang resolves every include in its
-/// own command and reports the actual file and state, even when the spelling is the same.
-fn cpp_batches(root: &Path, open: &[Stale]) -> HashMap<String, usize> {
-    if open.iter().filter(|unit| unit.language == Language::Cpp).nth(1).is_none() {
+/// A spelling is only a hint for scheduling. Clang resolves the real includes in each unit's own command.
+fn includes(file: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(file) else { return Vec::new() };
+    text.lines().filter_map(|line| {
+        let name = line.trim_start().strip_prefix("#include")?.trim_start();
+        let end = match name.as_bytes().first()? {
+            b'"' => '"',
+            b'<' => '>',
+            _ => return None,
+        };
+        Some(name[1..].split_once(end)?.0.to_owned())
+    }).collect()
+}
+
+/// Count distinct includes, including those reached through project headers. One common
+/// include must not join a whole tree. Start with the broadest source and keep neighbours
+/// with a similar working set and a direct include in common in the same reader.
+fn cpp_batches(shared: &Shared, open: &[Stale], places: usize) -> HashMap<String, (usize, usize)> {
+    let sources: Vec<_> = open.iter().filter(|one| one.language == Language::Cpp).collect();
+    if sources.len() < 2 {
         return HashMap::new();
     }
-    let mut headers = HashMap::new();
-    let mut batch = HashMap::new();
-    let mut parent: Vec<_> = (0..open.len()).collect();
-    let group = |mut i: usize, parent: &[usize]| {
-        while parent[i] != i {
-            i = parent[i];
+    let mut headers: HashMap<String, Vec<String>> = HashMap::new();
+    for file in shared.files.lock().unwrap_or_else(|broken| broken.into_inner()).names() {
+        if Language::of(Path::new(file)) == Some(Language::Cpp) {
+            headers.entry(file.rsplit('/').next().unwrap_or(file).to_string()).or_default().push(file.into());
         }
-        i
-    };
-    for (i, unit) in open.iter().enumerate().filter(|(_, one)| one.language == Language::Cpp) {
-        batch.insert(unit.unit.clone(), i);
-        let Ok(source) = std::fs::read_to_string(root.join(&unit.unit)) else { continue };
-        for line in source.lines() {
-            let Some(name) = line.trim_start().strip_prefix("#include") else { continue };
-            let name = name.trim_start();
-            let end = match name.as_bytes().first() {
-                Some(b'"') => '"',
-                Some(b'<') => '>',
-                _ => continue,
-            };
-            if let Some((name, _)) = name[1..].split_once(end) {
-                let other = *headers.entry((end, name.to_string())).or_insert(i);
-                let (a, b) = (group(i, &parent), group(other, &parent));
-                parent[a.max(b)] = a.min(b);
+    }
+    let mut known = HashMap::new();
+    let mut sizes = Vec::new();
+    for unit in sources {
+        let direct = includes(&shared.root.join(&unit.unit));
+        let mut seen = HashSet::new();
+        let mut next = direct.clone();
+        while let Some(name) = next.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let leaf = name.rsplit('/').next().unwrap_or(&name);
+            for file in headers.get(leaf).into_iter().flatten().filter(|f| f.ends_with(&name)) {
+                let more = known.entry(file).or_insert_with(|| includes(&shared.root.join(file)));
+                next.extend(more.iter().cloned());
             }
         }
+        sizes.push((seen.len(), &unit.unit, direct));
     }
-    for i in batch.values_mut() {
-        *i = group(*i, &parent);
+    sizes.sort_by_key(|s| std::cmp::Reverse(s.0));
+    let share = sizes.len().div_ceil(places).max(16);
+    let mut batches = HashMap::new();
+    let mut group = 0;
+    while !sizes.is_empty() {
+        let (size, name, direct) = sizes.remove(0);
+        batches.insert(name.clone(), (group, size));
+        let mut count = 1;
+        sizes.retain(|(n, file, inc)| {
+            if count == share || n * 4 + 4 < size * 3 || !inc.iter().any(|h| direct.contains(h)) {
+                return true;
+            }
+            batches.insert((*file).clone(), (group, size));
+            count += 1;
+            false
+        });
+        group += 1;
     }
-    batch
+    batches
 }
 
 impl Readers {
@@ -142,7 +170,7 @@ impl Readers {
                 if is_known { &mut read } else { &mut open }.push(unit);
             }
             if added {
-                batches = cpp_batches(&shared.root, &open);
+                batches = cpp_batches(shared, &open, self.places.background());
             }
             let is_asked = {
                 let unread = lock(shared);
@@ -168,6 +196,19 @@ impl Readers {
             let wait = |open: &Order| turn.wait(open.len(), lock(shared).is_asked);
             wait(&open);
             while let Some(place) = open.first().and_then(|unit| self.places.take_in(&turn, unit.first)) {
+                let breadth = |unit: &Stale| batches.get(&unit.unit).map_or(0, |&(_, n)| n);
+                if !open[0].first && open[0].language == Language::Cpp && !batches.is_empty() {
+                    // A hundred reachable includes cost about the 400 MiB allowed for a reader
+                    // starting up. Fit the widest remaining set beside those already being read.
+                    // Other languages and a question can always take a free place.
+                    let used: usize = running.iter().map(|one| one.includes).sum();
+                    let room = (100 * self.places.background()).saturating_sub(used);
+                    let next = open.iter().enumerate().filter(|(_, unit)| used == 0 || breadth(unit) <= room)
+                        .min_by_key(|(_, unit)| std::cmp::Reverse(breadth(unit)));
+                    let Some((i, _)) = next else { break };
+                    open.swap(0, i);
+                }
+                let includes = breadth(&open[0]);
                 let language = open[0].language;
                 let most = language.together(open[0].first && (is_asked || language != Language::Cpp));
                 let batch = batches.get(&open[0].unit);
@@ -207,6 +248,7 @@ impl Readers {
                             out,
                             units,
                             yielded: false,
+                            includes,
                             taken: 0,
                             is_low,
                             _place: place,

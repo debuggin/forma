@@ -31,6 +31,7 @@ fn main() {
     for (name, test) in [
         ("readers_are_counted_for_all_trees_together", counted as fn()),
         ("sources_with_shared_includes_are_read_together", together),
+        ("one_common_include_does_not_serialize_the_tree", divided),
         ("a_question_takes_a_source_out_of_a_running_batch", interrupt),
         ("a_small_change_goes_before_whole_trees", small),
         ("a_tree_that_is_asked_about_goes_first", asked),
@@ -282,6 +283,21 @@ fn together() {
     assert_eq!(reader(0), reader(1));
     assert_eq!(reader(1), reader(2));
     assert_ne!(reader(2), reader(3));
+}
+
+fn divided() {
+    let world = World::of(MANY);
+    let root = world.tree(0);
+    for unit in 0..MANY {
+        std::fs::write(root.join(format!("{unit}.cpp")), "#include \"a.h\"").unwrap();
+    }
+    let trees = world.trees();
+    let facts = trees.of(&root.join("a.h")).unwrap().unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| facts.update());
+        until(|| world.folder.join("running").read_dir().unwrap().count() == AT_ONCE - 1);
+    });
+    assert_eq!(world.order().len(), MANY);
 }
 
 fn interrupt() {

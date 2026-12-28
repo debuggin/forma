@@ -91,6 +91,10 @@ impl Places {
         (lock(&turn.turns).now() == Some(turn.tree)).then(|| self.take(first)).flatten()
     }
 
+    pub(super) fn background(&self) -> usize {
+        self.all - self.all / 4
+    }
+
     /// A place, if one is free. What nobody has just changed leaves a quarter of them to the others, and some memory.
     /// While that is short one program reads at a time.
     pub(super) fn take(&self, first: bool) -> Option<Place> {
@@ -99,7 +103,7 @@ impl Places {
         if taken > 0 && memory().is_some_and(|(free, all)| free < all / 8 + grows) {
             return None;
         }
-        let most = if first { self.all } else { self.all - self.all / 4 };
+        let most = if first { self.all } else { self.background() };
         let one_more = |taken| (taken < most).then_some(taken + 1);
         self.taken.try_update(Ordering::Relaxed, Ordering::Relaxed, one_more).ok()?;
         Some(Place(self.taken.clone()))

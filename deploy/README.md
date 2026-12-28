@@ -179,7 +179,8 @@ Each agent also gets a hook, `hooks/forma_start.py`. Nothing starts Forma when t
 server at the beginning of a session if it isn't running yet. If the server can't start, the agent is told so, along
 with the reason, and the session continues. The hook also tells the server the folder of the session, so that whatever has
 changed there is read before the first query. It doesn't wait for that. It reports missing tools for this project
-once at session start. Searches give the same advice only for the languages with hits. Each worktree is brought up
+once at session start. Searches give the same advice only for the languages with hits. Once the C++ reader is
+installed, only the build checks for its LLVM archive and development headers. Each worktree is brought up
 to date by one run at a time; further requests join it. `forma.log` has a line for each run that found something to read. When
 the server starts, it begins with the trees and folders that the settings name. `put` copies the hook into the settings folder of each agent and writes the
 absolute path of `~/.forma` into it, so run `put` again if you move that folder. Codex runs a new or changed hook only

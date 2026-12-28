@@ -158,9 +158,11 @@ class Discovery(unittest.TestCase):
         self.file(self.root / "compile_commands.json", "[]")
         reader = {"program": str(binary), "commands": str(self.root)}
         self.file(self.projects / "one.json", json.dumps({"built": str(self.root), "readers": {"cpp": reader}}))
-        with mock.patch.object(tools, "languages", return_value={"cpp"}):
-            missing = json.loads(tools.prepare(self.env)["FORMA_MISSING"])
-            self.assertIn("rebuild", missing["one"]["cpp"])
+        with mock.patch.object(tools, "languages", return_value={"cpp"}), mock.patch.object(
+            tools.Tools, "cpp_need", return_value=tools.LLVM
+        ) as probe:
+            self.assertEqual(json.loads(tools.prepare(self.env)["FORMA_MISSING"]), {})
+            probe.assert_not_called()
 
     def test_the_missing_headers_are_named_in_the_session_too(self):
         reader = {"program": str(tools.program(self.place, "cpp"))}
@@ -172,7 +174,7 @@ class Discovery(unittest.TestCase):
                     self.assertIn("sudo apt install build-essential", missing["one"]["cpp"])
                     self.file(Path(reader["program"]))
                     missing = json.loads(tools.prepare(self.env)["FORMA_MISSING"])
-                    self.assertIn("sudo apt install build-essential", missing["one"]["cpp"])
+                    self.assertEqual(missing, {})
 
     def test_missing_runtime_tools_are_reported_only_for_the_project_using_them(self):
         readers = {k: {"program": str(tools.program(self.place, k))} for k in ("go", "cpp", "csharp", "rust")}

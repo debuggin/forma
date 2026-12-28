@@ -391,8 +391,6 @@ def prepare(env):
             ).is_file():
                 missing[key] = ("compile_commands.json: configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
                                 if key == "cpp" else "C# commands: restore the project and run sh deploy/run.sh add again")
-            elif key == "cpp" and (need := tools.cpp_need()):
-                missing[key] = "this to rebuild forma-cpp: " + need
             elif key == "python":
                 args = reader.get("arguments", [])
                 if not isinstance(args, list) or not all(isinstance(a, str) for a in args):

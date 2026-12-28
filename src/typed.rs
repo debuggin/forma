@@ -1,19 +1,23 @@
 //! Reads a search as one types it in a shell, for grep, git grep, ripgrep or ast-grep, and makes the question of it that these
 //! programs would answer. Nothing is run. What would change the result and is not known here is refused by its name.
 
+mod pipe;
+
 use crate::find::{Binary, Finder, Lines, Place};
+use crate::show::{Answer, Question};
 use anyhow::{Context, Result, anyhow, bail};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
 /// A search as it was typed.
-pub struct Typed {
+struct Typed {
     pub finder: Finder,
     pub place: Place,
     /// Only the files with their counts.
     pub only_files: bool,
-    /// So many hits at most, from a head behind it.
-    pub limit: Option<usize>,
+    print: Print,
     /// What the caller should know of it, a line for each.
     pub notes: Vec<String>,
 }
@@ -50,10 +54,10 @@ use Does::{Nothing, NothingWith, Sets, Takes};
 type Flags = &'static [(&'static [&'static str], Does)];
 
 const GREP: Flags = &[
-    (
-        &["-n", "--line-number", "-H", "--with-filename", "-h", "--no-filename", "--color", "--colour"],
-        Nothing,
-    ),
+    (&["-n", "--line-number"], Sets("number")),
+    (&["-H", "--with-filename"], Sets("filename")),
+    (&["-h", "--no-filename"], Sets("no filename")),
+    (&["--color", "--colour"], Nothing),
     (&["-s", "--no-messages", "-T", "--initial-tab", "--line-buffered", "-U", "--binary"], Nothing),
     (&["-r", "-R", "--recursive", "--dereference-recursive"], Sets("deep")),
     (&["-G", "--basic-regexp"], Sets("basic")),
@@ -86,10 +90,10 @@ const GIT_GREP: Flags = &[
 ];
 
 const RIPGREP: Flags = &[
-    (
-        &["-n", "--line-number", "-N", "--no-line-number", "-H", "--with-filename", "-I", "--no-filename"],
-        Nothing,
-    ),
+    (&["-n", "--line-number"], Sets("number")),
+    (&["-N", "--no-line-number"], Sets("no number")),
+    (&["-H", "--with-filename"], Sets("filename")),
+    (&["-I", "--no-filename"], Sets("no filename")),
     (&["--heading", "--no-heading", "--column", "--no-column", "--trim", "-p", "--pretty"], Nothing),
     (&["--no-messages", "--no-config", "--line-buffered", "--vimgrep"], Nothing),
     (&["--color", "--colors", "-M", "--max-columns", "-j", "--threads", "--sort", "--sortr"], NothingWith),
@@ -163,16 +167,97 @@ impl Given {
     }
 }
 
-/// Reads one command. What is no whole path in it counts from `folder`.
-pub fn read(line: &str, folder: &Path) -> Result<Typed> {
-    let mut commands = split(line)?.into_iter();
-    let words = commands.next().unwrap_or_default();
-    let limit = commands.map(|words| pipe(&words)).collect::<Result<Vec<_>>>()?.into_iter().flatten().min();
-    let mut words = words.into_iter().peekable();
+/// A pipeline, optionally conditional on the previous pipeline succeeding.
+#[derive(Default)]
+struct Command {
+    text: String,
+    then: bool,
+    stages: Vec<Vec<Word>>,
+}
+
+pub(crate) fn answers(line: &str, folder: &Path, since: Instant, unwanted: &AtomicBool) -> Vec<Answer> {
+    let commands = match split(line) {
+        Ok(commands) => commands,
+        Err(error) => return vec![Answer::plain(format!("$ {line}\nNot searched: {error:#}\n"))],
+    };
     let mut folder = folder.to_path_buf();
-    let name = words.next().context("There is no command")?.text();
+    let mut success = true;
+    let mut answers = Vec::new();
+    for command in commands {
+        let mut answer = if command.then && !success {
+            Answer::plain("Skipped after && because the previous command failed.\n".into())
+        } else {
+            match pipeline(command.stages, &mut folder, since, unwanted) {
+                Ok((answer, ok)) => {
+                    success = ok;
+                    answer
+                }
+                Err(error) => {
+                    success = false;
+                    Answer::plain(format!("Not searched: {error:#}\n"))
+                }
+            }
+        };
+        answer.start = format!("$ {}\n{}", command.text, answer.start);
+        answers.push(answer);
+    }
+    answers
+}
+
+fn pipeline(
+    stages: Vec<Vec<Word>>,
+    folder: &mut PathBuf,
+    since: Instant,
+    unwanted: &AtomicBool,
+) -> Result<(Answer, bool)> {
+    let mut stages = stages.into_iter();
+    let mut first = stages.next().context("There is no command")?.into_iter();
+    let name = first.next().context("There is no command")?.text();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    if name == "cd" {
+        let path = first.next().context("cd needs a folder")?;
+        if stages.len() != 0 || first.len() != 0 {
+            bail!("cd takes one folder and no pipe");
+        }
+        let path = crate::tools::plain(&whole(&path, folder));
+        if !path.is_dir() {
+            bail!("There is no folder {}", path.display());
+        }
+        *folder = path;
+        return Ok((Answer::plain(String::new()), true));
+    }
+    let stream = if let Some(reader) = pipe::reader(name, first.as_slice())? {
+        reader.read(folder, unwanted)?
+    } else {
+        let typed = search(name, first.peekable(), folder)?;
+        if stages.len() == 0 {
+            let question = Question {
+                finder: typed.finder,
+                place: typed.place,
+                limit: None,
+                only_files: typed.only_files,
+                since,
+            };
+            let mut answer = question.answer(unwanted)?;
+            let ok = answer.success() && typed.notes.is_empty();
+            for note in typed.notes.into_iter().rev() {
+                answer.start = note + "\n" + &answer.start;
+            }
+            return Ok((answer, ok));
+        }
+        pipe::search(typed, folder, unwanted)?
+    };
+    stages.try_fold(stream, |stream, words| stream.pipe(words))?.answer(since)
+}
+
+fn search(
+    name: &str,
+    mut words: std::iter::Peekable<impl Iterator<Item = Word>>,
+    folder: &Path,
+) -> Result<Typed> {
+    let mut folder = folder.to_path_buf();
     let mut before = Vec::new();
-    let program = match name.trim_end_matches(".exe") {
+    let program = match name {
         "grep" => Program::Grep,
         "egrep" => {
             before.push("extended");
@@ -209,11 +294,10 @@ pub fn read(line: &str, folder: &Path) -> Result<Typed> {
     };
     let mut given = flags(program, words)?;
     given.set.extend(before);
-    let typed = match program {
+    match program {
         Program::AstGrep => syntax(&given, &folder),
         _ => text(program, given, &folder),
-    };
-    typed.map(|typed| Typed { limit, ..typed })
+    }
 }
 
 /// Sorts the words behind the program into flags, their values, and others.
@@ -287,10 +371,8 @@ fn flags(program: Program, words: impl Iterator<Item = Word>) -> Result<Given> {
     Ok(given)
 }
 
-fn text(program: Program, mut given: Given, folder: &Path) -> Result<Typed> {
-    let mut notes = Vec::new();
+fn matcher(program: Program, given: &mut Given, notes: &mut Vec<String>) -> Result<Finder> {
     let mut patterns = given.all("pattern");
-    let has_own = !patterns.is_empty();
     if patterns.is_empty() {
         if given.others.is_empty() {
             bail!("there is no pattern");
@@ -310,7 +392,7 @@ fn text(program: Program, mut given: Given, folder: &Path) -> Result<Typed> {
         regex.push(match pattern {
             one if given.is("fixed") => literal(one),
             one if !is_grep || given.is("perl") => one.clone(),
-            one => as_grep(one, given.is("extended"), &mut notes),
+            one => as_grep(one, given.is("extended"), notes),
         });
     }
     if regex.len() > 1 && !given.is("fixed") && regex.iter().any(|one| refers_back(one)) {
@@ -347,6 +429,33 @@ fn text(program: Program, mut given: Given, folder: &Path) -> Result<Typed> {
             () => Binary::AsNamed,
         },
     };
+    Finder::text(&regex, lines)
+}
+
+/// Prefixes count as part of a line for a subsequent filter.
+#[derive(Default)]
+struct Print {
+    number: bool,
+    filename: bool,
+    context: bool,
+}
+
+impl Print {
+    fn new(given: &Given, files: bool) -> Self {
+        Self {
+            number: given.is("number") && !given.is("no number"),
+            filename: (files || given.is("filename")) && !given.is("no filename"),
+            context: given.taken.iter().any(|(key, _)| matches!(*key, "around" | "before" | "after")),
+        }
+    }
+}
+
+fn text(program: Program, mut given: Given, folder: &Path) -> Result<Typed> {
+    let mut notes = Vec::new();
+    let has_own = !given.all("pattern").is_empty();
+    let finder = matcher(program, &mut given, &mut notes)?;
+    let is_git = program == Program::GitGrep;
+    let is_grep = program == Program::Grep || is_git;
     let mut globs = given.all("glob");
     if is_grep {
         globs.extend(given.all("no file").iter().map(|glob| format!("!{glob}")));
@@ -364,8 +473,8 @@ fn text(program: Program, mut given: Given, folder: &Path) -> Result<Typed> {
             bail!("'{}' is no path here; what a commit had is not searched", other.text());
         }
         let place = Place { paths: tracked(&given.others, folder)?, hidden: true, ..Place::default() };
-        let finder = Finder::text(&regex, lines)?;
-        return Ok(Typed { finder, place, only_files: given.is("only files"), limit: None, notes });
+        let print = Print::new(&given, true);
+        return Ok(Typed { finder, place, only_files: given.is("only files"), print, notes });
     }
     if is_grep && !given.is("deep") && given.others.is_empty() {
         bail!("no file or folder is named; for a whole folder grep needs -r");
@@ -389,13 +498,8 @@ fn text(program: Program, mut given: Given, folder: &Path) -> Result<Typed> {
         hidden: is_grep || given.is("hidden") || given.less > 1,
         ignored: given.is("all") || given.less > 0,
     };
-    Ok(Typed {
-        finder: Finder::text(&regex, lines)?,
-        place,
-        only_files: given.is("only files"),
-        limit: None,
-        notes,
-    })
+    let print = Print::new(&given, place.paths.len() != 1 || place.paths[0].is_dir());
+    Ok(Typed { finder, place, only_files: given.is("only files"), print, notes })
 }
 
 fn syntax(given: &Given, folder: &Path) -> Result<Typed> {
@@ -409,30 +513,7 @@ fn syntax(given: &Given, folder: &Path) -> Result<Typed> {
         notes.push("The pattern is no whole piece of code in this language, so it may never fit".to_string());
     }
     let place = Place { paths, globs: given.all("glob"), ..Place::default() };
-    Ok(Typed { finder, place, only_files: false, limit: None, notes })
-}
-
-/// What a pipe behind a search does to its answer: a head is a limit, and a cut only makes lines shorter.
-fn pipe(words: &[Word]) -> Result<Option<usize>> {
-    let words: Vec<String> = words.iter().map(Word::text).collect();
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let number = |text: &str| text.parse::<usize>().ok();
-    let begins = |text: &str| text.strip_prefix("1-").or(text.strip_prefix('-')).and_then(number).is_some();
-    match words[..] {
-        ["head"] => return Ok(Some(10)),
-        ["head", "-n" | "--lines", count] if number(count).is_some() => return Ok(number(count)),
-        ["head", one] => {
-            let count =
-                ["-n", "--lines=", "-"].iter().find_map(|flag| one.strip_prefix(flag).and_then(number));
-            if count.is_some() {
-                return Ok(count);
-            }
-        }
-        ["cut", "-c", signs] if begins(signs) => return Ok(None),
-        ["cut", one] if one.strip_prefix("-c").is_some_and(begins) => return Ok(None),
-        _ => {}
-    }
-    bail!("the pipe | {} is not read here, only | head -N and | cut -c1-N", words.join(" "))
+    Ok(Typed { finder, place, only_files: false, print: Print::default(), notes })
 }
 
 /// The files git keeps that fit these paths, as git itself finds them.
@@ -563,9 +644,11 @@ fn parts(pattern: &str) -> Vec<String> {
 }
 
 /// Splits a command line into words as a shell does, those behind a pipe apart.
-fn split(line: &str) -> Result<Vec<Vec<Word>>> {
+fn split(line: &str) -> Result<Vec<Command>> {
     let signs: Vec<char> = line.trim().chars().collect();
     let mut commands = Vec::new();
+    let mut command = Command::default();
+    let mut start = 0;
     let mut words = Vec::new();
     let mut word: Option<Word> = None;
     let mut at = 0;
@@ -633,30 +716,54 @@ fn split(line: &str) -> Result<Vec<Vec<Word>>> {
             }
             '|' if !matches!(next(at), Some('|' | '&')) => {
                 words.extend(word.take());
-                commands.push(std::mem::take(&mut words));
-            }
-            '|' | '&' | ';' | '\n' | '(' | ')' => {
-                let rest: String = signs[at..].iter().collect();
-                if rest.trim_matches([';', '\n', ' ']).is_empty() {
-                    break;
+                if words.is_empty() {
+                    bail!("missing command before |");
                 }
-                bail!("a second command ({}) is not read here; give each search as one of the list", {
-                    let end = rest.char_indices().nth(24).map_or(rest.len(), |(end, _)| end);
-                    rest[..end].trim().replace('\n', " ")
-                });
+                command.stages.push(std::mem::take(&mut words));
             }
+            ';' | '\n' | '&' if sign != '&' || next(at) == Some('&') => {
+                words.extend(word.take());
+                if words.is_empty() {
+                    if sign == '\n' {
+                        at += 1;
+                        continue;
+                    }
+                    bail!("missing command before {sign}");
+                }
+                command.stages.push(std::mem::take(&mut words));
+                command.text = signs[start..at].iter().collect::<String>().trim().to_owned();
+                commands.push(std::mem::take(&mut command));
+                command.then = sign == '&';
+                if command.then {
+                    at += 1;
+                }
+                start = at + 1;
+            }
+            '|' | '&' | '(' | ')' => bail!("the shell operator {sign} is not read here"),
             '$' | '`' => {
                 is_plain(sign, next(at))?;
                 put(sign, false);
             }
-            '#' if begun.is_none() => break,
+            '#' if begun.is_none() => {
+                while at < signs.len() && signs[at] != '\n' {
+                    at += 1;
+                }
+                continue;
+            }
             _ if sign.is_whitespace() => words.extend(word.take()),
             _ => put(sign, false),
         }
         at += 1;
     }
     words.extend(word);
-    commands.push(words);
+    if words.is_empty() && (!command.stages.is_empty() || command.then) {
+        bail!("missing command after | or &&");
+    }
+    if !words.is_empty() || commands.is_empty() {
+        command.stages.push(words);
+        command.text = signs[start..].iter().collect::<String>().trim().to_owned();
+        commands.push(command);
+    }
     Ok(commands)
 }
 
@@ -801,7 +908,7 @@ mod tests {
     use super::*;
 
     fn words(line: &str) -> Vec<String> {
-        split(line).unwrap().iter().flatten().map(Word::text).collect()
+        split(line).unwrap().iter().flat_map(|c| &c.stages).flatten().map(Word::text).collect()
     }
 
     #[test]
@@ -820,10 +927,11 @@ mod tests {
 
     #[test]
     fn what_only_a_shell_can_do_is_named() {
-        let refused = |line: &str| read(line, Path::new(".")).err().map(|error| error.to_string()).unwrap();
-        assert!(refused("grep -rn a src | sort -u").contains("the pipe | sort -u is not read"));
-        assert!(refused("grep -rn a src && ls").contains("a second command (&& ls)"));
-        assert!(refused("cd src; grep -rn a .").contains("a second command (; grep"));
+        let refused = |line: &str| {
+            answers(line, Path::new("."), Instant::now(), &AtomicBool::new(false)).pop().unwrap().start
+        };
+        assert!(refused("cat Cargo.toml | sort -u").contains("the pipe | sort"));
+        assert!(refused("cd src; ls").contains("'ls' is none of grep"));
         assert!(refused("grep -rn \"$NAME\" src").contains("a variable ($N...)"));
         assert!(refused("grep -rn $(cat a) src").contains("a command within the command"));
         assert!(refused("grep -rn a src > out").contains("a redirection (>)"));

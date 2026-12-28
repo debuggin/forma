@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -87,6 +88,50 @@ class Hook(unittest.TestCase):
                         self.assertEqual(forma_start.main(), 0)
             server.shutdown()
         self.assertEqual((told, out.getvalue()), ([("/update", "Bearer secret", os.getcwd())], ""))
+
+    def against(self, get, post):
+        """What the hook says when a server answers so, None for never, and how long it takes."""
+        stop = threading.Event()
+
+        class Server(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                stop.wait() if get is None else self.send_error(get)
+
+            def do_POST(self):
+                stop.wait() if post is None else self.send_error(post)
+
+            def log_message(self, *_):
+                pass
+
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server) as server, tempfile.TemporaryDirectory() as folder:
+            server.daemon_threads = True
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            (Path(folder) / "token.txt").write_text("secret", "utf-8")
+            listen = mock.patch.dict(os.environ, FORMA_LISTEN=f"127.0.0.1:{server.server_port}")
+            words = mock.patch("sys.argv", ["forma_start.py", f"{folder}/forma", folder, "session"])
+            ours = mock.patch.object(forma_start, "running", lambda *_: 1)
+            with listen, words, ours, mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                begun = time.monotonic()
+                self.assertEqual(forma_start.main(), 0)
+                took = time.monotonic() - begun
+            stop.set()
+            server.shutdown()
+        return out.getvalue(), took
+
+    def test_a_server_that_never_answers_holds_up_no_session(self):
+        with mock.patch.object(forma_start, "PATIENCE_OF_SESSION", 1):
+            said, took = self.against(None, None)
+        self.assertRegex(said, "^The code search forma is not there: it runs, but gives no answer")
+        self.assertLess(took, 5)
+        self.assertEqual(self.against(401, None)[0], "", "it is told the folder and busy")
+
+    def test_a_refusal_is_said(self):
+        self.assertIn("it refuses the token in token.txt", self.against(401, 401)[0])
+        self.assertIn("with 500", self.against(401, 500)[0])
+
+    def test_a_folder_that_is_gone_is_not_told(self):
+        with mock.patch("os.getcwd", side_effect=FileNotFoundError):
+            self.assertEqual(self.against(401, 500)[0], "")
 
     def test_put_after_a_move_changes_the_hook_and_out_takes_it(self):
         wanted = json.loads((Path(__file__).resolve().parent / "hooks.json").read_text("utf-8"))["Codex"]

@@ -30,6 +30,8 @@ from pathlib import Path
 
 WINDOWS = os.name == "nt"
 PATIENCE = 30
+# A session waits no longer than this in all. The server starts in one second, and goes on starting when nobody waits.
+PATIENCE_OF_SESSION = 5
 # Ends another program as Ctrl+C does. It has to leave its own console for that, so it is a program by itself.
 CTRL_C = """import ctypes, sys, time
 k = ctypes.windll.kernel32
@@ -79,17 +81,24 @@ def answers(url):
 
 
 def tell_folder(url, token):
-    """Has the server read what has changed where this session works, before anybody asks. It answers before it does so, and
-    whatever comes of it, the session goes on."""
-    with contextlib.suppress(OSError, http.client.HTTPException, ValueError):
-        asked = urllib.request.Request(
-            url.removesuffix("/mcp") + "/update", os.getcwd().encode(), {"Authorization": f"Bearer {token}"}
-        )
+    """Has the server read what has changed where this session works, before anybody asks. It answers before it does so."""
+    try:
+        here = os.getcwd().encode()
+    except OSError:
+        return  # The folder is gone.
+    asked = urllib.request.Request(url.removesuffix("/mcp") + "/update", here, {"Authorization": f"Bearer {token}"})
+    try:
         urllib.request.urlopen(asked, timeout=0.3).close()
+    except TimeoutError:
+        return  # It has been told, and is busy.
+    except urllib.error.HTTPError as refused:
+        why = "it refuses the token in token.txt" if refused.code == 401 else f"it answers {url} with {refused.code}"
+        raise OSError(why) from refused
+    except http.client.HTTPException as e:
+        raise OSError(f"what answers at {url} is no server of forma") from e
 
 
-def wait_until(is_so, otherwise, patience=PATIENCE):
-    until = time.monotonic() + patience
+def wait_until(is_so, otherwise, until):
     while not is_so():
         if time.monotonic() > until:
             raise OSError(otherwise)
@@ -97,7 +106,7 @@ def wait_until(is_so, otherwise, patience=PATIENCE):
 
 
 @contextlib.contextmanager
-def alone(folder):
+def alone(folder, until):
     """One at a time: a second server would open the same store before it finds the port taken. The system gives the
     lock back when its holder ends in whatever way."""
 
@@ -117,7 +126,7 @@ def alone(folder):
     else:
         import fcntl
     with (folder / "forma.lock").open("a+b") as file:
-        wait_until(locked, "another start has not come to an end", 3 * PATIENCE)
+        wait_until(locked, "another start has not come to an end", until)
         yield
 
 
@@ -149,8 +158,9 @@ def running(program, folder):
     return pid if program_of(pid)[:15].lower() == program.name[:15].lower() else None
 
 
-def start(program, folder, env, url):
+def start(program, folder, env, url, until=None):
     """Returns once the server answers."""
+    until = until or time.monotonic() + PATIENCE
     if not program.is_file():
         raise OSError(f"{program} is not there")
     if WINDOWS:
@@ -174,7 +184,7 @@ def start(program, folder, env, url):
             raise OSError(f"it ended with {ended}: {' '.join(last.split())[-300:]}")
         return answers(url)
 
-    wait_until(answers_now, f"no answer at {url} after {PATIENCE} seconds")
+    wait_until(answers_now, f"it gives no answer at {url} yet", until)
     for line in log.read_bytes()[begun:].decode("utf-8", "replace").splitlines():
         if "could not be opened" in line:
             print(f"run: {line[line.index('the project in') :]}", file=sys.stderr)
@@ -196,7 +206,7 @@ def stop(program, folder, url):
         return not running(program, folder)
 
     try:
-        wait_until(ended, "")
+        wait_until(ended, "", time.monotonic() + PATIENCE)
     except OSError:
         os.kill(pid, signal.SIGTERM if WINDOWS else signal.SIGKILL)
         wait_until(ended, f"the server, process {pid}, does not end")
@@ -221,7 +231,7 @@ def swap(source, place, kept):
     shutil.rmtree(kept, ignore_errors=True)
     kept.mkdir(exist_ok=True)
     for new in sorted(source.iterdir()):
-        wait_until(moved, f"{place / new.name} is in use and cannot be replaced", 5)
+        wait_until(moved, f"{place / new.name} is in use and cannot be replaced", time.monotonic() + 5)
     source.rmdir()
 
 
@@ -251,14 +261,15 @@ def main():
         env = settings(folder)
         url = f"http://{env['FORMA_LISTEN']}/mcp"
         is_new = word != "session" and (word == "anew" or (program.parent / "new").is_dir())
+        until = time.monotonic() + (PATIENCE_OF_SESSION if word == "session" else 3 * PATIENCE)
         if is_new or not answers(url):
-            with alone(folder):
+            with alone(folder, until):
                 if is_new:
                     replace(program, folder, env, url)
                 elif running(program, folder):
-                    wait_until(lambda: answers(url), f"it runs, but gives no answer at {url}")
+                    wait_until(lambda: answers(url), f"it runs, but gives no answer at {url}", until)
                 elif not answers(url):
-                    start(program, folder, env, url)
+                    start(program, folder, env, url, until)
         if word == "session":
             tell_folder(url, env["FORMA_TOKEN"])
     except (OSError, ValueError, LookupError) as e:

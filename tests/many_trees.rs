@@ -516,8 +516,8 @@ fn built() {
 
 fn patient() {
     let world = World::new();
-    assert!(TREES_KEPT.set(Projects { open: vec![world.trees()], ..Projects::default() }).is_ok());
-    world.all_read(&TREES_KEPT.get().unwrap().open[0]);
+    assert!(TREES_KEPT.set(Projects { open: vec![world.trees()].into(), ..Projects::default() }).is_ok());
+    world.all_read(&TREES_KEPT.get().unwrap().open()[0]);
     // Whatever is read from now on takes twenty seconds.
     std::fs::write(world.folder.join("slow"), "").unwrap();
     std::fs::write(world.tree(0).join("a.h"), "int base() { // changed\n}\n").unwrap();
@@ -542,7 +542,7 @@ fn updated() {
 /// In a program of its own, for the projects of a program are set once.
 fn update_alone(folder: &Path) {
     let world = World { folder: folder.to_path_buf(), _kept: None };
-    assert!(TREES_KEPT.set(Projects { open: vec![world.trees()], ..Projects::default() }).is_ok());
+    assert!(TREES_KEPT.set(Projects { open: vec![world.trees()].into(), ..Projects::default() }).is_ok());
     let was = std::fs::read_to_string(world.tree(1).join("a.h")).unwrap();
     let wish = || forma::calls::update(vec![world.tree(1).join("a.h"), world.tree(1)], None);
     for _ in 0..10 {

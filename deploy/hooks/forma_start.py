@@ -193,7 +193,7 @@ def start(program, folder, env, url, until=None, session=False):
             probe = subprocess.Popen([sys.executable, tools], env=for_compilers(env), cwd=folder,
                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=said, **apart)
             source = probe.stdout
-            env = env | {"FORMA_DISCOVERY": "session" if session else "start"}
+            env = env | {"FORMA_DISCOVERY": "session" if session else "start", "FORMA_PYTHON": sys.executable}
         server = subprocess.Popen(
             [program], env=env, cwd=folder,
             stdin=source, stdout=said, stderr=said, **apart,

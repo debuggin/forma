@@ -39,7 +39,7 @@ fn main() {
     }
     let tree = Tree::new();
     tree.tells(&tree.root, HOST, "ring");
-    assert!(TREES.set(Projects { open: vec![tree.trees()], ..Projects::default() }).is_ok());
+    assert!(TREES.set(Projects { open: vec![tree.trees()].into(), ..Projects::default() }).is_ok());
     assert!(TREES.get().unwrap().of(&tree.root).unwrap().is_some());
     nobody_waits_for_the_first_reading(&tree);
     a_function_is_told_with_who_uses_it_by_name(&tree);

@@ -1,14 +1,15 @@
 //! Who calls a function and what it calls, as the compilers know it. This is the one place where it comes into an
 //! answer.
 
-use crate::facts::{Facts, Projects, Written};
+use crate::facts::{Facts, Language, Projects, Written, working_tree};
+use crate::find::Counted;
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,31 @@ pub static TREES: OnceLock<Projects> = OnceLock::new();
 
 /// A session can take searches before it knows which readers are available.
 pub static OPENING: AtomicBool = AtomicBool::new(false);
+
+/// Only the installed server has the helper that sets up readers. It takes one tree at a time.
+pub static SETUP: OnceLock<Sender<PathBuf>> = OnceLock::new();
+
+/// A session asks about the whole tree. Searches in known projects need setup only for a new language.
+pub fn discover(paths: &[PathBuf], hits: Option<&[Counted]>) -> bool {
+    let Some(setup) = SETUP.get() else { return false };
+    let mut reading = false;
+    for path in paths {
+        let Some(root) = working_tree(path) else { continue };
+        let known = TREES.get().and_then(|projects| projects.languages(&root));
+        if let Some(hits) = hits {
+            let new = hits.iter().filter(|hit| hit.path.starts_with(path)).any(|hit| {
+                Language::of(&hit.path)
+                    .is_some_and(|key| known.as_ref().is_none_or(|keys| !keys.contains(&key)))
+            });
+            if !new && known.is_some() {
+                continue;
+            }
+            reading |= new && !OPENING.load(std::sync::atomic::Ordering::Relaxed);
+        }
+        let _ = setup.send(root);
+    }
+    reading
+}
 
 /// The facts on a tree are loaded when it is first asked about, which can take some seconds. A question waits this long
 /// for it.

@@ -79,7 +79,9 @@ fn a_change_names_the_caller_it_did_not_touch() {
         folders: folders.clone(),
     };
     assert!(!tools().iter().any(|tool| tool.name == "check_change"), "without facts there is no such tool");
-    assert!(TREES.set(Projects { open: vec![Trees::new(base).unwrap()], ..Projects::default() }).is_ok());
+    assert!(
+        TREES.set(Projects { open: vec![Trees::new(base).unwrap()].into(), ..Projects::default() }).is_ok()
+    );
 
     let ask = |args: serde_json::Value| {
         call("check_change", args.as_object().unwrap(), &AtomicBool::new(false))

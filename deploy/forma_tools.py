@@ -7,6 +7,7 @@ import re
 import shutil
 import sys
 import subprocess
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from pathlib import Path
@@ -351,12 +352,13 @@ def languages(root):
     return {key for key, suffixes in EXTENSIONS.items() if extensions.intersection(suffixes.split())}
 
 
-def projects(env):
+def projects(env, *, include_disabled=False):
     for path in Path(env["FORMA_PROJECTS"]).glob("*.json"):
         try:
             project = json.loads(path.read_bytes())
             if isinstance(project.get("built"), str) and isinstance(project.get("readers", {}), dict):
-                yield path, project
+                if include_disabled or not project.get("disabled"):
+                    yield path, project
         except (OSError, ValueError, AttributeError):
             pass  # The server reports malformed projects individually.
 
@@ -405,20 +407,52 @@ def defaults(keys, root, place, env, path):
     return readers
 
 
-def add(root, place, env):
-    keys = languages(root)
+def main_tree(root):
+    # Git lists the main tree first, even when asked in another working tree.
+    if (root / ".git").is_file():
+        listed = subprocess.check_output(["git", "-C", root, "worktree", "list", "--porcelain", "-z"],
+                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return Path(os.fsdecode(listed.split(b"\0", 1)[0].removeprefix(b"worktree "))).resolve()
+    return root
+
+
+def add(root, place, env, *, automatic=False, known=()):
+    here = root
+    root = main_tree(here)
+    if automatic:
+        temp = Path(tempfile.gettempdir()).resolve()
+        if root.is_relative_to(temp) or here.is_relative_to(temp):
+            return
     folder = Path(env["FORMA_PROJECTS"])
-    folder.mkdir(parents=True, exist_ok=True)
-    path, project = next(((p, s) for p, s in projects(env) if Path(s["built"]) == root), (None, None))
-    new = path is None
-    if new:
+    for path, project in projects(env, include_disabled=True):
+        built = Path(project["built"]).resolve()
+        if built in (root, here):
+            if project.get("disabled"):
+                if automatic:
+                    return
+                raise ValueError(f"remove disabled from {path} first")
+            root = built
+            break
+        if automatic and any(root.is_relative_to(Path(d).resolve()) or here.is_relative_to(Path(d).resolve())
+                             for d in [built, *project.get("folders", [])]):
+            return
+    else:
         path = folder / (root.name + ".json")
-        if path.exists():
-            raise ValueError(f"{path} already names another project")
+        number = 1
+        while path.exists():
+            number += 1
+            path = folder / f"{root.name}-{number}.json"
         project = {"built": root.as_posix()}
+    keys = languages(root)
+    if root != here:
+        keys.update(languages(here))
+    if automatic and keys <= set(known):
+        return
     readers = project.setdefault("readers", {})
-    readers.update(defaults(keys - readers.keys(), root, place, env, path))
+    readers.update(defaults(keys.union(known) - readers.keys(), root, place, env, path))
     for key in sorted(keys):
+        if automatic and key != "csharp":
+            continue  # prepare checks the tools of these readers.
         reader = readers[key]
         own = reader.get("environment", {})
         tools = Tools(env | own, own=own)
@@ -426,18 +460,23 @@ def add(root, place, env):
         if key == "csharp":
             dest = Path(reader.get("commands", Path(env["FORMA_STORES"]) / path.stem / "csharp"))
             binary = Path(reader["program"])
-            if binary == program(place, key) and program(place / "new", key).is_file():
+            if not automatic and binary == program(place, key) and program(place / "new", key).is_file():
                 binary = program(place / "new", key)
             if binary.is_file() and key not in missing and not commands(dest):
-                subprocess.run([binary, "commands", root, dest], cwd=root, env=found,
+                subprocess.run([binary, "commands", root, dest], cwd=root, env=found, stdout=sys.stderr if automatic else None,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False)
+        if automatic:
+            continue
         print(f"{key}: {reader['program']}", reader.get("commands", ""))
         for name, choice in tools.chosen.items():
             print(f"{name} = {choice}")
-    if new:
+    if not path.exists():
+        folder.mkdir(parents=True, exist_ok=True)
         with path.open("x", encoding="utf-8") as file:
             file.write(json.dumps(project, indent=2) + "\n")
-    print(f"project: {path}")
+    if not automatic:
+        print(f"project: {path}")
+    return path, project
 
 
 def reader_environment(env, key, own):
@@ -452,14 +491,14 @@ def reader_environment(env, key, own):
     return changes, missing.get(key)
 
 
-def prepare(env):
+def prepare(env, added=None):
     """Run the distinct compiler checks alongside Git so the first session can get its advice."""
     with ThreadPoolExecutor(max_workers=4) as pool:
-        return inspect_projects(env, pool)
+        return inspect_projects(env, pool, added)
 
 
-def inspect_projects(env, pool):
-    settings = list(projects(env))
+def inspect_projects(env, pool, added):
+    settings = [added] if added else list(projects(env))
     tools = Tools(env.copy(), databases(project for _, project in settings))
 
     @cache
@@ -470,7 +509,9 @@ def inspect_projects(env, pool):
     for path, project in settings:
         missing = reports[path.stem] = {}
         readers = project.get("readers", {})
-        if not EXTENSIONS.keys() <= readers.keys():
+        if added:
+            extra[path.stem] = readers
+        elif not EXTENSIONS.keys() <= readers.keys():
             root = Path(project["built"])
             try:
                 more = languages(root) - readers.keys()
@@ -496,7 +537,7 @@ def inspect_projects(env, pool):
                 if key == "cpp" and not (folder / "compile_commands.json").is_file():
                     missing[key] = "compile_commands.json: configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
                 if key == "csharp" and not commands(folder):
-                    missing[key] = "C# commands: restore the project and run sh deploy/run.sh add again"
+                    missing[key] = "C# commands: restore the project and start a session"
             elif key == "python":
                 args = reader.get("arguments", [])
                 if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
@@ -512,5 +553,13 @@ def inspect_projects(env, pool):
     return {"missing": {k: v for k, v in reports.items() if v}, "environment": environments, "extra": extra}
 
 
+def discover(env, folder, known):
+    added = add(folder, Path(__file__).parent, env, automatic=True, known=known)
+    if added:
+        return {"file": str(added[0]), **prepare(env, added)}
+
+
 if __name__ == "__main__":
-    json.dump(prepare(dict(os.environ)), sys.stdout)
+    env = dict(os.environ)
+    report = discover(env, Path(sys.argv[1]), sys.argv[2:]) if sys.argv[1:] else prepare(env)
+    json.dump(report, sys.stdout)

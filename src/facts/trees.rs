@@ -5,9 +5,9 @@ use super::commands::{DATABASE, KEPT};
 use super::store::{self, Store};
 use super::{Facts, LANGUAGES, Language, Places, Reader, Readers};
 use anyhow::{Context, Result};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
 /// The tree that was built, by whose compile databases all others are read, and the folder the facts are kept in.
 pub struct Base {
@@ -48,19 +48,42 @@ impl Home {
 /// The projects of a server. Each has facts of its own, and the path that is asked about decides which one answers.
 #[derive(Default)]
 pub struct Projects {
-    pub open: Vec<Trees>,
+    pub open: RwLock<Vec<Trees>>,
     /// Those that could not be opened, each with why. They are named where nothing is known, and hold up no other.
     pub broken: Vec<String>,
 }
 
 impl Projects {
+    pub fn open(&self) -> RwLockReadGuard<'_, Vec<Trees>> {
+        self.open.read().unwrap_or_else(|broken| broken.into_inner())
+    }
+
+    /// A new project, or more languages in one already open. Do all the work before taking the lock.
+    pub fn put(&self, trees: Trees) {
+        let mut open = self.open.write().unwrap_or_else(|broken| broken.into_inner());
+        if let Some(old) = open.iter_mut().find(|one| one.base.folder == trees.base.folder) {
+            *old = trees;
+        } else {
+            open.push(trees);
+        }
+    }
+
+    /// Which languages have already been set up, including those waiting for tools.
+    pub fn languages(&self, path: &Path) -> Option<BTreeSet<Language>> {
+        let open = self.open();
+        let trees = open.iter().find(|trees| trees.tree(path).is_some())?;
+        let readers = trees.base.readers.iter().map(|reader| reader.language);
+        Some(readers.chain(trees.missing.keys().copied()).filter(|key| *key != Language::Names).collect())
+    }
+
     /// At session start the whole project matters. In a search only the languages with hits do.
     pub fn notice(&self, path: &Path, language: Option<Language>) -> String {
         let applies = |key: &Language| language.is_none_or(|lang| lang == *key || *key == Language::Names);
-        if !self.open.iter().any(|trees| trees.missing.keys().any(applies)) {
+        let open = self.open();
+        if !open.iter().any(|trees| trees.missing.keys().any(applies)) {
             return String::new();
         }
-        let Some(trees) = self.open.iter().find(|trees| trees.tree(path).is_some()) else {
+        let Some(trees) = open.iter().find(|trees| trees.tree(path).is_some()) else {
             return String::new();
         };
         trees
@@ -74,22 +97,22 @@ impl Projects {
 
     /// The facts on the tree or named folder a file is in. None when it is in no project.
     pub fn of(&self, file: &Path) -> Result<Option<Arc<Facts>>> {
-        self.open.iter().find_map(|trees| trees.of(file).transpose()).transpose()
+        self.open().iter().find_map(|trees| trees.of(file).transpose()).transpose()
     }
 
     /// The trees and folders the settings name.
     pub fn named(&self) -> Vec<PathBuf> {
-        self.open.iter().flat_map(|trees| &trees.homes).map(|home| home.root.clone()).collect()
+        self.open().iter().flat_map(|trees| &trees.homes).map(|home| home.root.clone()).collect()
     }
 
     /// The root of the tree or named folder a file is in.
     pub fn root(&self, file: &Path) -> Option<PathBuf> {
-        self.open.iter().find_map(|trees| trees.tree(file)).map(|(_, root, _)| root)
+        self.open().iter().find_map(|trees| trees.tree(file)).map(|(_, root, _)| root)
     }
 
     /// The facts as `of` gives them, but it waits for nothing: nothing within when they are not loaded yet.
     pub fn loaded(&self, file: &Path) -> Option<Option<Arc<Facts>>> {
-        self.open.iter().find_map(|trees| trees.loaded(file))
+        self.open().iter().find_map(|trees| trees.loaded(file))
     }
 }
 
@@ -262,6 +285,16 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(super) fn plain(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     text.strip_prefix(r"\\?\").map_or_else(|| path.to_path_buf(), PathBuf::from)
+}
+
+/// Only a working tree somebody actually named can become a project.
+pub fn working_tree(path: &Path) -> Option<PathBuf> {
+    let path = plain(&path.canonicalize().ok()?);
+    let root = path.ancestors().find(|part| part.join(".git").exists())?;
+    if root.starts_with(plain(&std::env::temp_dir().canonicalize().ok()?)) {
+        return None;
+    }
+    Some(root.to_path_buf())
 }
 
 /// The folder all working trees of a repository share.

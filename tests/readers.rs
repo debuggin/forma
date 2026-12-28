@@ -279,7 +279,7 @@ fn each_project_answers_for_itself() {
         .unwrap()
     };
     let open = vec![open(&one, &one.root), open(&two, &two.root), open(&inside, &within)];
-    let projects = Projects { open, ..Projects::default() };
+    let projects = Projects { open: open.into(), ..Projects::default() };
     let asked =
         [(&one.root, "called by 1"), (&two.root, "called by nothing"), (&within, "called by nothing")];
     for (root, says) in asked {

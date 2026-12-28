@@ -289,7 +289,7 @@ fn watched() -> std::io::Result<i32> {
 /// Starts a reader, tied to this program. One that nobody waits for gives way to the work of others: its priority is a
 /// step below normal.
 #[cfg(windows)]
-pub(super) fn start(command: &mut Command, is_asked: bool) -> std::io::Result<Child> {
+pub fn start(command: &mut Command, is_asked: bool) -> std::io::Result<Child> {
     use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
     let priority = if is_asked { 0 } else { BELOW_NORMAL_PRIORITY_CLASS };
     std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW | priority);
@@ -298,7 +298,7 @@ pub(super) fn start(command: &mut Command, is_asked: bool) -> std::io::Result<Ch
 
 #[cfg(unix)]
 #[allow(unsafe_code)]
-pub(super) fn start(command: &mut Command, is_asked: bool) -> std::io::Result<Child> {
+pub fn start(command: &mut Command, is_asked: bool) -> std::io::Result<Child> {
     if let Some(Some(group)) = GROUP.get() {
         std::os::unix::process::CommandExt::process_group(command, *group);
     }

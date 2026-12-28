@@ -7,8 +7,8 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
 use axum::response::{IntoResponse, Response};
-use forma::calls::{OPENING, TREES, update};
-use forma::facts::{Base, LANGUAGES, Language, Places, Projects, Reader, Trees};
+use forma::calls::{OPENING, SETUP, TREES, discover, update};
+use forma::facts::{Base, LANGUAGES, Language, Places, Projects, Reader, Trees, start_reader};
 use forma::tools::{INSTRUCTIONS, call, paths, tools};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListToolsResult,
@@ -21,6 +21,7 @@ use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::{Map, Value};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -44,7 +45,7 @@ const PROJECTS_VAR: &str = "FORMA_PROJECTS";
 const STORES_VAR: &str = "FORMA_STORES";
 
 /// The projects these settings name. One that cannot be opened holds up no other.
-fn projects(discovery: &Value) -> Result<Projects> {
+fn projects(discovery: &Value, places: &Places) -> Result<Projects> {
     let mut projects = Projects::default();
     let Some(folder) = std::env::var_os(PROJECTS_VAR).map(PathBuf::from).filter(|folder| folder.is_dir())
     else {
@@ -55,11 +56,10 @@ fn projects(discovery: &Value) -> Result<Projects> {
     let mut files: Vec<_> =
         files.into_iter().filter(|file| file.extension() == Some("json".as_ref())).collect();
     files.sort();
-    let at_once = std::thread::available_parallelism().map_or(4, usize::from);
-    let places = Places::new(at_once);
     for file in files {
-        match open(&file, &stores, &places, discovery) {
-            Ok(trees) => projects.open.push(trees),
+        match open(&file, &stores, places, discovery) {
+            Ok(Some(trees)) => projects.put(trees),
+            Ok(None) => {}
             Err(error) => {
                 let broken = format!("the project in {} could not be opened: {error:#}", file.display());
                 tracing::error!("{broken}");
@@ -72,17 +72,20 @@ fn projects(discovery: &Value) -> Result<Projects> {
 
 /// One project: the tree that was built, folders beside it with scripts that need no build, and the readers. Its facts
 /// stand in a folder with the name of its file.
-fn open(file: &Path, stores: &Path, places: &Places, discovery: &Value) -> Result<Trees> {
+fn open(file: &Path, stores: &Path, places: &Places, discovery: &Value) -> Result<Option<Trees>> {
     let name = file.file_stem().context("it has no name")?;
     let key = name.to_string_lossy();
     let missing = &discovery["missing"][key.as_ref()];
     let environment = &discovery["environment"][key.as_ref()];
     let given: Map<String, Value> = serde_json::from_slice(&std::fs::read(file)?)?;
-    let known = ["built", "folders", "readers"];
+    let known = ["built", "folders", "readers", "disabled"];
     if let Some(odd) = given.keys().find(|name| !known.contains(&name.as_str())) {
         bail!("it has {odd}; there are {}", known.join(", "));
     }
-    let root = given.get("built").and_then(Value::as_str).context("it has no built")?.into();
+    let root = PathBuf::from(given.get("built").and_then(Value::as_str).context("it has no built")?);
+    if given.get("disabled") == Some(&Value::Bool(true)) || !root.try_exists()? {
+        return Ok(None);
+    }
     let folders = match given.get("folders") {
         None => Vec::new(),
         Some(all) => all
@@ -116,7 +119,36 @@ fn open(file: &Path, stores: &Path, places: &Places, discovery: &Value) -> Resul
             trees.missing.insert(language, format!("{} needs {why}", language.name()));
         }
     }
-    Ok(trees)
+    Ok(Some(trees))
+}
+
+/// Ask the same program as run.sh add, without the token. Only the new project is opened.
+fn add(root: &Path, python: &Path, places: &Places) -> Result<()> {
+    let projects = TREES.get().context("the projects are not open")?;
+    let mut known = projects.languages(root).unwrap_or_default();
+    // The database may have been made since the last session.
+    for key in [Language::CSharp, Language::Cpp] {
+        if !projects.notice(root, Some(key)).is_empty() {
+            known.remove(&key);
+        }
+    }
+    let mut command = Command::new(python);
+    command.arg(std::env::current_exe()?.with_file_name("forma_tools.py")).arg(root);
+    command.args(known.into_iter().map(Language::key));
+    command.env_remove(TOKEN_VAR).stdin(Stdio::null()).stdout(Stdio::piped());
+    let output = start_reader(&mut command, false)?.wait_with_output()?;
+    if !output.status.success() {
+        bail!("project setup ended with {}", output.status);
+    }
+    let discovery: Value = serde_json::from_slice(&output.stdout)?;
+    if let Some(file) = discovery["file"].as_str() {
+        let stores = PathBuf::from(std::env::var_os(STORES_VAR).context(STORES_VAR)?);
+        if let Some(trees) = open(Path::new(file), &stores, places, &discovery)? {
+            projects.put(trees);
+            update(vec![root.to_path_buf()], None);
+        }
+    }
+    Ok(())
 }
 
 /// The readers of the languages, and the one for names with its file.
@@ -233,7 +265,7 @@ async fn answer(State(door): State<Arc<Door>>, request: Request) -> Response {
     }
     match request.uri().path() {
         "/mcp" => door.service.handle(request).await.map(Body::new),
-        // An agent has begun to work in this folder. One that is in no project is passed over.
+        // An agent has begun to work in this folder.
         "/update" => match to_bytes(request.into_body(), LONGEST_PATH).await {
             Ok(folder) => {
                 let folder = PathBuf::from(String::from_utf8_lossy(&folder).trim());
@@ -244,6 +276,7 @@ async fn answer(State(door): State<Arc<Door>>, request: Request) -> Response {
                     if let Some(projects) = TREES.get() {
                         notice = projects.notice(&folder, None);
                     }
+                    discover(std::slice::from_ref(&folder), None);
                     update(vec![folder], None);
                 }
                 (StatusCode::ACCEPTED, notice).into_response()
@@ -254,14 +287,24 @@ async fn answer(State(door): State<Arc<Door>>, request: Request) -> Response {
     }
 }
 
-fn begin(discovery: &Value) -> Result<()> {
-    let projects = projects(discovery)?;
-    if !(projects.open.is_empty() && projects.broken.is_empty()) {
+fn begin(discovery: &Value, folders: std::sync::mpsc::Receiver<PathBuf>) -> Result<()> {
+    let places = Places::new(std::thread::available_parallelism().map_or(4, usize::from));
+    let projects = projects(discovery, &places)?;
+    if SETUP.get().is_some() || !projects.open().is_empty() || !projects.broken.is_empty() {
         let named = projects.named();
         // Nobody else sets it.
         let _ = TREES.set(projects);
         // Other trees begin with what is known of these.
         update(named, None);
+    }
+    if let Some(python) = std::env::var_os("FORMA_PYTHON") {
+        std::thread::spawn(move || {
+            for root in folders {
+                if let Err(error) = add(&root, Path::new(&python), &places) {
+                    tracing::error!("{} was not set up: {error:#}", root.display());
+                }
+            }
+        });
     }
     Ok(())
 }
@@ -280,13 +323,18 @@ async fn main() -> Result<()> {
         bail!("{TOKEN_VAR} is empty");
     }
     let (done, ready) = tokio::sync::watch::channel(false);
+    // A search can arrive while the projects are still opening. Keep its folder too.
+    let (setup, folders) = std::sync::mpsc::channel();
+    if std::env::var_os("FORMA_PYTHON").is_some() {
+        let _ = SETUP.set(setup);
+    }
     let start = move || -> Result<()> {
         let discovery = if std::env::var_os("FORMA_DISCOVERY").is_some() {
             serde_json::from_reader(std::io::stdin()).context("checking the readers")?
         } else {
             Value::Null
         };
-        begin(&discovery)?;
+        begin(&discovery, folders)?;
         done.send_replace(true);
         Ok(())
     };
@@ -348,8 +396,9 @@ mod tests {
         std::fs::write(&file, config.to_string()).unwrap();
         let missing = serde_json::json!({"go": "Go from https://go.dev/dl/", "csharp": "the .NET SDK"});
         let discovery = serde_json::json!({"missing": {"shop": missing}});
-        let trees = open(&file, home.path(), &Places::new(1), &discovery).unwrap();
-        let projects = Projects { open: vec![trees], ..Projects::default() };
+        let trees = open(&file, home.path(), &Places::new(1), &discovery).unwrap().unwrap();
+        let projects = Projects::default();
+        projects.put(trees);
         let session = projects.notice(&root, None);
         assert!(session.contains("go.dev") && session.contains(".NET"));
         assert!(projects.notice(home.path(), None).is_empty());

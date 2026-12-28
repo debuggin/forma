@@ -72,7 +72,10 @@ impl Question {
             write!(out, "{} in {files}, from {}", number(hits, "hit"), slashes(&root))?;
         }
         out.push('\n');
-        if let Some(projects) = TREES.get().filter(|p| p.open.iter().any(|t| !t.missing.is_empty())) {
+        if crate::calls::discover(&self.place.paths, Some(&counts.files)) {
+            out += "Forma has begun reading this project. Callers will follow as the files are read.\n";
+        }
+        if let Some(projects) = TREES.get().filter(|p| p.open().iter().any(|t| !t.missing.is_empty())) {
             let mut told = std::collections::BTreeSet::new();
             for file in &counts.files {
                 if let Some(language) = Language::of(&file.path) {

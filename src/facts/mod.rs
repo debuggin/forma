@@ -22,9 +22,9 @@ pub use answer::Lines;
 pub use diff::Both;
 pub use graph::Graph;
 pub use language::{LANGUAGES, Language, Reader};
-pub use places::Places;
+pub use places::{Places, start as start_reader};
 pub use reader::Readers;
-pub use trees::{Base, Projects, Trees};
+pub use trees::{Base, Projects, Trees, working_tree};
 
 use crate::holders;
 use anyhow::Result;

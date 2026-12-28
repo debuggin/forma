@@ -30,6 +30,8 @@ struct Turns {
     begun: usize,
     /// The number the last tree got.
     last: usize,
+    /// Number the lists across trees in the order their readers got a place.
+    granted: usize,
     waiting: HashMap<usize, Waiting>,
 }
 
@@ -87,8 +89,14 @@ impl Places {
     }
 
     /// A place for a tree whose turn it is.
-    pub(super) fn take_in(&self, turn: &Turn, first: bool) -> Option<Place> {
-        (lock(&turn.turns).now() == Some(turn.tree)).then(|| self.take(first)).flatten()
+    pub(super) fn take_in(&self, turn: &Turn, first: bool) -> Option<(Place, usize)> {
+        let mut turns = lock(&turn.turns);
+        if turns.now() != Some(turn.tree) {
+            return None;
+        }
+        let place = self.take(first)?;
+        turns.granted += 1;
+        Some((place, turns.granted))
     }
 
     fn background(&self) -> usize {

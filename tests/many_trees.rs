@@ -62,6 +62,8 @@ fn read(words: &[String]) {
     let world = root.parent().unwrap();
     let own = format!("{}", std::process::id());
     let running = world.join("running");
+    let stem = Path::new(&words[5]).file_stem().unwrap().to_str().unwrap();
+    let (_, turn) = stem.split_once('.').unwrap();
     let list = std::fs::read_to_string(&words[5]).unwrap();
     let slow = world.join("slow").exists();
     // As cargo starts the compiler.
@@ -72,7 +74,7 @@ fn read(words: &[String]) {
         let order = std::fs::OpenOptions::new().append(true).create(true).open(world.join("order"));
         let tree = root.file_name().unwrap().to_string_lossy();
         // In one piece, so that programs that begin together do not mix their lines.
-        order.unwrap().write_all(format!("{tree}\n").as_bytes()).unwrap();
+        order.unwrap().write_all(format!("{turn} {tree}\n").as_bytes()).unwrap();
         beat(&running, if slow { 400 } else { 5 });
         for file in ["a.h", unit] {
             told += &format!("H\t{file}\t{}\n", state(std::fs::read(root.join(file)).unwrap()));
@@ -355,10 +357,19 @@ fn changed(trees: &[(usize, usize)]) -> (World, Trees) {
 }
 
 impl World {
-    /// The trees whose sources were begun with, in this order.
+    /// A child can write after one started later. The server numbers their lists
+    /// when it grants each place, before either child can run.
     fn order(&self) -> Vec<usize> {
         let order = std::fs::read_to_string(self.folder.join("order")).unwrap_or_default();
-        order.lines().map(|tree| tree.trim_start_matches("tree").parse().unwrap()).collect()
+        let mut starts: Vec<_> = order
+            .lines()
+            .map(|line| {
+                let (turn, tree) = line.split_once(" tree").unwrap();
+                (turn.parse::<usize>().unwrap(), tree.parse().unwrap())
+            })
+            .collect();
+        starts.sort_unstable();
+        starts.into_iter().map(|(_, tree)| tree).collect()
     }
 
     /// Has the changes of this tree read in the background.

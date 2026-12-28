@@ -6,13 +6,14 @@ use crate::find::{Found, Line, Place};
 use crate::show::{Answer, Shown};
 use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 mod select;
 use select::Operation;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Row {
     file: Option<usize>,
     number: usize,
@@ -30,6 +31,7 @@ impl Row {
 
 pub(super) struct Stream {
     files: Vec<PathBuf>,
+    source: Vec<Arc<str>>,
     rows: Vec<Row>,
     notes: Vec<String>,
     ok: bool,
@@ -52,10 +54,18 @@ impl Reader {
         let files = paths(&self.files, folder, &mut notes)?;
         let mut rows: Vec<Row> = Vec::new();
         let separate = self.action.each_file();
+        let mut source: Vec<Arc<str>> = Vec::new();
+        let mut total = 0;
         for (id, file) in files.iter().enumerate() {
             ensure!(!unwanted.load(Ordering::Relaxed), "nobody waits for the answer");
             ensure!(file.is_file(), "{} is not a regular file", file.display());
             let text = std::fs::read_to_string(file).with_context(|| file.display().to_string())?;
+            if matches!(self.action, Operation::Count) {
+                let n = text.bytes().filter(|&b| b == b'\n').count();
+                total += n;
+                rows.push(Row::plain(format!("{n} {}", relative(file, folder))));
+                continue;
+            }
             let mut input = Vec::new();
             for (i, line) in text.split_inclusive('\n').enumerate() {
                 let newline = line.ends_with('\n');
@@ -81,11 +91,16 @@ impl Reader {
                 self.action.apply(&mut input)?;
             }
             rows.extend(input);
+            source.push(text.into());
         }
-        if !separate {
+        if matches!(self.action, Operation::Count) {
+            if files.len() > 1 {
+                rows.push(Row::plain(format!("{total} total")));
+            }
+        } else if !separate {
             self.action.apply(&mut rows)?;
         }
-        Ok(Stream { files, rows, ok: notes.is_empty(), notes })
+        Ok(Stream { files, source, rows, ok: notes.is_empty(), notes })
     }
 }
 
@@ -112,30 +127,44 @@ impl Print {
 
 /// Use the same file selection and matching as an unpiped search, before any display budget.
 pub(super) fn search(typed: Typed, folder: &Path, unwanted: &AtomicBool) -> Result<Stream> {
-    let Typed { finder, place, only_files, print, mut notes } = typed;
+    let Typed { finder, place, print, mut notes } = typed;
     let counts = finder.count(&place, unwanted)?;
     notes.extend(counts.unread);
     // The order of explicit operands, including duplicates, matters to head and tail.
-    let files: Vec<_> = if place.paths.iter().all(|p| p.is_file()) {
+    let matched = !counts.files.is_empty();
+    let files: Vec<_> = if print.quiet {
+        Vec::new()
+    } else if place.paths.iter().all(|p| p.is_file()) {
         place
             .paths
             .into_iter()
-            .filter(|path| counts.files.binary_search_by(|c| c.path.cmp(path)).is_ok())
+            .filter(|path| {
+                print.count && print.zeros || counts.files.binary_search_by(|c| c.path.cmp(path)).is_ok()
+            })
             .collect()
     } else {
-        counts.files.into_iter().map(|file| file.path).collect()
+        ensure!(!(print.count && print.zeros), "grep -c on a directory cannot be piped here");
+        counts.files.iter().map(|file| file.path.clone()).collect()
     };
     let mut rows = Vec::new();
+    let mut source = Vec::new();
     for (id, file) in files.iter().enumerate() {
         ensure!(!unwanted.load(Ordering::Relaxed), "nobody waits for the answer");
         let name = relative(file, folder);
-        if only_files {
+        if print.names {
             rows.push(Row::plain(name));
+            continue;
+        }
+        if print.count {
+            let n = counts.files.binary_search_by(|c| c.path.cmp(file)).map_or(0, |i| counts.files[i].hits);
+            let text = if print.filename { format!("{name}:{n}") } else { n.to_string() };
+            rows.push(Row::plain(text));
             continue;
         }
         let bytes = std::fs::read(file)?;
         let found = finder.lines(file, true, &bytes)?;
         ensure!(!found.binary, "{} is not text", file.display());
+        source.push(Arc::from(String::from_utf8_lossy(&bytes).as_ref()));
         let mut last = 0;
         for line in found.lines {
             if print.context && !rows.is_empty() && (last == 0 || line.number > last + 1) {
@@ -152,7 +181,7 @@ pub(super) fn search(typed: Typed, folder: &Path, unwanted: &AtomicBool) -> Resu
             });
         }
     }
-    Ok(Stream { files, ok: !rows.is_empty() && notes.is_empty(), rows, notes })
+    Ok(Stream { files, source, ok: matched && notes.is_empty(), rows, notes })
 }
 
 impl Stream {
@@ -196,7 +225,7 @@ impl Stream {
                     .all(|(k, _)| matches!(*k, "pattern" | "most" | "before" | "after" | "around")),
             "file options on a grep pipe are not supported"
         );
-        let print = Print::new(&given, false);
+        let print = Print::new(program, &given, false);
         let mut input = String::new();
         for line in &self.rows {
             input += &line.text;
@@ -206,6 +235,13 @@ impl Stream {
         }
         let found = finder.lines(Path::new(""), true, input.as_bytes())?;
         self.ok = found.hits > 0;
+        if print.count || print.quiet {
+            self.rows.clear();
+            if !print.quiet && (self.ok || print.zeros) {
+                self.rows.push(Row::plain(found.hits.to_string()));
+            }
+            return Ok(());
+        }
         let mut rows = Vec::new();
         let mut last = 0;
         for line in found.lines {
@@ -228,18 +264,14 @@ impl Stream {
         Ok(())
     }
 
-    pub(super) fn answer(self, since: Instant) -> Result<(Answer, bool)> {
+    pub(super) fn answer(self, since: Instant) -> (Answer, bool) {
         let root = Place { paths: self.files.clone(), ..Place::default() }.root();
         let mut shown: Vec<Shown> = Vec::new();
         let mut previous = None;
         for row in self.rows {
             if shown.is_empty() || row.file != previous {
                 let path = row.file.map(|i| self.files[i].clone()).unwrap_or_default();
-                let source = if row.file.is_some() && crate::holders::language(&path).is_some() {
-                    std::fs::read_to_string(&path)?
-                } else {
-                    String::new()
-                };
+                let source = row.file.map(|i| self.source[i].clone()).unwrap_or_default();
                 shown.push(Shown::new(path, source, Found::default()));
                 previous = row.file;
             }
@@ -252,6 +284,6 @@ impl Stream {
         for note in self.notes.into_iter().rev() {
             answer.start = note + "\n" + &answer.start;
         }
-        Ok((answer, self.ok))
+        (answer, self.ok)
     }
 }

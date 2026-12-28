@@ -443,3 +443,39 @@ fn a_suggestion_never_displaces_a_hit() {
     assert!(answer.len() <= forma::show::LONGEST);
     assert!(!answer.contains("Not shown:"));
 }
+
+#[test]
+fn count_and_filter_the_stream_with_its_original_prefixes() {
+    let tree = tree(&[("a.txt", "aba\nb\naba"), ("b.txt", "b\n")]);
+    let out = typed(
+        &tree,
+        &[
+            "grep -nc a a.txt b.txt | tail -1",
+            "grep -q missing a.txt && cat a.txt; cat a.txt | grep -c a",
+            "wc -l a.txt b.txt | tail -1",
+            "grep -n a b.txt a.txt a.txt | cut -d: -f2 | wc -l",
+            "sed -n '2p;2p' a.txt | wc -l",
+            "nl -ba a.txt | sed -n '2p' | cut -f2",
+            "head -c 4 a.txt | wc -l",
+        ],
+    );
+    assert!(out.contains("tail -1\nb.txt:0\n") && out.contains("Skipped after &&"), "{out}");
+    assert!(out.contains("grep -c a\n2\n") && out.contains("tail -1\n3 total\n"), "{out}");
+    assert!(out.contains("wc -l\n4\n") && out.contains("wc -l\n2\n"), "{out}");
+    assert!(out.contains("\n2:b\n") && out.ends_with("wc -l\n1\n"), "{out}");
+}
+
+#[test]
+fn a_read_carries_only_the_lines_left_after_the_last_stage() {
+    let tree = tree(&[("a.txt", "aa\nβeta\nbb\ncd\n")]);
+    let out = typed(
+        &tree,
+        &[
+            "cat a.txt | tail -n +2 | head -n -1 | cut -c1,3- | grep -F β",
+            "grep -n b a.txt | cut -c3- | grep '^bb$'",
+            "cat a.txt | sed -n '2,$p' | grep -v b | tail -1",
+        ],
+    );
+    assert!(out.contains("\n2:βta\n") && out.contains("\n3:bb\n") && out.ends_with("4:cd\n"), "{out}");
+    assert!(!out.contains("\n1:"), "{out}");
+}

@@ -37,12 +37,13 @@ pub struct Question {
 pub(crate) struct Shown {
     pub file: PathBuf,
     pub found: Found,
-    text: String,
+    text: Arc<str>,
     holders: Arc<Vec<Holder>>,
 }
 
 impl Shown {
-    pub fn new(file: PathBuf, text: String, found: Found) -> Self {
+    pub fn new(file: PathBuf, text: impl Into<Arc<str>>, found: Found) -> Self {
+        let text = text.into();
         let holders = language(&file).map(|lang| known(lang, text.as_bytes())).unwrap_or_default();
         Self { file, found, text, holders }
     }
@@ -102,7 +103,7 @@ impl Question {
     fn read(&self, file: &Counted) -> Result<Shown> {
         let bytes = std::fs::read(&file.path)?;
         let found = self.finder.lines(&file.path, file.named, &bytes)?;
-        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let text: Arc<str> = String::from_utf8_lossy(&bytes).as_ref().into();
         Ok(Shown::new(file.path.clone(), text, found))
     }
 }

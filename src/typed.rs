@@ -15,8 +15,6 @@ use std::time::Instant;
 struct Typed {
     pub finder: Finder,
     pub place: Place,
-    /// Only the files with their counts.
-    pub only_files: bool,
     print: Print,
     /// What the caller should know of it, a line for each.
     pub notes: Vec<String>,
@@ -66,7 +64,9 @@ const GREP: Flags = &[
     (&["-P", "--perl-regexp"], Sets("perl")),
     (&["-i", "-y", "--ignore-case"], Sets("ignore case")),
     (&["--no-ignore-case"], Sets("case")),
-    (&["-l", "--files-with-matches", "-c", "--count", "-q", "--quiet", "--silent"], Sets("only files")),
+    (&["-l", "--files-with-matches"], Sets("only files")),
+    (&["-c", "--count"], Sets("count")),
+    (&["-q", "--quiet", "--silent"], Sets("quiet")),
     (&["-o", "--only-matching"], Sets("only match")),
     (&["-v", "--invert-match"], Sets("invert")),
     (&["-w", "--word-regexp"], Sets("word")),
@@ -103,7 +103,9 @@ const RIPGREP: Flags = &[
     (&["-i", "--ignore-case"], Sets("ignore case")),
     (&["-s", "--case-sensitive"], Sets("case")),
     (&["-S", "--smart-case"], Sets("smart case")),
-    (&["-l", "--files-with-matches", "-c", "--count", "-q", "--quiet"], Sets("only files")),
+    (&["-l", "--files-with-matches"], Sets("only files")),
+    (&["-c", "--count"], Sets("count")),
+    (&["-q", "--quiet"], Sets("quiet")),
     (&["-o", "--only-matching"], Sets("only match")),
     (&["-v", "--invert-match"], Sets("invert")),
     (&["-w", "--word-regexp"], Sets("word")),
@@ -230,12 +232,12 @@ fn pipeline(
         reader.read(folder, unwanted)?
     } else {
         let typed = search(name, first.peekable(), folder)?;
-        if stages.len() == 0 {
+        if stages.len() == 0 && !typed.print.quiet {
             let question = Question {
                 finder: typed.finder,
                 place: typed.place,
                 limit: None,
-                only_files: typed.only_files,
+                only_files: typed.print.names || typed.print.count,
                 since,
             };
             let mut answer = question.answer(unwanted)?;
@@ -247,7 +249,7 @@ fn pipeline(
         }
         pipe::search(typed, folder, unwanted)?
     };
-    stages.try_fold(stream, |stream, words| stream.pipe(words))?.answer(since)
+    Ok(stages.try_fold(stream, |stream, words| stream.pipe(words))?.answer(since))
 }
 
 fn search(
@@ -290,7 +292,7 @@ fn search(
             }
             Program::AstGrep
         }
-        _ => bail!("'{name}' is none of grep, git grep, rg and ast-grep"),
+        _ => bail!("'{name}' is not a supported search or file read"),
     };
     let mut given = flags(program, words)?;
     given.set.extend(before);
@@ -438,11 +440,19 @@ struct Print {
     number: bool,
     filename: bool,
     context: bool,
+    names: bool,
+    count: bool,
+    quiet: bool,
+    zeros: bool,
 }
 
 impl Print {
-    fn new(given: &Given, files: bool) -> Self {
+    fn new(program: Program, given: &Given, files: bool) -> Self {
         Self {
+            names: given.is("only files"),
+            quiet: given.is("quiet"),
+            count: given.is("count"),
+            zeros: program == Program::Grep,
             number: given.is("number") && !given.is("no number"),
             filename: (files || given.is("filename")) && !given.is("no filename"),
             context: given.taken.iter().any(|(key, _)| matches!(*key, "around" | "before" | "after")),
@@ -473,8 +483,8 @@ fn text(program: Program, mut given: Given, folder: &Path) -> Result<Typed> {
             bail!("'{}' is no path here; what a commit had is not searched", other.text());
         }
         let place = Place { paths: tracked(&given.others, folder)?, hidden: true, ..Place::default() };
-        let print = Print::new(&given, true);
-        return Ok(Typed { finder, place, only_files: given.is("only files"), print, notes });
+        let print = Print::new(program, &given, true);
+        return Ok(Typed { finder, place, print, notes });
     }
     if is_grep && !given.is("deep") && given.others.is_empty() {
         bail!("no file or folder is named; for a whole folder grep needs -r");
@@ -498,8 +508,8 @@ fn text(program: Program, mut given: Given, folder: &Path) -> Result<Typed> {
         hidden: is_grep || given.is("hidden") || given.less > 1,
         ignored: given.is("all") || given.less > 0,
     };
-    let print = Print::new(&given, place.paths.len() != 1 || place.paths[0].is_dir());
-    Ok(Typed { finder, place, only_files: given.is("only files"), print, notes })
+    let print = Print::new(program, &given, place.paths.len() != 1 || place.paths[0].is_dir());
+    Ok(Typed { finder, place, print, notes })
 }
 
 fn syntax(given: &Given, folder: &Path) -> Result<Typed> {
@@ -513,7 +523,7 @@ fn syntax(given: &Given, folder: &Path) -> Result<Typed> {
         notes.push("The pattern is no whole piece of code in this language, so it may never fit".to_string());
     }
     let place = Place { paths, globs: given.all("glob"), ..Place::default() };
-    Ok(Typed { finder, place, only_files: false, print: Print::default(), notes })
+    Ok(Typed { finder, place, print: Print::default(), notes })
 }
 
 /// The files git keeps that fit these paths, as git itself finds them.
@@ -655,7 +665,8 @@ fn split(line: &str) -> Result<Vec<Command>> {
     let next = |at: usize| signs.get(at + 1).copied();
     while at < signs.len() {
         let sign = signs[at];
-        let begun = word.as_ref().map(Word::text);
+        let begun = word.is_some();
+        let drive = word.as_ref().is_some_and(|w| w.text.get(1).is_some_and(|(c, _)| *c == ':'));
         let mut put = |sign: char, quoted: bool| word.get_or_insert_default().text.push((sign, quoted));
         match sign {
             '\'' => {
@@ -689,9 +700,8 @@ fn split(line: &str) -> Result<Vec<Command>> {
                 }
             }
             '\\' => {
-                let begun = begun.unwrap_or_default();
                 // A path of Windows is not meant to lose its signs.
-                let is_path = begun.chars().nth(1) == Some(':') || begun.is_empty() && next(at) == Some('\\');
+                let is_path = drive || !begun && next(at) == Some('\\');
                 match next(at) {
                     Some('\n') => at += 1,
                     Some(one) if is_path && one != '\'' => put('\\', true),
@@ -744,7 +754,7 @@ fn split(line: &str) -> Result<Vec<Command>> {
                 is_plain(sign, next(at))?;
                 put(sign, false);
             }
-            '#' if begun.is_none() => {
+            '#' if !begun => {
                 while at < signs.len() && signs[at] != '\n' {
                     at += 1;
                 }
@@ -931,13 +941,13 @@ mod tests {
             answers(line, Path::new("."), Instant::now(), &AtomicBool::new(false)).pop().unwrap().start
         };
         assert!(refused("cat Cargo.toml | sort -u").contains("the pipe | sort"));
-        assert!(refused("cd src; ls").contains("'ls' is none of grep"));
+        assert!(refused("cd src; ls").contains("'ls' is not a supported"));
         assert!(refused("grep -rn \"$NAME\" src").contains("a variable ($N...)"));
         assert!(refused("grep -rn $(cat a) src").contains("a command within the command"));
         assert!(refused("grep -rn a src > out").contains("a redirection (>)"));
         assert!(refused("grep -rnz a src").contains("the flag -z is not read here"));
         assert!(refused("rg --files src").contains("the flag --files is not read here"));
-        assert!(refused("ls src").contains("'ls' is none of grep"));
+        assert!(refused("ls src").contains("'ls' is not a supported"));
         assert!(refused("grep -rn 'a src").contains("a ' is not closed"));
     }
 

@@ -73,14 +73,13 @@ pub(super) fn parse(name: &str, words: &[Word]) -> Result<Option<Reader>> {
             }
             continue;
         }
-        let value = |rest: &str| -> Result<String> {
+        let mut value = |rest: &str| -> Result<String> {
             if rest.is_empty() {
                 args.next().map(Word::text).with_context(|| format!("missing value after {arg}"))
             } else {
                 Ok(rest.into())
             }
         };
-        let mut value = value;
         let unsupported = || anyhow::anyhow!("the flag {arg} of {name} is not read here");
         match &mut action {
             Cat | Number { .. } if name == "cat" && matches!(&*arg, "-n" | "-b") => {
@@ -91,7 +90,10 @@ pub(super) fn parse(name: &str, words: &[Word]) -> Result<Option<Reader>> {
                 let v = value(rest)?;
                 match (flag, &*v) {
                     ("-b", "a" | "t") => *blanks = v == "a",
-                    ("-w", _) => *width = v.parse()?,
+                    ("-w", _) => {
+                        *width = v.parse()?;
+                        ensure!(*width < crate::show::LONGEST, "an nl number is wider than the answer");
+                    }
                     ("-s", _) => *separator = v,
                     _ => return Err(unsupported()),
                 }
@@ -239,11 +241,14 @@ impl Operation {
                 }
             }
             Sed(ranges) => {
-                let mut n = 0;
-                rows.retain(|_| {
-                    n += 1;
-                    ranges.iter().any(|r| r.contains(&(n - 1)))
-                });
+                let mut selected = Vec::new();
+                for (index, row) in rows.drain(..).enumerate() {
+                    let copies = ranges.iter().filter(|r| r.contains(&index)).count();
+                    if copies > 0 {
+                        selected.extend(std::iter::repeat_n(row, copies));
+                    }
+                }
+                *rows = selected;
             }
             Cut { ranges, delimiter, suppress } => {
                 let take = |i| ranges.iter().any(|r| r.contains(&i));

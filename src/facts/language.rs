@@ -19,6 +19,7 @@ pub enum Language {
     Rust,
     Lua,
     Python,
+    TypeScript,
     Shell,
     PowerShell,
     Batch,
@@ -27,13 +28,14 @@ pub enum Language {
     Names,
 }
 
-pub const LANGUAGES: [Language; 9] = [
+pub const LANGUAGES: [Language; 10] = [
     Language::Cpp,
     Language::Go,
     Language::CSharp,
     Language::Rust,
     Language::Lua,
     Language::Python,
+    Language::TypeScript,
     Language::Shell,
     Language::PowerShell,
     Language::Batch,
@@ -49,6 +51,11 @@ impl Language {
             "rs" => Self::Rust,
             "lua" => Self::Lua,
             "py" => Self::Python,
+            "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs"
+                if !path.iter().any(|part| part == "node_modules") =>
+            {
+                Self::TypeScript
+            }
             "sh" | "bash" => Self::Shell,
             "ps1" | "psm1" => Self::PowerShell,
             "bat" | "cmd" => Self::Batch,
@@ -87,6 +94,7 @@ impl Language {
             Self::Rust => "Rust",
             Self::Lua => "Lua",
             Self::Python => "Python",
+            Self::TypeScript => "TypeScript/JavaScript",
             Self::Shell => "shell",
             Self::PowerShell => "PowerShell",
             Self::Batch => "batch",
@@ -103,6 +111,7 @@ impl Language {
             Self::Rust => "rust",
             Self::Lua => "lua",
             Self::Python => "python",
+            Self::TypeScript => "typescript",
             Self::Shell => "shell",
             Self::PowerShell => "powershell",
             Self::Batch => "batch",
@@ -117,7 +126,7 @@ impl Language {
 
     /// Whether its code can be read as it lies there, in any folder and without a build.
     pub(super) fn needs_no_build(self) -> bool {
-        matches!(self, Self::Lua | Self::Python) || self.is_shell()
+        matches!(self, Self::Lua | Self::Python | Self::TypeScript) || self.is_shell()
     }
 
     /// Whether its functions are called by a command, that is looked up by its whole name.
@@ -156,7 +165,7 @@ impl Language {
             Self::Go => name(file) == "go.mod",
             Self::Rust => name(file) == "Cargo.toml",
             Self::Lua => file.ends_with(".lua"),
-            Self::Python | Self::Shell | Self::PowerShell | Self::Batch => {
+            Self::Python | Self::TypeScript | Self::Shell | Self::PowerShell | Self::Batch => {
                 Self::of(Path::new(file)) == Some(self)
             }
             Self::Cpp | Self::CSharp | Self::Names => false,
@@ -274,7 +283,14 @@ impl Reader {
     /// The call that reads the units named in `list`. A file of the tree that is not in `root` but in `built` is one that
     /// a build has made.
     pub(super) fn command(&self, root: &Path, built: &Path, list: &Path, out: &Path) -> Command {
-        let mut command = Command::new(&self.program);
+        let mut command = if self.language == Language::TypeScript {
+            let node = self.environment.iter().rev().find(|(key, _)| key == "NODE");
+            let mut node = Command::new(node.map_or("node", |(_, path)| path.as_str()));
+            node.arg(&self.program);
+            node
+        } else {
+            Command::new(&self.program)
+        };
         let slashes =
             |path: &Path| path.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_string();
         if self.language == Language::Cpp {
@@ -309,6 +325,19 @@ mod tests {
         "run/x.lua",
         "src/y.cpp",
     ];
+
+    #[test]
+    fn typescript_and_javascript_are_read_together() {
+        let files = ["a.ts", "a.tsx", "a.mts", "a.cts", "a.js", "a.jsx", "a.mjs", "a.cjs"];
+        let language = Language::of(Path::new(files[0])).unwrap();
+        assert_eq!(language.key(), "typescript");
+        let more = ["tsconfig.json", "node_modules/lib/index.js", "web/node_modules/ts/lib.d.ts"];
+        assert_eq!(language.units(files.into_iter().chain(more)).len(), files.len());
+        for file in files {
+            assert_eq!(Language::of_unit(file), Some(language));
+            assert!(crate::holders::language(Path::new(file)).is_some());
+        }
+    }
 
     #[test]
     fn the_units_of_a_tree() {

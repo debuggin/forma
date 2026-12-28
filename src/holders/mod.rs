@@ -108,6 +108,12 @@ fn kinds(lang: Lang) -> Option<Kinds> {
                     "generator_function_declaration",
                     "method_definition",
                     "variable_declarator",
+                    "pair",
+                    "public_field_definition",
+                    "field_definition",
+                    "assignment_expression",
+                    "method_signature",
+                    "export_statement",
                 ],
                 &[
                     "class_declaration",
@@ -451,10 +457,27 @@ fn name_in_code(lang: SupportLang, node: Node, text: &[u8]) -> Option<String> {
             let value = values.named_child(0)?;
             (value.kind() == "function_definition").then(|| node.named_child(0).map(|n| read(n, text)))?
         }
-        (SupportLang::JavaScript | SupportLang::TypeScript | SupportLang::Tsx, "variable_declarator") => {
-            let value = field("value")?;
-            matches!(value.kind(), "arrow_function" | "function_expression" | "function")
-                .then(|| read(node.child_by_field_name("name").expect("a declarator has a name"), text))
+        (
+            SupportLang::JavaScript | SupportLang::TypeScript | SupportLang::Tsx,
+            "variable_declarator"
+            | "pair"
+            | "public_field_definition"
+            | "field_definition"
+            | "assignment_expression"
+            | "export_statement",
+        ) => {
+            let value = field("value").or_else(|| field("right"))?;
+            if !matches!(value.kind(), "arrow_function" | "function_expression" | "function") {
+                return None;
+            }
+            if node.kind() == "export_statement" {
+                return Some("default".into());
+            }
+            let key = field("name")
+                .or_else(|| field("key"))
+                .or_else(|| field("property"))
+                .or_else(|| field("left"))?;
+            Some(read(key, text))
         }
         (SupportLang::CSharp, "indexer_declaration") => Some("this[]".into()),
         (SupportLang::CSharp, "destructor_declaration") => Some(format!("~{}", read(field("name")?, text))),

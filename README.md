@@ -204,6 +204,7 @@ fields. Where this information comes from depends on the language:
 | What | Source of the information |
 |---|---|
 | C, C++, Go, C#, Rust | their own compilers |
+| TypeScript, JavaScript | [the TypeScript compiler](readers/typescript/README.md), with the types it can infer for JavaScript |
 | Python | Pyrefly, a type checker |
 | Lua | its syntax, when that is enough to resolve a call |
 | shell, PowerShell, batch | their syntax, when that is enough to resolve a call |

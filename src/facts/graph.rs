@@ -382,7 +382,10 @@ impl Graph {
                 what: row.get(4)?,
             };
             // What a template leaves open, one of its instances may have settled.
-            if call.pointer || !settled.contains(&(call.source, call.file, call.line)) {
+            if call.pointer
+                || !settled.contains(&(call.source, call.file, call.line))
+                || Language::of(Path::new(&files[call.file as usize])) == Some(Language::TypeScript)
+            {
                 open.push((call, states.told(piece)));
             }
         }

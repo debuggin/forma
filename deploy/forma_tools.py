@@ -29,13 +29,16 @@ def remedies(system, machine, path=None):
     llvm = "https://github.com/llvm/llvm-project/releases"
     archive = ""
     if system == "win32":
+        node = "winget install OpenJS.NodeJS.LTS"
         go, dotnet = "winget install GoLang.Go", "winget install Microsoft.DotNet.SDK.11"
         rust, cmake = "winget install Rustlang.Rustup", "winget install Kitware.CMake"
         target = "aarch64" if machine.lower() in ("arm64", "aarch64") else "x86_64"
         archive = f"clang%2Bllvm-23.1.7-{target}-pc-windows-msvc"
     elif system == "darwin":
+        node = "brew install node"
         go, dotnet, rust, cmake = "brew install go", "brew install --cask dotnet-sdk", "brew install rust", "brew install cmake"
     else:
+        node = linux_install(path, "nodejs", "nodejs", "nodejs")
         arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(machine)
         go = f'curl -fsSL https://go.dev/dl/go1.27.5.linux-{arch}.tar.gz | tar -xzC "$HOME"' if arch else "https://go.dev/dl/"
         dotnet = "curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 11.0"
@@ -46,6 +49,7 @@ def remedies(system, machine, path=None):
     get = (f'curl -fsSL {llvm}/download/llvmorg-23.1.7/{archive}.tar.xz | tar -xJC "$HOME"'
            if archive else "brew install llvm" if system == "darwin" else f"{llvm}/tag/llvmorg-23.1.7")
     return {
+        "node": f"Node.js 18 or newer: {node}",
         "llvm": f"LLVM 23.1 archive: {get}", "go": f"Go 1.27.4 or newer: {go}", "dotnet": f".NET 11 SDK: {dotnet}",
         "cmake": f"CMake 3.28 or newer: {cmake}", "ninja": "Ninja: winget install Ninja-build.Ninja",
         "cargo": f"Rust 1.96 or newer: {rust}", "rustc": f"Rust 1.96 or newer: {rust}",
@@ -54,10 +58,11 @@ def remedies(system, machine, path=None):
 
 NEED = remedies(sys.platform, platform.machine())
 LLVM = NEED["llvm"]
-MINIMUM = {"go": (1, 27, 4), "dotnet": (11,), "cargo": (1, 96), "rustc": (1, 96), "cmake": (3, 28)}
+MINIMUM = {"go": (1, 27, 4), "dotnet": (11,), "cargo": (1, 96), "rustc": (1, 96), "cmake": (3, 28), "node": (18,)}
 EXTENSIONS = {
     "cpp": "c cc cpp cxx h hh hpp inl", "rust": "rs", "csharp": "cs csproj", "go": "go",
     "lua": "lua", "python": "py", "shell": "sh bash", "powershell": "ps1 psm1", "batch": "bat cmd",
+    "typescript": "ts tsx mts cts js jsx mjs cjs",
 }
 
 
@@ -172,7 +177,7 @@ class Tools:
     def bins(self, name):
         yield from self.path
         sub = {"cargo": ".cargo/bin", "rustc": ".cargo/bin", "go": "go/bin",
-               "dotnet": "dotnet", "cmake": "CMake/bin"}.get(name)
+               "dotnet": "dotnet", "cmake": "CMake/bin", "node": "nodejs"}.get(name)
         for base in self.roots:
             if sub:
                 yield base / sub
@@ -180,6 +185,12 @@ class Tools:
                 yield base / ".dotnet"
                 yield base / "share/dotnet"
             yield base / "bin"
+        if name == "node":
+            for key in ("NVM_SYMLINK", "VOLTA_HOME"):
+                if self.env.get(key):
+                    yield Path(self.env[key]) / ("bin" if key == "VOLTA_HOME" else "")
+            for base in self.roots:
+                yield from (base / ".nvm/versions/node").glob("*/bin")
         if windows() and name in ("cmake", "ninja"):
             for vs in self.visual_studio():
                 yield vs / "Common7/IDE/CommonExtensions/Microsoft/CMake" / ("CMake/bin" if name == "cmake" else "Ninja")
@@ -347,7 +358,8 @@ def languages(root):
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if listed.returncode:
         raise ValueError(f"{root} is no git tree")
-    extensions = {Path(p).suffix.lstrip(".") for p in os.fsdecode(listed.stdout).split("\0")}
+    extensions = {Path(p).suffix.lstrip(".") for p in os.fsdecode(listed.stdout).split("\0")
+                  if "node_modules" not in p.split("/")}
     return {key for key, suffixes in EXTENSIONS.items() if extensions.intersection(suffixes.split())}
 
 
@@ -363,6 +375,8 @@ def projects(env, *, include_disabled=False):
 
 
 def program(place, key):
+    if key == "typescript":
+        return place / "forma-typescript/forma-typescript.cjs"
     if key == "csharp":
         place = place / "forma-csharp"
     if key in ("batch", "powershell"):
@@ -382,10 +396,13 @@ def runtime(tools, keys):
     """The Go reader runs go, the Rust reader runs cargo, and the .NET host needs the SDK's root."""
     env = tools.env
     missing = {}
-    for key, name in (("go", "go"), ("rust", "cargo"), ("rust", "rustc"), ("csharp", "dotnet")):
+    for key, name in (("go", "go"), ("rust", "cargo"), ("rust", "rustc"), ("csharp", "dotnet"), ("typescript", "node")):
         if key not in keys:
             continue
         if binary := tools.find(name):
+            if name == "node":
+                env["NODE"] = str(binary)
+                continue
             if binary.parent != Path(env["PATH"].split(os.pathsep, 1)[0]):
                 env["PATH"] = str(binary.parent) + os.pathsep + env["PATH"]
             if name == "dotnet":
@@ -479,7 +496,7 @@ def reader_environment(env, key, own):
     original = env | own
     tools = Tools(original.copy(), own=own)
     found, missing = runtime(tools, [key])
-    changes = {k: v for k, v in found.items() if original.get(k) != v}
+    changes = {k: v for k, v in found.items() if original.get(k) != v or (key == "typescript" and k == "NODE")}
     # A reader inherits the server's environment. Replace rejected settings there too.
     for k in original.keys() - found.keys():
         binary = tools.find(k.lower()) if k in ("CARGO", "RUSTC") else None
@@ -522,7 +539,7 @@ def inspect_projects(env, pool, added):
             own = reader.get("environment", {})
             if not isinstance(own, dict) or not all(isinstance(v, str) for v in own.values()):
                 continue
-            if key in ("go", "rust", "csharp"):
+            if key in ("go", "rust", "csharp", "typescript"):
                 checks[path.stem, key] = check(key, tuple(sorted(own.items())))
             binary = Path(reader["program"])
             if not binary.is_file():

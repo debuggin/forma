@@ -36,6 +36,23 @@ class Discovery(unittest.TestCase):
         self.versions = {}
         tools.ignored.cache_clear()
 
+    def test_typescript_and_javascript_share_node_and_its_advice(self):
+        self.file(tools.program(self.place, "typescript"))
+        self.file(self.projects / "shop.json", json.dumps({
+            "built": str(self.root), "readers": {
+                "typescript": {"program": str(tools.program(self.place, "typescript"))},
+            },
+        }))
+        for suffix in "ts tsx mts cts js jsx mjs cjs".split():
+            with mock.patch("subprocess.run", return_value=mock.Mock(returncode=0, stdout=f"a.{suffix}\0".encode())):
+                self.assertEqual(tools.languages(self.root), {"typescript"})
+        with mock.patch.object(tools, "languages", return_value={"typescript"}):
+            self.assertIn("Node.js", tools.prepare(self.env)["missing"]["shop"]["typescript"])
+            node = self.tool("node", "v24.12.0", "nodejs")
+            report = tools.prepare(self.env)
+            self.assertFalse(report["missing"])
+            self.assertEqual(report["environment"]["shop"]["typescript"]["NODE"], str(node))
+
     def test_a_departed_compiler_does_not_hide_the_one_on_path(self):
         for name, version in (("cargo", "1.96.0"), ("rustc", "1.99.0"), ("cmake", "3.30.0")):
             compiler = self.tool(name, version)

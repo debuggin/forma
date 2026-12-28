@@ -50,6 +50,7 @@ installed nor waiting in `new`. Otherwise the build fails and the previous progr
 | `pyrefly`, which `forma-python` calls | Rust. The source of release 1.5.3 is fetched from GitHub, unless the folder already contains a `pyrefly` |
 | `forma-go` | Go 1.27.4 or newer |
 | `forma-csharp` | The .NET 11 SDK |
+| `forma-typescript`, for TypeScript and JavaScript | Node.js 18 or newer. The build fetches a checked copy of TypeScript 6.0.3 for projects without a supported compiler |
 | `forma-cpp` | CMake 3.28 or newer and the full LLVM 23.1 archive for your system, including Clang headers and static libraries. On Windows also install Ninja and Visual Studio's Desktop development with C++ workload |
 
 Unpack the LLVM archive under your home directory or `/opt`, keeping its release folder name. A compiler-only
@@ -73,7 +74,9 @@ Both ways use the languages in the working tree, including untracked files that 
 For C++ generate the compilation database, for example with
 `cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`. Forma takes the newest database naming sources
 in this tree, including in ignored build folders. For C#, restore the projects first. The reader then asks MSBuild
-for the command lines. Go modules and Rust workspaces are found by their readers.
+for the command lines. Go modules and Rust workspaces are found by their readers. For TypeScript and JavaScript,
+Forma finds Node.js and passes its path to the reader, which uses a supported compiler from the project or the
+copy installed with the reader.
 
 Forma picks up new languages at session start or when a search hits them. It supplies the extra readers in memory
 and leaves the file as you wrote it. To take a project out, set `"disabled": true` alongside `built` and run
@@ -98,7 +101,7 @@ Here is an example for `harbour.json`.
 |---|---|
 | `built` | The repository, given as the working tree in which you build it. All other worktrees of that repository are covered as well |
 | `readers` | The program for each language; [readers/README.md](../readers/README.md#setting-them-up) describes them |
-| `folders` | Optional: additional folders whose Lua, Python and shell, PowerShell and batch scripts should be read |
+| `folders` | Additional folders whose Lua, Python, TypeScript, JavaScript, shell, PowerShell and batch scripts should be read |
 | `disabled` | Set to `true` to leave this project out, including its other working trees |
 
 Paths must be absolute, on Windows in the form `C:/Users/me/harbour`; `~` is not expanded.

@@ -13,6 +13,7 @@ that its callers are not known, and the other languages work as usual.
 | `rust` | Rust | the outermost `Cargo.toml` | rustc, through cargo | Rust | the same Rust, and the dependencies on disk |
 | `lua` | Lua | a file | its syntax | Rust | nothing |
 | `python` | Python | a file | Pyrefly 1.5.3 | Rust | Pyrefly |
+| [`typescript`](typescript/README.md) | TypeScript, JavaScript | a file | the TypeScript compiler | Node.js 18 or newer | the same Node.js |
 | `shell` | shell, PowerShell, batch | a file | its syntax | Rust | nothing |
 | `names` | whatever is connected by a registered name | its names file | syntax, SQLite, Postgres' parser | Rust, a C compiler | git |
 
@@ -32,6 +33,7 @@ describes the rest of that file. A language that isn't listed is not read. This 
   "rust": { "program": "/opt/forma/forma-rust", "arguments": ["--all-features"] },
   "lua": { "program": "/opt/forma/forma-lua", "arguments": ["scripts/lib,scripts:scripts/jobs"] },
   "python": { "program": "/opt/forma/forma-python", "arguments": ["--pyrefly", "/opt/forma/pyrefly"] },
+  "typescript": { "program": "/opt/forma/forma-typescript/forma-typescript.cjs" },
   "shell": { "program": "/opt/forma/forma-shell" },
   "powershell": { "program": "/opt/forma/forma-shell" },
   "batch": { "program": "/opt/forma/forma-shell" },
@@ -51,14 +53,14 @@ background.
 
 No reader fetches anything from the network.
 
-`folders` in the project's file lists additional folders whose Lua, Python and shell, PowerShell and batch scripts are
+`folders` in the project's file lists additional folders whose Lua, Python, TypeScript, JavaScript, shell, PowerShell and batch scripts are
 read too. Such a folder can be a separate repository, a folder outside any repository,
 or one that git ignores in the tree named by `built`. Each has its own set of facts.
 
 ## How the server calls one
 
 `<program> --root <tree> --built <tree that was built> --units <file with a unit in each line> --out <file> [--commands
-<folder>] [arguments]`. The C++ reader has a command line of its own.
+<folder>] [arguments]`. The C++ reader has a command line of its own. For TypeScript, `node` comes before `<program>`.
 
 - `--root` is the working tree the query is about. Files that only a build produces and git ignores are taken from
   `--built`.
@@ -81,4 +83,5 @@ Lua and the scripts are marked in the cases themselves, and those for `names` ar
 | C# | `cargo test --test csharp -- --ignored`, with `FORMA_CSHARP` set and `dotnet` in the PATH |
 | Go | `go test` in `readers/go` |
 | Python | `cargo test -p forma-python -- --ignored`, with `FORMA_PYREFLY` set and Python in the PATH, since the test runs the code |
+| TypeScript, JavaScript | `node readers/typescript/test.cjs <folder of the typescript package>` |
 | Rust, Lua, shell, names | `cargo test --workspace` |

@@ -83,10 +83,11 @@ fn differences(told: &str) -> (Pairs, Pairs, usize) {
 fn reader(folder: &Path, root: &Path, file: &str, target: &str) -> Command {
     let program = std::env::var("FORMA_CPP").expect("FORMA_CPP names the C++ reader, built from readers/cpp");
     let root = root.to_string_lossy().replace('\\', "/");
+    // Keep debug file names absolute even when the source and temporary folder share a parent.
     let command = serde_json::json!([{
         "directory": folder,
         "file": format!("{root}/{file}"),
-        "command": format!("clang++ --target={target} -std=c++23 -fno-exceptions -fconstexpr-steps=100000000 -c \"{root}/{file}\""),
+        "command": format!("clang++ --target={target} -fdebug-compilation-dir=/ -std=c++23 -fno-exceptions -fconstexpr-steps=100000000 -c \"{root}/{file}\""),
     }]);
     std::fs::write(folder.join("compile_commands.json"), command.to_string()).unwrap();
     let mut run = Command::new(program);

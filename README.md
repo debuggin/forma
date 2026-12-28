@@ -74,8 +74,7 @@ it can read every file the server can read.
 ### Your projects
 
 Start an agent session in a Git working tree, or search a path in it. Forma records the project in
-`~/.forma/projects` and begins reading it in the background. You get the hits straight away and the callers
-as the files are read. All worktrees of the repository share one project. Searches also work outside Git.
+`~/.forma/projects`. All worktrees of the repository share one project. Searches also work outside Git.
 
 Prepare the project as for a local build. C++ needs a `compile_commands.json`, Rust a `Cargo.lock`, Go its modules and
 C# restored projects. [deploy/README.md](deploy/README.md) explains which folders Forma skips, how to leave out

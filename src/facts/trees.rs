@@ -302,9 +302,6 @@ pub(super) fn plain(path: &Path) -> PathBuf {
 pub fn working_tree(path: &Path) -> Option<PathBuf> {
     let path = plain(&path.canonicalize().ok()?);
     let root = path.ancestors().find(|part| part.join(".git").exists())?;
-    if root.starts_with(plain(&std::env::temp_dir().canonicalize().ok()?)) {
-        return None;
-    }
     Some(root.to_path_buf())
 }
 

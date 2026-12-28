@@ -66,7 +66,7 @@ The scripts try the shell's `PYTHON` first and look for another interpreter if t
 
 The first session in a Git working tree or search of a path in it sets up the project while the server keeps
 answering. The project's file names the main working tree, even when the session is in another one. Forma only
-looks where an agent works. It skips temporary trees, repositories inside another project's named folders and
+looks where an agent works. It skips repositories inside another project's named folders and
 trees without a language it reads. To set one up by hand, run `sh run.sh add "/path/to/project"` from this folder.
 
 Both ways use the languages in the working tree, including untracked files that Git doesn't ignore.

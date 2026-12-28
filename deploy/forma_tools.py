@@ -7,7 +7,6 @@ import re
 import shutil
 import sys
 import subprocess
-import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from pathlib import Path
@@ -419,10 +418,6 @@ def main_tree(root):
 def add(root, place, env, *, automatic=False, known=()):
     here = root
     root = main_tree(here)
-    if automatic:
-        temp = Path(tempfile.gettempdir()).resolve()
-        if root.is_relative_to(temp) or here.is_relative_to(temp):
-            return
     folder = Path(env["FORMA_PROJECTS"])
     for path, project in projects(env, include_disabled=True):
         built = Path(project["built"]).resolve()

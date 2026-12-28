@@ -6,7 +6,6 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 import forma_tools as tools
 
@@ -19,7 +18,6 @@ class Projects(unittest.TestCase):
         self.place = self.home / ".forma"
         self.folder = self.place / "projects"
         self.env = dict(os.environ, FORMA_PROJECTS=str(self.folder), FORMA_STORES=str(self.place / "stores"))
-        self.enterContext(mock.patch("tempfile.gettempdir", return_value=str(self.home / "tmp")))
 
     def tree(self, name, file="fare.lua"):
         root = self.home / name
@@ -48,8 +46,7 @@ class Projects(unittest.TestCase):
         self.assertEqual(Path(project["built"]), main)
         self.assertEqual(set(project["readers"]), {"lua", "python"})
 
-    def test_temporary_and_text_only_trees_stay_out(self):
-        self.assertIsNone(self.add(self.tree("tmp/one")))
+    def test_text_only_trees_stay_out(self):
         self.assertIsNone(self.add(self.tree("two", "note.md")))
         self.assertFalse(list(self.folder.glob("*.json")))
 

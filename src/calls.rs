@@ -23,28 +23,22 @@ pub static OPENING: AtomicBool = AtomicBool::new(false);
 pub static SETUP: OnceLock<Sender<PathBuf>> = OnceLock::new();
 
 /// A session asks about the whole tree. Searches in known projects need setup only for a new language.
-pub fn discover(paths: &[PathBuf], hits: Option<&[Counted]>) -> bool {
-    let Some(setup) = SETUP.get() else { return false };
-    let mut reading = false;
+pub fn discover(paths: &[PathBuf], hits: Option<&[Counted]>) {
+    let Some(setup) = SETUP.get() else { return };
     for path in paths {
         let Some(root) = working_tree(path) else { continue };
         let known = TREES.get().and_then(|projects| projects.languages(&root));
         if known.is_none() && TREES.get().is_some_and(|projects| projects.excluded(&root)) {
             continue;
         }
-        if let Some(hits) = hits {
-            let new = hits.iter().filter(|hit| hit.path.starts_with(path)).any(|hit| {
-                Language::of(&hit.path)
-                    .is_some_and(|key| known.as_ref().is_none_or(|keys| !keys.contains(&key)))
-            });
-            if !new && known.is_some() {
+        if let (Some(hits), Some(known)) = (hits, known) {
+            let mut here = hits.iter().filter(|hit| hit.path.starts_with(path));
+            if !here.any(|hit| Language::of(&hit.path).is_some_and(|key| !known.contains(&key))) {
                 continue;
             }
-            reading |= new && !OPENING.load(std::sync::atomic::Ordering::Relaxed);
         }
         let _ = setup.send(root);
     }
-    reading
 }
 
 /// The facts on a tree are loaded when it is first asked about, which can take some seconds. A question waits this long

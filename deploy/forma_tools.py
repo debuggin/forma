@@ -189,12 +189,26 @@ class Tools:
         env = self.env
         root = {"go": "GOROOT", "dotnet": "DOTNET_ROOT"}.get(name)
         key = self.preference(root, name.upper())
+        if key and key not in self.own and "PATH" in self.own:
+            # A project can select Go by PATH alone. An inherited GOROOT
+            # would even make that go command use the other installation.
+            clean = {k: v for k, v in env.items() if k not in (root, name.upper())}
+            if chosen := self.select(name, (d / (name + EXE) for d in self.path), clean):
+                for k in env.keys() - clean.keys():
+                    del env[k]
+                return chosen
         paths = (d / (name + EXE) for d in self.bins(name))
         if key:
             own = env[key]
             if key == root:
                 own = str(Path(own) / ("bin" if name == "go" else "") / (name + EXE))
             paths = [Path(shutil.which(own, path=env.get("PATH", "")) or own)]
+        chosen = self.select(name, paths, env)
+        if not chosen and key and self.discard_inherited(key):
+            return self.find(name)
+        return chosen
+
+    def select(self, name, paths, env):
         best, chosen = (), None
         for path in dict.fromkeys(paths):
             if not path.is_file() or not os.access(path, os.X_OK):
@@ -215,8 +229,6 @@ class Tools:
                     break
         if chosen:
             self.chosen[name] = f"{chosen} ({'.'.join(map(str, best))})"
-        elif key and self.discard_inherited(key):
-            return self.find(name)
         return chosen
 
     @cache

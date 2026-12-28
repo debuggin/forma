@@ -262,6 +262,11 @@ class Discovery(unittest.TestCase):
         changes, missing = tools.reader_environment(self.env, "go", own)
         self.assertIsNone(missing)
         self.assertEqual((own | changes)["PATH"], own["PATH"])
+        inherited = self.env | {"GOROOT": str(self.home / "go")}
+        changes, missing = tools.reader_environment(inherited, "go", own)
+        self.assertIsNone(missing)
+        self.assertEqual((own | changes)["PATH"], own["PATH"])
+        self.assertFalse((inherited | changes).get("GOROOT"))
 
     def test_start_does_not_list_files_if_all_languages_have_readers(self):
         readers = {key: {"program": str(self.file(tools.program(self.place, key)))} for key in tools.EXTENSIONS}

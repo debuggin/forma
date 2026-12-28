@@ -27,10 +27,7 @@ if [ -f "$FORMA_CREDENTIALS/forma.env" ]; then
   SET=$(sed -n 's/^FORMA_LISTEN=//p' "$FORMA_CREDENTIALS/forma.env" | tr -d '\r')
   LISTEN=${SET:-$LISTEN}
 fi
-for PYTHON in python3 python; do
-  "$PYTHON" -c 'import tomllib' 2>/dev/null && exec "$PYTHON" "$HERE/agents.py" "${1:-show}" "$HERE" forma \
-    "http://$LISTEN/mcp" "$TOKEN" "$TOKEN" \
-    grep "{\"pattern\": \"^# Running Forma\", \"path\": [\"$HERE/README.md\"]}" "${2:-}"
-done
-echo "install: this needs Python 3.11 or newer" >&2
-exit 1
+. "$HERE/python.sh"
+exec "$python" "$HERE/agents.py" "${1:-show}" "$HERE" forma \
+  "http://$LISTEN/mcp" "$TOKEN" "$TOKEN" \
+  grep "{\"pattern\": \"^# Running Forma\", \"path\": [\"$HERE/README.md\"]}" "${2:-}"

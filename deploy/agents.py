@@ -596,7 +596,7 @@ class Server:
         """The hooks there are for this agent, with what differs filled in; {hooks} is where their programs lie,
         and ${NAME} a variable that the install is given."""
         filled = {"name": name, "server": self.url.removesuffix("/mcp"), "token": self.token}
-        filled |= {"hooks": (folder / "hooks").as_posix(), "python": "python" if os.name == "nt" else "python3"}
+        filled |= {"hooks": (folder / "hooks").as_posix(), "python": Path(sys.executable).as_posix()}
 
         def value(found):
             needed, word = found.groups()

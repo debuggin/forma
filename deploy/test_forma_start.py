@@ -4,6 +4,7 @@ import http.server
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -21,6 +22,19 @@ import forma_start
 
 
 class Settings(unittest.TestCase):
+    def test_an_absent_or_old_python_has_an_install_address(self):
+        script = Path(__file__).with_name("build.sh")
+        for present in (False, True):
+            with self.subTest(present=present):
+                python = self.folder / "python3.10"
+                if present:
+                    python.write_text("#!/bin/sh\nexit 1\n", "utf-8")
+                    python.chmod(0o755)
+                run = subprocess.run(["sh", str(script), str(self.folder)], capture_output=True,
+                                     env={**os.environ, "PYTHON": python.as_posix()})
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(b"https://www.python.org/downloads/", run.stderr)
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -50,6 +64,21 @@ class Settings(unittest.TestCase):
 
 
 class Hook(unittest.TestCase):
+    def test_the_only_agent_gets_the_interpreter_that_worked(self):
+        server = agents.Server.__new__(agents.Server)
+        server.name, server.url, server.token, server.reading, server.earlier = "forma", "", "", "", []
+        server.wanted = json.loads(Path(__file__).with_name("hooks.json").read_text("utf-8"))
+        with tempfile.TemporaryDirectory() as folder, mock.patch("sys.stdout", new_callable=io.StringIO):
+            home = Path(folder)
+            python = (home / "café Δ" / "python3.13").as_posix()
+            env = {"FORMA_CREDENTIALS": folder, "FORMA_PROGRAM": "program"}
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch("sys.executable", python):
+                with mock.patch.object(agents, "HOME", home), mock.patch("shutil.which", lambda s: s if s == "agy" else None):
+                    server.folder = Path(__file__).parent
+                    self.assertEqual([a.name for a in agents.agents(server, "")], ["Antigravity"])
+                    hooks = server.hooks("Antigravity", "forma", home)
+                    self.assertTrue(hooks["SessionStart"][0]["command"].startswith(f'"{python}" '))
+
     def said(self, *words):
         with tempfile.TemporaryDirectory() as folder, mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             with mock.patch("sys.argv", ["forma_start.py", f"{folder}/forma", folder, "session", *words]):

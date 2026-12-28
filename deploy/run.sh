@@ -17,9 +17,6 @@ if [ $# -gt 0 ] && [ "$1" != anew ]; then
   PROGRAM=$1
   shift
 fi
-for PYTHON in python3 python; do
-  "$PYTHON" -c 'import tomllib' 2>/dev/null \
-    && exec "$PYTHON" "$(dirname "$0")/hooks/forma_start.py" "$PROGRAM" "$FORMA_CREDENTIALS" ${1:+"$1"}
-done
-echo "run: this needs Python 3.11 or newer" >&2
-exit 1
+HERE=$(dirname "$0")
+. "$HERE/python.sh"
+exec "$python" "$HERE/hooks/forma_start.py" "$PROGRAM" "$FORMA_CREDENTIALS" ${1:+"$1"}

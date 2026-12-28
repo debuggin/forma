@@ -4,8 +4,6 @@
 # What is built lies in the folder `new` there, until run.sh puts it in the place of what runs.
 set -eu
 FOLDER=${1:-$HOME/.forma}
-for PYTHON in python3 python; do
-  "$PYTHON" -c 'import tomllib' 2>/dev/null && exec "$PYTHON" "$(dirname "$0")/build.py" "$FOLDER"
-done
-echo "build: this needs Python 3.11 or newer" >&2
-exit 1
+HERE=$(dirname "$0")
+. "$HERE/python.sh"
+exec "$python" "$HERE/build.py" "$FOLDER"

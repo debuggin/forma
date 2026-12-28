@@ -59,11 +59,12 @@ impl Places {
         self.all
     }
 
-    /// A place, if one is free. What nobody has just changed leaves a quarter of them to the others. While memory is short one
-    /// program reads at a time.
+    /// A place, if one is free. What nobody has just changed leaves a quarter of them to the others, and some memory.
+    /// While that is short one program reads at a time.
     pub(super) fn take(&self, first: bool) -> Option<Place> {
         let taken = self.taken.load(Ordering::Relaxed) as u64;
-        if taken > 0 && memory().is_some_and(|(free, all)| free < all / 8 + taken * STILL_GROWS) {
+        let grows = if first { 0 } else { taken * STILL_GROWS };
+        if taken > 0 && memory().is_some_and(|(free, all)| free < all / 8 + grows) {
             return None;
         }
         let most = if first { self.all } else { self.all - self.all / 4 };

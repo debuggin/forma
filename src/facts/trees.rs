@@ -59,6 +59,11 @@ impl Projects {
         self.open.iter().find_map(|trees| trees.of(file).transpose()).transpose()
     }
 
+    /// The trees and folders the settings name.
+    pub fn named(&self) -> Vec<PathBuf> {
+        self.open.iter().flat_map(|trees| &trees.homes).map(|home| home.root.clone()).collect()
+    }
+
     /// The root of the tree or named folder a file is in.
     pub fn root(&self, file: &Path) -> Option<PathBuf> {
         self.open.iter().find_map(|trees| trees.tree(file)).map(|(_, root, _)| root)

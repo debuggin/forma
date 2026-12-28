@@ -389,7 +389,8 @@ fn read(
     places: &Places,
 ) -> Result<Names> {
     let _place = loop {
-        if let Some(place) = places.take(false) {
+        // One run serves a whole tree, and takes seconds: it doesn't stand behind thousands of sources.
+        if let Some(place) = places.take(true) {
             break place;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -478,10 +479,13 @@ impl Known {
     /// Who uses what is made in these lines, as a table, a setting or a function that is registered there.
     pub fn answer_lines(&self, graph: &Graph, file: &str, lines: &[usize]) -> String {
         let mut out = String::new();
+        let mut here = self.names.entries_in(file).filter(|entry| entry.way == Way::Offers);
         if self.changed.contains_key(file) {
+            if self.names.read.is_empty() || here.next().is_some() {
+                writeln!(out, "by name: not known until {file} has been read again{}", self.why()).unwrap();
+            }
             return out;
         }
-        let here = self.names.entries_in(file).filter(|entry| entry.way == Way::Offers);
         let here = here.filter(|entry| lines.contains(&(entry.line as usize)));
         let names: BTreeSet<Name> = here.map(|entry| self.names.name(entry).clone()).collect();
         let mut told = BTreeSet::new();

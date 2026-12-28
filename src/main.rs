@@ -234,8 +234,11 @@ async fn main() -> Result<()> {
     }
     let projects = projects()?;
     if !(projects.open.is_empty() && projects.broken.is_empty()) {
+        let named = projects.named();
         // Nobody else sets it.
         let _ = TREES.set(projects);
+        // Other trees begin with what is known of these.
+        update(named);
     }
     let listen = std::env::var(LISTEN_VAR).unwrap_or_else(|_| LISTEN.to_string());
     let listen: SocketAddr = listen.parse().with_context(|| format!("{LISTEN_VAR} {listen}"))?;

@@ -83,7 +83,13 @@ pub fn callers(asked: &[Written], most: usize, until: Instant) -> (String, Vec<O
 
 /// Who uses what is made in these lines of a file and known by a name, as a table or a setting.
 pub fn tied(file: &Path, lines: &[usize], until: Instant) -> Option<String> {
-    facts(TREES.get()?, file, until).ok()??.answer_lines(file, lines)
+    match facts(TREES.get()?, file, until) {
+        Ok(facts) => facts?.answer_lines(file, lines),
+        Err(error) => {
+            let has_names = file.to_str().is_some_and(forma_lines::has_names);
+            has_names.then(|| format!("by name: not known: {error:#}\n"))
+        }
+    }
 }
 
 /// Until when a question that begins now waits for a tree that is being loaded.

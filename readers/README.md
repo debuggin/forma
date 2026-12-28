@@ -44,7 +44,7 @@ describes the rest of that file. A language that isn't listed is not read. This 
 - `arguments` are passed on to the reader; each reader's README describes the ones it accepts.
 - `environment` is added to the environment of the server.
 - `file` applies only to `names` and is the path of its names file within the working tree. If git ignores that file,
-  the copy in the tree named by `built` applies to all worktrees.
+  the copy in the tree named by `built` applies to all worktrees. A file that lies elsewhere is given by its absolute path.
 
 Answers never wait for a reader. They use its last results and say what has changed since, while a new run proceeds in the
 background.

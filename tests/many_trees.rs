@@ -1,8 +1,9 @@
-//! Many agents in as many working trees: how many readers run at once, how often one content is read, and what is left
-//! of them when the server is killed. This program is its own reader and its own server, so it runs on every system.
+//! Many agents in as many working trees: how many readers run at once and for which tree first, how often one content is
+//! read, and what is left of them when the server is killed. This program is its own reader and its own server, so it runs on every system.
 
 use forma::calls::TREES as TREES_KEPT;
 use forma::facts::{Base, Facts, Language, Places, Projects, Reader, Trees, store::state};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
@@ -29,6 +30,9 @@ fn main() {
     }
     for (name, test) in [
         ("readers_are_counted_for_all_trees_together", counted as fn()),
+        ("a_small_change_goes_before_whole_trees", small),
+        ("a_tree_that_is_asked_about_goes_first", asked),
+        ("trees_are_read_one_after_the_other_the_smallest_first", ordered),
         ("one_content_is_read_once", once),
         ("readers_end_with_a_server_that_is_killed", ended),
         ("what_one_tree_has_read_serves_all_others_later", later),
@@ -60,6 +64,10 @@ fn read(words: &[String]) {
         .then(|| Command::new(std::env::current_exe().unwrap()).arg("beat").arg(&running).spawn().unwrap());
     let mut told = String::new();
     for unit in list.lines() {
+        let order = std::fs::OpenOptions::new().append(true).create(true).open(world.join("order"));
+        let tree = root.file_name().unwrap().to_string_lossy();
+        // In one piece, so that programs that begin together do not mix their lines.
+        order.unwrap().write_all(format!("{tree}\n").as_bytes()).unwrap();
         beat(&running, if slow { 400 } else { 5 });
         for file in ["a.h", unit] {
             told += &format!("H\t{file}\t{}\n", state(std::fs::read(root.join(file)).unwrap()));
@@ -93,6 +101,10 @@ struct World {
 
 impl World {
     fn new() -> Self {
+        Self::of(UNITS)
+    }
+
+    fn of(units: usize) -> Self {
         let kept = tempfile::tempdir().unwrap();
         // Without the mark Windows puts before a full path.
         let folder = kept.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\").into();
@@ -103,7 +115,7 @@ impl World {
         let base = world.tree(0);
         std::fs::write(base.join("a.h"), "int base() {\n}\n").unwrap();
         let mut commands = Vec::new();
-        for unit in 0..UNITS {
+        for unit in 0..units {
             let file = base.join(format!("{unit}.cpp"));
             std::fs::write(&file, "int one() {\n}\n").unwrap();
             let file = file.to_string_lossy().replace('\\', "/");
@@ -232,6 +244,93 @@ fn once() {
     world.change_all(&facts, &|_| same.to_string());
     let read = world.read(same);
     assert_eq!(read, UNITS, "{UNITS} units in {TREES} trees with the same content were read {read} times");
+}
+
+const MANY: usize = 40;
+
+/// A world with many sources, in which each of these trees has so many of them changed, and what was read in it so far
+/// is forgotten.
+fn changed(trees: &[(usize, usize)]) -> (World, Trees) {
+    let world = World::of(MANY);
+    let kept = world.trees();
+    kept.of(&world.tree(0).join("a.h")).unwrap().unwrap().update();
+    for (tree, count) in trees {
+        // Known already, so that only the changes wait.
+        kept.of(&world.tree(*tree).join("a.h")).unwrap().unwrap().update();
+        for unit in 0..*count {
+            std::fs::write(
+                world.tree(*tree).join(format!("{unit}.cpp")),
+                format!("int one() {{ // {tree}\n}}\n"),
+            )
+            .unwrap();
+        }
+    }
+    std::fs::remove_file(world.folder.join("order")).unwrap();
+    (world, kept)
+}
+
+impl World {
+    /// The trees whose sources were begun with, in this order.
+    fn order(&self) -> Vec<usize> {
+        let order = std::fs::read_to_string(self.folder.join("order")).unwrap_or_default();
+        order.lines().map(|tree| tree.trim_start_matches("tree").parse().unwrap()).collect()
+    }
+
+    /// Has the changes of this tree read in the background.
+    fn wish(&self, trees: &Trees, tree: usize) -> std::thread::JoinHandle<()> {
+        let facts = trees.of(&self.tree(tree).join("a.h")).unwrap().unwrap();
+        std::thread::spawn(move || facts.update())
+    }
+}
+
+fn small() {
+    let (world, trees) = changed(&[(1, MANY), (2, MANY), (3, 10)]);
+    let mut wishes = vec![world.wish(&trees, 1), world.wish(&trees, 2)];
+    until(|| world.order().len() >= 6);
+    let before = world.order().len();
+    wishes.push(world.wish(&trees, 3));
+    until(|| world.order().iter().filter(|tree| **tree == 3).count() == 10);
+    let order = world.order();
+    let first = order.iter().position(|tree| *tree == 3).unwrap();
+    // What was begun while the wish was on its way, and then nothing of the others until the ten are begun.
+    assert!(first <= before + 2 * AT_ONCE, "{before}: {order:?}");
+    assert!(order[first..first + 10].iter().all(|tree| *tree == 3), "{order:?}");
+    wishes.into_iter().for_each(|wish| wish.join().unwrap());
+    assert_eq!(world.order().len(), 2 * MANY + 10);
+}
+
+fn asked() {
+    let (world, trees) = changed(&[(1, 20), (2, MANY)]);
+    let first = world.wish(&trees, 1);
+    until(|| world.order().len() >= 4);
+    let file = world.tree(2).join("a.h");
+    let facts = trees.of(&file).unwrap().unwrap();
+    let told = facts.answer(&file, 1, 2, Instant::now()).unwrap();
+    assert!(told.contains("not read yet: 40 sources"), "{told}");
+    let asked = world.order().len();
+    first.join().unwrap();
+    facts.update();
+    let order = world.order();
+    let at = order.iter().position(|tree| *tree == 2).unwrap();
+    assert!(at <= asked + 2 * AT_ONCE && at < 20, "{asked}: {order:?}");
+    assert!(order[at..at + MANY].iter().all(|tree| *tree == 2), "{order:?}");
+}
+
+fn ordered() {
+    let (world, trees) = changed(&[(1, 5), (2, 30), (3, 20), (4, 10)]);
+    // While the first is read, the others come.
+    let mut wishes = vec![world.wish(&trees, 1)];
+    until(|| !world.order().is_empty());
+    wishes.extend((2..5).map(|tree| world.wish(&trees, tree)));
+    wishes.into_iter().for_each(|wish| wish.join().unwrap());
+    let mut order = world.order();
+    assert_eq!(order.len(), 65);
+    // Those that came while places were free have begun.
+    let last = |of: usize| order.iter().rposition(|tree| *tree == of).unwrap();
+    assert!(last(4) < last(3) && last(3) < last(2), "{order:?}");
+    order.drain(..15 + 2 * AT_ONCE);
+    order.dedup();
+    assert!(order == [3, 2] || order == [2, 3, 2], "{order:?}");
 }
 
 /// What one tree has read serves another that comes to the same content later, one that is made later, and itself when it

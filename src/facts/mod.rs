@@ -78,6 +78,16 @@ struct Unread {
     /// Units that are being read or wait for it.
     waiting: BTreeSet<String>,
     failed: Vec<Failed>,
+    /// Somebody has asked about one of those that wait.
+    is_asked: bool,
+}
+
+impl Unread {
+    /// This unit waits no more.
+    fn is_done(&mut self, unit: &str) {
+        self.waiting.remove(unit);
+        self.is_asked &= !self.waiting.is_empty();
+    }
 }
 
 /// A unit that could not be read in the state it has.
@@ -413,6 +423,7 @@ impl Facts {
             out +=
                 &format!("not read as it is now: {}{more}: {why}\n", units[..units.len().min(2)].join(", "));
         }
+        unread.is_asked |= !open.is_empty();
         ((!out.is_empty()).then_some(out), ordered)
     }
 }

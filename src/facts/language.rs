@@ -187,14 +187,12 @@ impl Language {
             .unwrap_or_default()
     }
 
-    /// How many of its open units one program reads, when so many programs may run. Go and Rust have few units. Sources of
-    /// C++ share the files they include while one program reads them, but take long: the fewer are left, the fewer go
-    /// together, so that all programs end at about the same time.
-    pub(super) fn together(self, is_urgent: bool, open: usize, programs: usize) -> usize {
+    /// How many of its open units one program reads. Those that take long go alone, so that another tree whose turn comes
+    /// waits only for what is being read at that moment.
+    pub(super) fn together(self, is_urgent: bool) -> usize {
         match self {
-            Self::Go | Self::Rust | Self::Names => 1,
-            Self::Cpp | Self::CSharp if is_urgent => 1,
-            Self::Cpp => open.div_ceil(2 * programs).min(16),
+            Self::Cpp | Self::Go | Self::Rust | Self::Names => 1,
+            Self::CSharp if is_urgent => 1,
             _ => usize::MAX,
         }
     }

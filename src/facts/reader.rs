@@ -43,21 +43,16 @@ struct Running {
     _place: Place,
 }
 
-/// A unit this tree reads, for itself or also for others.
+/// A unit this tree is reading, for itself or also for others.
 struct Open {
     unit: Stale,
-    ours: Option<Ours>,
-}
-
-impl Open {
-    fn is_urgent(&self) -> bool {
-        self.unit.first || self.ours.as_ref().is_some_and(Ours::is_urgent)
-    }
+    _ours: Option<Ours>,
 }
 
 impl Readers {
     pub(super) fn serve(&self, mut store: Store, shared: &Shared, orders: &Receiver<Order>) {
-        let mut open: Vec<Open> = Vec::new();
+        let mut open = Order::new();
+        let turn = self.places.turn();
         let mut running: Vec<Running> = Vec::new();
         // What another tree reads in the same content.
         let mut elsewhere: Vec<(Stale, Arc<Reading>)> = Vec::new();
@@ -90,43 +85,40 @@ impl Readers {
                     Err(error) => failed(shared, &[&unit], &error),
                 }
             }
-            let asked: Vec<(&str, &str)> =
-                new.iter().map(|unit| (unit.unit.as_str(), unit.reader.as_str())).collect();
-            let known = if new.is_empty() {
-                Ok(Vec::new())
-            } else {
-                let mut files = shared.files.lock().unwrap_or_else(|broken| broken.into_inner());
-                store.take_known(&asked, |file| files.state_now(&shared.root, &self.built, file))
-            };
-            let known = known.unwrap_or_else(|error| {
-                tracing::error!("what is known was not found: {error:#}");
-                vec![false; new.len()]
-            });
+            let known = self.known(&mut store, shared, new.iter());
             for (unit, is_known) in new.into_iter().zip(known) {
-                if is_known {
-                    read.push(unit);
-                    continue;
-                }
-                match self.places.claim(&unit) {
-                    Some(Claim::Others(reading)) => elsewhere.push((unit, reading)),
-                    Some(Claim::Ours(ours)) => open.push(Open { unit, ours: Some(ours) }),
-                    None => open.push(Open { unit, ours: None }),
-                }
+                if is_known { &mut read } else { &mut open }.push(unit);
             }
-            open.sort_by_key(|one| !one.is_urgent());
-            while let Some(place) = open.first().and_then(|one| self.places.take(one.is_urgent())) {
-                let (language, is_urgent) = (open[0].unit.language, open[0].is_urgent());
-                let count_open = open.iter().filter(|one| one.unit.language == language).count();
-                let most = language.together(is_urgent, count_open, self.places.all());
+            open.sort_by_key(|unit| !unit.first);
+            let wait = |open: &Order| turn.wait(open.len(), lock(shared).is_asked);
+            wait(&open);
+            while let Some(place) = open.first().and_then(|unit| self.places.take_in(&turn, unit.first)) {
+                let (language, most) = (open[0].language, open[0].language.together(open[0].first));
                 let mut units = Vec::new();
                 let mut at = 0;
-                while at < open.len() {
-                    if units.len() < most && open[at].unit.language == language {
-                        units.push(open.remove(at));
-                    } else {
+                while at < open.len() && units.len() < most {
+                    if open[at].language != language {
                         at += 1;
+                        continue;
+                    }
+                    // Only now, so that no tree waits for one whose turn comes later.
+                    let unit = open.remove(at);
+                    match self.places.claim(&unit) {
+                        Some(Claim::Others(reading)) => elsewhere.push((unit, reading)),
+                        Some(Claim::Ours(ours)) => units.push(Open { unit, _ours: Some(ours) }),
+                        None => units.push(Open { unit, _ours: None }),
                     }
                 }
+                wait(&open);
+                // Another tree may have read them since they came.
+                let known = self.known(&mut store, shared, units.iter().map(|one| &one.unit));
+                let mut known = known.into_iter();
+                let is_known = |_: &mut Open| known.next().unwrap_or_default();
+                read.extend(units.extract_if(.., is_known).map(|one| one.unit));
+                if units.is_empty() {
+                    continue;
+                }
+                turn.has_begun(units.len());
                 count += 1;
                 match self.start(&shared.root, count, &units) {
                     Ok((child, out)) => running.push(Running { language, child, out, units, _place: place }),
@@ -153,7 +145,7 @@ impl Readers {
                         for (unit, why) in unread {
                             match why {
                                 Some(why) => give_up(shared, &[unit], &why),
-                                None => open.push(unit),
+                                None => open.push(unit.unit),
                             }
                         }
                         read.extend(one.units.into_iter().map(|one| one.unit));
@@ -173,7 +165,7 @@ impl Readers {
                     *shared.graph.write().unwrap_or_else(|broken| broken.into_inner()) = Arc::new(graph);
                     let mut unread = lock(shared);
                     for unit in read {
-                        unread.waiting.remove(&unit.unit);
+                        unread.is_done(&unit.unit);
                         unread.failed.retain(|one| one.unit != unit.unit);
                     }
                     shared.read.notify_all();
@@ -181,6 +173,25 @@ impl Readers {
                 Err(error) => failed(shared, &read.iter().collect::<Vec<_>>(), &error),
             }
         }
+    }
+
+    /// Takes what the store knows of these units as they are now, and says of each whether there was any.
+    fn known<'a>(
+        &self,
+        store: &mut Store,
+        shared: &Shared,
+        units: impl Iterator<Item = &'a Stale>,
+    ) -> Vec<bool> {
+        let asked: Vec<(&str, &str)> = units.map(|unit| (unit.unit.as_str(), unit.reader.as_str())).collect();
+        if asked.is_empty() {
+            return Vec::new();
+        }
+        let mut files = shared.files.lock().unwrap_or_else(|broken| broken.into_inner());
+        let known = store.take_known(&asked, |file| files.state_now(&shared.root, &self.built, file));
+        known.unwrap_or_else(|error| {
+            tracing::error!("what is known was not found: {error:#}");
+            vec![false; asked.len()]
+        })
     }
 
     fn start(&self, root: &Path, count: usize, units: &[Open]) -> Result<(Child, PathBuf)> {
@@ -272,7 +283,7 @@ fn failed(shared: &Shared, units: &[&Stale], error: &anyhow::Error) {
     tracing::error!("not read: {}: {error:#}", names.join(", "));
     let mut unread = lock(shared);
     for unit in units {
-        unread.waiting.remove(&unit.unit);
+        unread.is_done(&unit.unit);
         unread.failed.retain(|one| one.unit != unit.unit);
         let why = format!("{error:#}").lines().next().unwrap_or_default().to_string();
         unread.failed.push(Failed { unit: unit.unit.clone(), state: unit.state.clone(), why });

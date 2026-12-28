@@ -1,5 +1,5 @@
-//! What the readers of all trees of a server share: how many of them run at once, which content is being read already,
-//! and that they end with the server.
+//! What the readers of all trees of a server share: how many of them run at once, whose turn it is, which content is
+//! being read already, and that they end with the server.
 
 use super::files::Stale;
 use std::collections::HashMap;
@@ -16,18 +16,42 @@ const STILL_GROWS: u64 = 400 << 20;
 pub struct Places {
     all: usize,
     taken: Arc<AtomicUsize>,
+    turns: Arc<Mutex<Turns>>,
     readings: Arc<Mutex<Readings>>,
 }
 
-/// What is being read or waits for it, by the unit and the content of all that it reads.
+/// Which tree reads now. One reads after the other: first those that somebody has asked about, and of these as of the
+/// others the one with the least left. So that none waits for ever behind small ones, each is due at a count of sources:
+/// what the server had begun to read when it came, and its own. Whoever comes later goes before it only when due
+/// earlier, so that at most as many sources go before it as it has itself.
+#[derive(Default)]
+struct Turns {
+    /// How many sources the server has begun to read.
+    begun: usize,
+    /// The number the last tree got.
+    last: usize,
+    waiting: HashMap<usize, Waiting>,
+}
+
+struct Waiting {
+    left: usize,
+    due: usize,
+    is_asked: bool,
+}
+
+/// A tree among those that wait for their turn.
+pub(super) struct Turn {
+    tree: usize,
+    turns: Arc<Mutex<Turns>>,
+}
+
+/// What is being read, by the unit and the content of all that it reads.
 type Readings = HashMap<(String, String), Arc<Reading>>;
 
 /// One unit in one content, for every tree that has it.
 #[derive(Default)]
 pub(super) struct Reading {
     has_ended: AtomicBool,
-    /// Somebody has changed a file it reads, be it in another tree.
-    urgent: AtomicBool,
 }
 
 /// Who reads a unit whose content another tree may want as well.
@@ -47,7 +71,7 @@ pub(super) struct Ours {
 impl Places {
     pub fn new(all: usize) -> Self {
         end_with_this_program();
-        Self { all: all.max(1), taken: Arc::default(), readings: Arc::default() }
+        Self { all: all.max(1), taken: Arc::default(), turns: Arc::default(), readings: Arc::default() }
     }
 
     /// The same places for another project. What is being read stays apart, for two of them can call a unit the same.
@@ -55,8 +79,16 @@ impl Places {
         Self { readings: Arc::default(), ..self.clone() }
     }
 
-    pub(super) fn all(&self) -> usize {
-        self.all
+    /// A tree that has nothing to read yet.
+    pub(super) fn turn(&self) -> Turn {
+        let mut turns = lock(&self.turns);
+        turns.last += 1;
+        Turn { tree: turns.last, turns: self.turns.clone() }
+    }
+
+    /// A place for a tree whose turn it is.
+    pub(super) fn take_in(&self, turn: &Turn, first: bool) -> Option<Place> {
+        (lock(&turn.turns).now() == Some(turn.tree)).then(|| self.take(first)).flatten()
     }
 
     /// A place, if one is free. What nobody has just changed leaves a quarter of them to the others, and some memory.
@@ -79,7 +111,6 @@ impl Places {
         let key = (unit.unit.clone(), unit.content.clone()?);
         let mut readings = lock(&self.readings);
         if let Some(reading) = readings.get(&key) {
-            reading.urgent.fetch_or(unit.first, Ordering::Relaxed);
             return Some(Claim::Others(reading.clone()));
         }
         let reading = Arc::new(Reading::default());
@@ -94,9 +125,39 @@ impl Reading {
     }
 }
 
-impl Ours {
-    pub fn is_urgent(&self) -> bool {
-        self.reading.urgent.load(Ordering::Relaxed)
+impl Turns {
+    /// The tree that reads now.
+    fn now(&self) -> Option<usize> {
+        let first = self.waiting.iter().min_by_key(|(tree, one)| (!one.is_asked, one.due, **tree));
+        first.map(|(tree, _)| *tree)
+    }
+
+    fn wait(&mut self, tree: usize, left: usize, is_asked: bool) {
+        if left == 0 {
+            self.waiting.remove(&tree);
+            return;
+        }
+        let one = self.waiting.entry(tree).or_insert(Waiting { left: 0, due: self.begun, is_asked });
+        // What came to it meanwhile makes it due later; what it has read does not.
+        one.due += left.saturating_sub(one.left);
+        (one.left, one.is_asked) = (left, is_asked);
+    }
+}
+
+impl Turn {
+    /// How many sources of this tree wait, and whether somebody has asked about them.
+    pub(super) fn wait(&self, left: usize, is_asked: bool) {
+        lock(&self.turns).wait(self.tree, left, is_asked);
+    }
+
+    pub(super) fn has_begun(&self, sources: usize) {
+        lock(&self.turns).begun += sources;
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.wait(0, false);
     }
 }
 
@@ -137,8 +198,8 @@ fn memory() -> Option<(u64, u64)> {
     Some((of("MemAvailable:")? * 1024, of("MemTotal:")? * 1024))
 }
 
-fn lock(readings: &Mutex<Readings>) -> MutexGuard<'_, Readings> {
-    readings.lock().unwrap_or_else(|broken| broken.into_inner())
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
 /// Whatever this program starts from now on ends with it, also when it is killed: it stands in a job that only it
@@ -233,4 +294,51 @@ pub(super) fn tie(command: &mut Command) {
     }
     #[cfg(windows)]
     let _ = command;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Has the tree whose turn it is begin with one source, and says which it was.
+    fn one(turns: &mut Turns) -> usize {
+        let tree = turns.now().unwrap();
+        turns.begun += 1;
+        let (left, is_asked) = (turns.waiting[&tree].left, turns.waiting[&tree].is_asked);
+        turns.wait(tree, left - 1, is_asked);
+        tree
+    }
+
+    #[test]
+    fn a_tree_waits_for_no_more_sources_than_it_has() {
+        let mut turns = Turns::default();
+        turns.wait(1, 100, false);
+        let mut before = 0;
+        // Whenever a small one is done, the next one comes.
+        for small in 2.. {
+            turns.wait(small, 10, false);
+            while turns.waiting.contains_key(&small) && turns.now() != Some(1) {
+                assert_eq!(one(&mut turns), small);
+                before += 1;
+            }
+            if turns.waiting.contains_key(&small) {
+                break;
+            }
+        }
+        assert!((90..=100).contains(&before), "{before}");
+    }
+
+    #[test]
+    fn what_comes_to_a_tree_makes_it_later_and_a_question_first() {
+        let mut turns = Turns::default();
+        turns.wait(1, 5, false);
+        turns.wait(2, 6, false);
+        assert_eq!(turns.now(), Some(1));
+        turns.wait(1, 7, false);
+        assert_eq!(turns.now(), Some(2));
+        turns.wait(3, 50, true);
+        assert_eq!(turns.now(), Some(3));
+        turns.wait(3, 0, true);
+        assert_eq!(turns.now(), Some(2));
+    }
 }

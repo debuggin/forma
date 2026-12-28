@@ -78,7 +78,10 @@ Paths must be absolute, on Windows in the form `C:/Users/me/harbour`; `~` is not
 
 Projects know nothing of each other. The path in a query decides which project answers, and the answer contains nothing
 from the others. Only the number of readers that run at once is shared, so that several projects together don't use more
-of the machine than one: at most one per processor, and fewer when less than an eighth of the memory would stay free. If a project can't be opened, for example because its folder is gone, `run.sh` and the answers
+of the machine than one: at most one per processor, and fewer when less than an eighth of the memory would stay free.
+Worktrees are read one after the other: first those somebody has asked about, then the one with the least left to read,
+so a small change doesn't wait behind a whole worktree. A large one is overtaken by at most as many sources as it has
+itself. If a project can't be opened, for example because its folder is gone, `run.sh` and the answers
 in that project say so, and the others work as usual.
 
 `forma.env` contains one setting per line, such as `FORMA_LISTEN=127.0.0.1:8780`, the address to listen on, which

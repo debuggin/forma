@@ -185,7 +185,7 @@ fn memory() -> Option<(u64, u64)> {
     let mut told = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     // SAFETY: the structure lives through the call and says its size.
     let is_told = unsafe { GlobalMemoryStatusEx(&raw mut told) } != 0;
-    is_told.then_some((told.ullAvailPhys, told.ullTotalPhys))
+    is_told.then_some((told.ullAvailPhys.min(told.ullAvailPageFile), told.ullTotalPhys))
 }
 
 #[cfg(not(windows))]

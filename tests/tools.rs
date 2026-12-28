@@ -466,6 +466,17 @@ fn count_and_filter_the_stream_with_its_original_prefixes() {
 }
 
 #[test]
+fn a_flag_that_changes_the_input_to_a_pipe_cannot_be_ignored() {
+    let tree = tree(&[("a.txt", "    word\n")]);
+    for command in ["rg --trim word a.txt", "rg --sort path word a.txt", "grep --color word a.txt"] {
+        let out = typed(&tree, &[&format!("{command} | grep '^word'")]);
+        assert!(out.contains("Not searched:") && out.contains(command.split_whitespace().nth(1).unwrap()));
+    }
+    let out = typed(&tree, &["rg --color never word a.txt | grep '    word'"]);
+    assert!(out.contains("\n1:    word\n"), "{out}");
+}
+
+#[test]
 fn a_read_carries_only_the_lines_left_after_the_last_stage() {
     let tree = tree(&[("a.txt", "aa\nβeta\nbb\ncd\n")]);
     let out = typed(

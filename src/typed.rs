@@ -40,7 +40,7 @@ impl Word {
 /// What a flag does to the answer.
 #[derive(Clone, Copy)]
 enum Does {
-    /// Nothing: it is for the look of what is printed, or for what always is so here.
+    /// Has no effect on a line sent down a pipe.
     Nothing,
     /// The same, and it has a value.
     NothingWith,
@@ -55,8 +55,8 @@ const GREP: Flags = &[
     (&["-n", "--line-number"], Sets("number")),
     (&["-H", "--with-filename"], Sets("filename")),
     (&["-h", "--no-filename"], Sets("no filename")),
-    (&["--color", "--colour"], Nothing),
-    (&["-s", "--no-messages", "-T", "--initial-tab", "--line-buffered", "-U", "--binary"], Nothing),
+    (&["--color", "--colour"], Takes("color")),
+    (&["-s", "--no-messages", "--line-buffered", "-U", "--binary"], Nothing),
     (&["-r", "-R", "--recursive", "--dereference-recursive"], Sets("deep")),
     (&["-G", "--basic-regexp"], Sets("basic")),
     (&["-E", "--extended-regexp"], Sets("extended")),
@@ -84,20 +84,16 @@ const GREP: Flags = &[
 ];
 
 /// What git grep has beside the flags of grep.
-const GIT_GREP: Flags = &[
-    (&["--full-name", "--no-color", "--heading", "--break", "--column"], Nothing),
-    (&["--name-only"], Sets("only files")),
-];
+const GIT_GREP: Flags = &[(&["--no-color"], Nothing), (&["--name-only"], Sets("only files"))];
 
 const RIPGREP: Flags = &[
     (&["-n", "--line-number"], Sets("number")),
     (&["-N", "--no-line-number"], Sets("no number")),
     (&["-H", "--with-filename"], Sets("filename")),
     (&["-I", "--no-filename"], Sets("no filename")),
-    (&["--heading", "--no-heading", "--column", "--no-column", "--trim", "-p", "--pretty"], Nothing),
-    (&["--no-messages", "--no-config", "--line-buffered", "--vimgrep"], Nothing),
-    (&["--color", "--colors", "-M", "--max-columns", "-j", "--threads", "--sort", "--sortr"], NothingWith),
-    (&["--context-separator"], NothingWith),
+    (&["--no-heading", "--no-column", "--no-messages", "--no-config", "--line-buffered"], Nothing),
+    (&["--color"], Takes("color")),
+    (&["-j", "--threads"], NothingWith),
     (&["-F", "--fixed-strings"], Sets("fixed")),
     (&["-P", "--pcre2"], Sets("perl")),
     (&["-i", "--ignore-case"], Sets("ignore case")),
@@ -340,6 +336,17 @@ fn flags(program: Program, words: impl Iterator<Item = Word>) -> Result<Given> {
             match find(flag)? {
                 Nothing => {}
                 NothingWith => drop(value(flag, own)?),
+                Takes("color") => {
+                    // In grep the optional argument must follow an equals sign.
+                    let mode = if program == Program::Ripgrep {
+                        value(flag, own)?
+                    } else {
+                        own.unwrap_or_else(|| "always".into())
+                    };
+                    if !matches!(mode.as_str(), "never" | "auto") {
+                        bail!("{flag}={mode} cannot be passed on as plain text");
+                    }
+                }
                 Sets("less") => given.less += 1,
                 Sets(name) => drop(given.set.insert(name)),
                 Takes(name) => given.taken.push((name, value(flag, own)?)),

@@ -1,8 +1,8 @@
 # Forma
 
 Forma is a code search server for AI agents that also shows them what a change could break. Agents grep as they always
-have and get the same hits, grouped by function. Each function comes with its callers, as resolved by the compiler, and
-when a search narrows down to a few functions, you get them in detail. It speaks
+have and get the same hits, grouped by function. Forma fills the remaining space with complete definitions and
+shows callers and calls where the compiler knows them. It speaks
 [MCP](https://modelcontextprotocol.io), runs on your own machine and doesn't upload your code.
 
 Say you have a small Rust repository called `harbour` that sells ferry tickets, and you ask an agent to lower the child
@@ -173,27 +173,30 @@ number. It can still ignore it, but at least now it has to do it on purpose.
 |---|---|
 | `grep` | Searches all text files for a regular expression, with the same hits as `rg --engine auto` in ripgrep 16.0.0 |
 | `ast_grep` | Searches the files of one language for a syntax pattern, with the same hits as `ast-grep run` 0.51.3, except that `.h` files also count as C++ |
+| `searches` | Searches and reads files together. Give it the working folder in `path` and a list of shell-style `commands` |
 | `check_change` | Lists changed functions, types and fields that are still used by code the edit didn't touch. Available only when there is a project in `~/.forma/projects` |
 
 Agents get the full list of arguments from the server through MCP. Two things may surprise you: paths must be absolute,
 because the server can't know which folder an agent is working in, and `check_change` can compare with any commit, not
 just the last one, if you pass it as `since`.
 
-Every hit is listed with its file, the function or other element it is in, and that element's line range:
+Lines with a hit are printed as `number:text` and surrounding code as `number-text`. A hit in code gives the
+enclosing function or type and its line range. Logs, JSON, settings and prose give plain numbered lines.
+The requested places come first. Forma fills the space left in the client's 30,000-byte reply with complete
+definitions in source order. A partial function can have a `sed` command beside it. Copy that command into
+`searches` to read the range with its callers and calls. Hits that don't fit are counted by file or folder.
 
-| In | A hit is listed under |
-|---|---|
-| code in 16 languages, shell, PowerShell, proto | the function or type, or the message or rpc |
-| JSON, YAML, TOML | the nearest enclosing key or list entry that spans several lines, with its path: `tools[3].files` |
-| SQL | the statement, as parsed by Postgres' own parser; if Postgres can't parse the file, you just get the hits |
-| Markdown | the headings above it |
-| CMake | the function, or the command if it spans several lines |
-| Dockerfile | the build stage |
-| batch | the label, which counts as a function |
+For example, an agent can ask `searches` for these commands in one call.
 
-Lines with a hit are printed as `number:text` and all others as `number-text`. If the hits are in no more than 3
-functions or types, and these add up to no more than 120 lines, you get them in full. Long answers stop at about 30,000
-characters, and Forma then lists how many hits are left in each file or folder. Files that git ignores are skipped.
+```json
+["rg -n 'price' src | grep -v test | head -20", "sed -n '2,14p' src/tickets.rs"]
+```
+
+You can combine commands with `;` or `&&`. A `cd` applies to the rest of that list entry. Forma understands
+`grep`, `git grep`, `rg`, `ast-grep`, `cat`, `nl`, `head`, `tail`, `sed -n` with line numbers, `cut`, `wc -l`
+and `Get-Content`. Pipes work on the output lines before Forma adds source locations and connections.
+For example, `cut -c1-80` after `grep -n` counts the line number too. An explicit read or pipe returns just
+the selected lines. Forma parses the commands itself, never starts a shell and names unsupported operations.
 
 ## Who calls whom
 

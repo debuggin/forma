@@ -22,31 +22,47 @@ import forma_start
 
 
 class Settings(unittest.TestCase):
+    def choose_python(self, python, **extra):
+        # Put the fixed Unix installation folders inside the same trial as PATH.
+        script = Path(__file__).with_name("python.sh").read_text("utf-8")
+        script = script.replace("/usr/local/bin", "./local/bin").replace("/opt/homebrew/bin", "./brew/bin")
+        env = dict(os.environ, PYTHON=python.as_posix(), OS="Windows_NT", **extra)
+        isolate = 'PATH=./bin HOME=. LOCALAPPDATA=. PROGRAMFILES=.\n'
+        return subprocess.run(["sh", "-c", isolate + script], cwd=self.folder, env=env, capture_output=True)
+
+    def test_an_unusable_inherited_python_does_not_hide_a_working_one(self):
+        python = self.folder / "bin/python3"
+        python.parent.mkdir()
+        python.write_text("#!/bin/sh\necho 51000000\n", "utf-8")
+        python.chmod(0o755)
+        run = self.choose_python(self.folder / "gone")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(b"PYTHON", run.stderr)
+
     def test_windowsapps_can_hold_python_or_the_store_redirector(self):
         python = self.folder / "WindowsApps" / "python"
         python.parent.mkdir()
         python.write_text('#!/bin/sh\necho ran >> "$MARK"\necho 51000000\n', "utf-8")
         python.chmod(0o755)
         marker = self.folder / "ran"
-        script = Path(__file__).with_name("python.sh").resolve().as_posix()
+        readlink = self.folder / "bin/readlink"
+        readlink.parent.mkdir()
+        readlink.write_text('#!/bin/sh\necho "/Program Files/WindowsApps/$TARGET"\n', "utf-8")
+        readlink.chmod(0o755)
         for target, works in (("AppInstallerPythonRedirector.exe", False), ("python3.13.exe", True)):
             with self.subTest(target=target):
-                env = dict(os.environ, PYTHON=python.as_posix(), MARK=marker.as_posix(), TARGET=target)
-                check = 'readlink() { echo "/Program Files/WindowsApps/$TARGET"; }; . "$1"'
-                run = subprocess.run(["sh", "-c", check, "test", script], env=env, capture_output=True)
+                run = self.choose_python(python, MARK=marker.as_posix(), TARGET=target)
                 self.assertEqual(marker.exists(), works)
                 self.assertEqual(run.returncode == 0, works, run.stderr)
 
     def test_an_absent_or_old_python_has_an_install_command(self):
-        script = Path(__file__).with_name("build.sh")
         for present in (False, True):
             with self.subTest(present=present):
                 python = self.folder / "python3.10"
                 if present:
                     python.write_text("#!/bin/sh\nexit 1\n", "utf-8")
                     python.chmod(0o755)
-                run = subprocess.run(["sh", str(script), str(self.folder)], capture_output=True,
-                                     env={**os.environ, "PYTHON": python.as_posix(), "OS": "Windows_NT"})
+                run = self.choose_python(python)
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(b"winget install", run.stderr)
 

@@ -60,7 +60,7 @@ both Homebrew prefixes on macOS and asks `xcrun` for the SDK. This has not been 
 The newest suitable version wins. To pin a tool, set its location in `forma.env` or in a reader's
 `environment` in the project file. Forma tries inherited settings such as `GOROOT`, `DOTNET_ROOT`, `CARGO`,
 `RUSTC` and `CMAKE_PREFIX_PATH` first. If one cannot supply a suitable tool, Forma says so and keeps looking.
-Set `PYTHON` in the shell to choose the interpreter that runs the scripts.
+The scripts try the shell's `PYTHON` first and look for another interpreter if that one cannot run them.
 
 ## Settings
 

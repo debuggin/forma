@@ -19,7 +19,9 @@ try_python() {
 }
 if [ -n "${PYTHON:-}" ]; then
   try_python "$(command -v "$PYTHON" || :)"
-else
+  if [ "$best" -eq 0 ]; then echo 'Forma: inherited PYTHON is unusable, looking elsewhere' >&2; fi
+fi
+if [ "$best" -eq 0 ]; then
   # PATH may contain several versions, or only a versioned name.
   saved=$IFS
   IFS=:

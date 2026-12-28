@@ -19,7 +19,7 @@ Unless you say otherwise, Forma lives in `.forma` in your home directory, on eve
 | In `~/.forma` | What it is |
 |---|---|
 | `token.txt` | The secret that every request has to carry. You provide it |
-| `projects` | One file per project, written by `run.sh add` or by hand |
+| `projects` | One file per project, written on first use, by `run.sh add` or by hand |
 | `forma.env` | Other settings, optional |
 | `forma`, `forma-rust` and so on | The programs that `build.sh` built |
 | `stores` | What the readers have found. It can always be regenerated |
@@ -64,14 +64,24 @@ The scripts try the shell's `PYTHON` first and look for another interpreter if t
 
 ## Settings
 
-From this folder, run `sh run.sh add "/path/to/project"`. This lists the languages in the working tree, including
-untracked files that Git doesn't ignore. Generate the C++ compilation database first, for example with
+The first session in a Git working tree or search of a path in it sets up the project while the server keeps
+answering. The project's file names the main working tree, even when the session is in another one. Forma only
+looks where an agent works. It skips temporary trees, repositories inside another project's named folders and
+trees without a language it reads. To set one up by hand, run `sh run.sh add "/path/to/project"` from this folder.
+
+Both ways use the languages in the working tree, including untracked files that Git doesn't ignore.
+For C++ generate the compilation database, for example with
 `cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`. Forma takes the newest database naming sources
 in this tree, including in ignored build folders. For C#, restore the projects first. The reader then asks MSBuild
 for the command lines. Go modules and Rust workspaces are found by their readers.
 
-Run `add` again to pick up new languages. It keeps existing reader settings. For custom arguments, extra folders or
-registered names, edit the project's file in `~/.forma/projects`. Here is an example for `harbour.json`.
+Forma picks up new languages at session start or when a search hits them. It supplies the extra readers in memory
+and leaves the file as you wrote it. To take a project out, set `"disabled": true` alongside `built` and run
+`sh run.sh anew`. Keep the file there so the next session knows to leave it out. Remove that setting and restart to
+bring it back. Forma silently skips projects whose working tree has gone.
+
+For custom arguments, extra folders or registered names, edit the project's file in `~/.forma/projects`.
+Here is an example for `harbour.json`.
 
 ```json
 {
@@ -89,6 +99,7 @@ registered names, edit the project's file in `~/.forma/projects`. Here is an exa
 | `built` | The repository, given as the working tree in which you build it. All other worktrees of that repository are covered as well |
 | `readers` | The program for each language; [readers/README.md](../readers/README.md#setting-them-up) describes them |
 | `folders` | Optional: additional folders whose Lua, Python and shell, PowerShell and batch scripts should be read |
+| `disabled` | Set to `true` to leave this project out, including its other working trees |
 
 Paths must be absolute, on Windows in the form `C:/Users/me/harbour`; `~` is not expanded.
 
@@ -97,7 +108,7 @@ from the others. Only the number of readers that run at once is shared, so that 
 of the machine than one: at most one per processor, and fewer when less than an eighth of the memory would stay free.
 Worktrees are read one after the other: first those somebody has asked about, then the one with the least left to read,
 so a small change doesn't wait behind a whole worktree. A large one is overtaken by at most as many sources as it has
-itself. If a project can't be opened, for example because its folder is gone, `run.sh` and the answers
+itself. If a project can't be opened, for example because its settings are malformed, `run.sh` and the answers
 in that project say so, and the others work as usual.
 
 `forma.env` contains one setting per line, such as `FORMA_LISTEN=127.0.0.1:8780`, the address to listen on, which
@@ -124,7 +135,7 @@ This refreshes the C# command lines after a change to the build.
 The last argument is the folder given as `commands` in the project's file. Run the command again whenever the way the
 projects are built has changed.
 
-After adding a project or changing any setting, restart the server with `sh run.sh anew`. When you point `built` at
+After editing a file by hand, restart the server with `sh run.sh anew`. When you point `built` at
 another working tree, whatever is identical in both isn't read a second time. If you want to change the address, do so
 before running `install.sh put`, or run `put` again afterwards, because the agents store the address in their own
 settings.

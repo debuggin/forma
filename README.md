@@ -71,20 +71,17 @@ The server listens on `http://127.0.0.1:8771/mcp`. If that port is taken, create
 token with a line such as `FORMA_LISTEN=127.0.0.1:8780`, and start it again. Keep the token safe, because anyone who has
 it can read every file the server can read.
 
-### Add your projects
+### Your projects
 
-At this point, `grep` and `ast_grep` already work on any folder. To get callers too, give Forma the root of a Git
-working tree. This example assumes `harbour` is next to Forma.
+Start an agent session in a Git working tree, or search a path in it. Forma records the project in
+`~/.forma/projects` and begins reading it in the background. You get the hits straight away and the callers
+as the files are read. All worktrees of the repository share one project. Searches also work outside Git.
 
-```sh
-sh deploy/run.sh add ../harbour
-```
-
-This records the readers for the languages in the tree in `~/.forma/projects` and restarts the server. Prepare the
-project as for a local build first. C++ needs a `compile_commands.json`, Rust a `Cargo.lock`, Go its modules and C#
-restored projects. [deploy/README.md](deploy/README.md) explains the choices and how to override them. If a tool is
+Prepare the project as for a local build. C++ needs a `compile_commands.json`, Rust a `Cargo.lock`, Go its modules and
+C# restored projects. [deploy/README.md](deploy/README.md) explains which folders Forma skips, how to leave out
+a project and how to set one up ahead of time with `sh deploy/run.sh add ../harbour`. If a tool is
 missing, the build gives its installation command or download address. The session hook and searches in the affected
-language say what to get. After installing it, run `sh deploy/build.sh` and the same `add` command again.
+language say what to get. After installing it, run `sh deploy/build.sh` and `sh deploy/run.sh`.
 
 You can add as many projects as you like, and each gets an index of its own. The path an agent searches decides which
 one answers, so an agent working in one project can look something up in another by naming its path, and otherwise never

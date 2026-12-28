@@ -75,6 +75,8 @@ class Discovery(unittest.TestCase):
     def test_only_an_archive_with_the_headers_and_libraries_fits(self):
         def archive(name, version):
             folder = self.home / name
+            for compiler in ("clang", "clang++"):
+                self.file(folder / "bin" / compiler)
             self.file(folder / "include/clang/Basic/Version.inc", f"#define CLANG_VERSION {version}\n")
             self.file(folder / "include/clang/AST/ASTContext.h")
             for lib in ("clangAST", "LLVMCore"):
@@ -85,9 +87,10 @@ class Discovery(unittest.TestCase):
         newest = archive("LLVM-23.1.10", "23.1.10")
         archive("llvm-24", "24.1.0")
         (archive("llvm-23.1.11", "23.1.11") / "lib/libclangAST.a").unlink()
+        (archive("llvm-23.1.12", "23.1.12") / "bin/clang++").unlink()
         self.assertEqual(tools.Tools(self.env).archive(), newest)
         self.assertEqual(tools.Tools(self.env | {"CMAKE_PREFIX_PATH": str(old)}).archive(), old)
-        own = archive("outside/toolchain", "23.1.12")
+        own = archive("outside/toolchain", "23.1.13")
         self.file(self.root / "out/compile_commands.json", json.dumps([
             {"file": str(self.root / "main.cpp"), "arguments": [str(own / "bin/clang++"), "-c", "main.cpp"]}
         ]))

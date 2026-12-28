@@ -85,17 +85,10 @@ def configure(tools, env):
             if not (ninja := tools.find("ninja")):
                 return [], NEED["ninja"]
             flags.append(f"-DCMAKE_MAKE_PROGRAM={ninja.as_posix()}")
-        linker = archive / "bin/lld-link.exe"
-        if not linker.is_file():
-            return [], "lld-link in the " + LLVM
-        flags.append(f"-DCMAKE_LINKER={linker.as_posix()}")
+        flags.append(f"-DCMAKE_LINKER={archive.as_posix()}/bin/lld-link.exe")
     for key, compiler in (("CC", "clang"), ("CXX", "clang++")):
         path = archive / "bin" / ("clang-cl.exe" if windows() else compiler)
-        if not env.get(key):
-            if not path.is_file():
-                return [], f"{path.name} in the {LLVM}"
-            env[key] = str(path)
-        tools.chosen[key] = env[key]
+        tools.chosen[key] = env.setdefault(key, str(path))
     if sys.platform.startswith("linux") and (why := missing_headers(env["CXX"], env, cpp=True)):
         return [], why
     return flags, ""

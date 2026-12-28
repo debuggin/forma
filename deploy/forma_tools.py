@@ -181,6 +181,11 @@ class Tools:
             for lib in ("clangAST", "LLVMCore"):
                 if not (folder / "lib" / (lib + ".lib" if windows() else "lib" + lib + ".a")).is_file():
                     return ()
+            if windows() and not (folder / "bin/lld-link.exe").is_file():
+                return ()
+            for key, name in (("CC", "clang"), ("CXX", "clang++")):
+                if not self.env.get(key) and not (folder / "bin" / ("clang-cl.exe" if windows() else name)).is_file():
+                    return ()
             v = version(header.read_text("utf-8"))
             return v if v[:2] == (23, 1) else ()
 

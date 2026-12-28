@@ -14,8 +14,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-/// So many characters are shown as lines; what is beyond is counted for each file. An agent's program cuts off or puts
-/// away an answer that is much longer.
+/// An agent's program cuts off or puts away a longer answer. Count UTF-8 bytes so
+/// the complete reply fits even for clients that measure bytes.
 pub const LONGEST: usize = 30_000;
 /// So many files are named with their counts; beyond that, folders.
 const MOST_FILES: usize = 60;
@@ -134,7 +134,8 @@ struct Detail {
     file: usize,
     first: usize,
     last: usize,
-    body: String,
+    brief: String,
+    body: Option<String>,
 }
 
 #[derive(Default)]
@@ -146,6 +147,7 @@ pub(crate) struct Answer {
     marks: Vec<Mark>,
     details: Vec<Detail>,
     end: String,
+    selected: bool,
 }
 
 impl Answer {
@@ -199,6 +201,7 @@ impl Answer {
             .map(|file| Counted { path: file.file.clone(), hits: file.found.hits, named: true })
             .collect();
         let mut answer = Self::new(Counts { files, ..Counts::default() }, root);
+        answer.selected = true;
         let lines: usize = shown.iter().map(|file| file.found.hits).sum();
         answer.start = if shown.iter().all(|s| s.file.as_os_str().is_empty()) {
             String::new()
@@ -239,41 +242,37 @@ impl Answer {
                     writeln!(self.text, "{name}").unwrap();
                 }
                 let group = &lines[first..next];
-                let start = self.text.len();
                 let mut body = None;
+                let mut brief = String::new();
+                let mut hint = String::new();
                 if let Some(h) = holder {
-                    let title = format!(" in {} {}-{}", h.name, h.first, h.last);
-                    self.text += &title;
-                    if let Some(summary) = callers.get(&(index, h.first, h.last)) {
-                        write!(self.text, ", {summary}").unwrap();
-                    }
-                    self.text.push('\n');
+                    writeln!(self.text, " in {} {}-{}", h.name, h.first, h.last).unwrap();
                     let hit = group.iter().any(|l| l.hit);
-                    // Don't overwrite an inner definition, or mistake a caller's selection for a search.
+                    // An inner definition has its own hits and connections.
                     let separate = (first == 0 || lines[first - 1].number < h.from)
                         && (next == lines.len() || lines[next].number > h.last);
+                    if source.is_empty() {
+                        source.extend(file.text.lines());
+                    }
                     if hit && expand && separate {
-                        if source.is_empty() {
-                            source.extend(file.text.lines());
-                        }
-                        body = full(&source, h, group, &title);
+                        body = full(&source, h, group);
                     }
-                    let complete = group.iter().map(|l| l.number).eq(h.first..=h.last);
-                    let read = format!(
-                        " searches: sed -n '{},{}p' -- '{}'\n",
-                        h.first,
-                        h.last,
-                        slashes(&file.file).replace('\'', "'\\''")
-                    );
+                    if let Some(summary) = callers.get(&(index, h.first, h.last)) {
+                        writeln!(brief, "{summary}").unwrap();
+                    }
+                    let complete = group
+                        .iter()
+                        .filter(|l| l.number >= h.first)
+                        .map(|l| (l.number, Some(l.text.as_str())))
+                        .eq((h.first..=h.last).map(|n| (n, source.get(n - 1).copied())));
                     if h.function && !complete {
-                        self.text += &read;
-                    }
-                    if hit && !expand {
-                        let mut selected = title + "\n";
-                        if h.function && !complete {
-                            selected += &read;
-                        }
-                        body = Some(selected);
+                        hint = format!(
+                            " searches: sed -n '{},{}p' -- '{}'\n",
+                            h.first,
+                            h.last,
+                            slashes(&file.file).replace('\'', "'\\''")
+                        );
+                        brief += &hint;
                     }
                     outside = true;
                 } else {
@@ -282,31 +281,32 @@ impl Answer {
                     }
                     untold.extend(group.iter().filter(|l| l.hit).map(|l| l.number));
                 }
+                let start = self.text.len();
                 let mut last = 0;
                 for line in group {
                     let sign = if line.hit { ':' } else { '-' };
                     if last != 0 && line.number > last + 1 && expand && group.iter().any(|l| !l.hit) {
                         self.text += "--\n";
                     }
-                    let at = self.text.len();
                     if line.number == 0 {
                         writeln!(self.text, "{}", line.text).unwrap();
                     } else {
                         writeln!(self.text, "{}{sign}{}", line.number, line.text).unwrap();
                     }
-                    if !expand && let Some(selected) = &mut body {
-                        *selected += &self.text[at..];
-                    }
                     hits += line.begins;
                     self.marks.push(Mark { end: self.text.len(), file: index, hits });
                     last = line.number;
                 }
-                if let (Some(h), Some(body)) = (holder, body) {
+                if let Some(h) = holder {
+                    if !expand {
+                        body = Some(hint + &self.text[start..]);
+                    }
                     self.details.push(Detail {
                         range: start..self.text.len(),
                         file: index,
                         first: h.first,
                         last: h.last,
+                        brief,
                         body,
                     });
                 }
@@ -336,7 +336,8 @@ impl Answer {
         let mut out = String::new();
         if !rest.is_empty() {
             let hits = rest.iter().map(|file| file.hits).sum();
-            writeln!(out, "Not shown: {} in {}", number(hits, "hit"), number(rest.len(), "file")).unwrap();
+            let what = if self.selected { "line" } else { "hit" };
+            writeln!(out, "Not shown: {} in {}", number(hits, what), number(rest.len(), "file")).unwrap();
             list(&mut out, &rest, &self.root);
         }
         out
@@ -377,28 +378,37 @@ pub(crate) fn render(mut answers: Vec<Answer>, since: Instant) -> String {
         answers[index].fit(share);
         room = room.saturating_sub(answers[index].len());
     }
+    // Never lose a requested place to an annotation, even in a large batch.
+    for answer in &mut answers {
+        answer.details.retain(|d| d.range.end <= answer.text.len());
+        for detail in &mut answer.details {
+            if detail.brief.len() <= room {
+                room -= detail.brief.len();
+            } else {
+                detail.brief.clear();
+            }
+        }
+    }
     let mut out = String::new();
     for answer in answers {
         out += &answer.start;
         let mut last = 0;
         for detail in answer.details {
-            if detail.range.end > answer.text.len() {
-                break;
-            }
-            let available = room + detail.range.len();
-            if detail.body.len() > available {
-                continue;
-            }
-            let file = &answer.files[detail.file].path;
-            let facts = calls(file, detail.first, detail.last, since).unwrap_or_default();
-            if detail.body.len() + facts.len() > available {
-                continue;
-            }
-            room = available - detail.body.len() - facts.len();
             out += &answer.text[last..detail.range.start];
-            out += &detail.body;
-            out += &facts;
-            last = detail.range.end;
+            last = detail.range.start;
+            let available = room + detail.range.len() + detail.brief.len();
+            if let Some(body) = detail.body.filter(|body| body.len() <= available) {
+                let file = &answer.files[detail.file].path;
+                let facts = calls(file, detail.first, detail.last, since).unwrap_or_default();
+                if body.len() + facts.len() <= available {
+                    room = available - body.len() - facts.len();
+                    out += &body;
+                    out += &facts;
+                    last = detail.range.end;
+                    continue;
+                }
+            }
+            out += &detail.brief;
         }
         out += &answer.text[last..];
         out += &answer.end;
@@ -413,8 +423,8 @@ pub(crate) fn render(mut answers: Vec<Answer>, since: Instant) -> String {
     out
 }
 
-fn full(source: &[&str], holder: &Holder, group: &[Line], title: &str) -> Option<String> {
-    let mut out = format!("{title}\n");
+fn full(source: &[&str], holder: &Holder, group: &[Line]) -> Option<String> {
+    let mut out = String::new();
     let mut hits = group.iter().filter(|l| l.hit).peekable();
     for number in holder.from..=holder.last {
         let sign = if hits.next_if(|l| l.number == number).is_some() { ':' } else { '-' };
@@ -429,7 +439,7 @@ fn full(source: &[&str], holder: &Holder, group: &[Line], title: &str) -> Option
 /// By the number of the file and the lines of the function who calls it.
 type Callers = HashMap<(usize, usize, usize), String>;
 
-/// Who calls the functions with hits that don't come whole, and before that what of it is not known yet.
+/// Collect the short form in one pass, including the notice about missing facts.
 fn callers_of(files: &[Shown], since: Instant) -> (String, Callers) {
     let opening = OPENING.load(Ordering::Relaxed) && TREES.get().is_none();
     let mut keys = Vec::new();

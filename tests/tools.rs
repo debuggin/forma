@@ -434,3 +434,12 @@ fn lists_run_no_shell_and_distinguish_no_match_from_an_empty_success() {
     );
     assert!(!tree.path().join("bad").exists());
 }
+#[test]
+fn a_suggestion_never_displaces_a_hit() {
+    let many: String = (0..200).map(|i| long(&format!("function_{i}"), 30)).collect();
+    let tree = tree(&[("many.cpp", &many)]);
+    let answer = ask(&tree, "grep", json!({"pattern":"word"})).unwrap();
+    assert_eq!(answer.matches("// word").count(), 200);
+    assert!(answer.len() <= forma::show::LONGEST);
+    assert!(!answer.contains("Not shown:"));
+}

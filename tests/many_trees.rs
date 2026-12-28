@@ -30,6 +30,7 @@ fn main() {
     }
     for (name, test) in [
         ("readers_are_counted_for_all_trees_together", counted as fn()),
+        ("sources_with_shared_includes_are_read_together", together),
         ("a_small_change_goes_before_whole_trees", small),
         ("a_tree_that_is_asked_about_goes_first", asked),
         ("trees_are_read_one_after_the_other_the_smallest_first", ordered),
@@ -255,6 +256,28 @@ fn counted() {
     let most = world.change_all(&facts, &|tree| format!("int base() {{ // {tree}\n}}\n"));
     assert!(most <= AT_ONCE, "{most} readers ran at once, {AT_ONCE} may");
     assert_eq!(world.read("int base() { // 3\n}\n"), UNITS);
+}
+
+fn together() {
+    let world = World::of(4);
+    let root = world.tree(0);
+    for (unit, includes) in [
+        (0, "#include \"a.h\""),
+        (1, "#include <vector>"),
+        (2, "#include \"a.h\"\n#include <vector>"),
+        (3, "#include <string>"),
+    ] {
+        std::fs::write(root.join(format!("{unit}.cpp")), includes).unwrap();
+    }
+    world.trees().of(&root.join("a.h")).unwrap().unwrap().update();
+    let mut done: Vec<_> =
+        world.folder.join("done").read_dir().unwrap().map(|p| p.unwrap().file_name()).collect();
+    done.sort();
+    assert_eq!(done.len(), 4);
+    let reader = |i: usize| Path::new(&done[i]).extension().unwrap();
+    assert_eq!(reader(0), reader(1));
+    assert_eq!(reader(1), reader(2));
+    assert_ne!(reader(2), reader(3));
 }
 
 fn once() {

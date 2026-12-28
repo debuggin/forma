@@ -15,6 +15,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent / "hooks"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agents
+import build
 import forma_start
 
 
@@ -97,6 +98,17 @@ class Hook(unittest.TestCase):
         there = hooks("/b/two").put(hooks("/a/one").put(other, "forma"), "forma")
         self.assertEqual((there.count("forma_start.py"), "/a/one" in there), (1, False))
         self.assertEqual(json.loads(hooks("/b/two").take(there, "forma")), json.loads(other))
+
+
+class Build(unittest.TestCase):
+    def test_nothing_is_built_when_an_installed_reader_would_be_left_behind(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch("sys.stderr", new_callable=io.StringIO) as said:
+            (Path(folder) / f"forma-go{build.EXE}").write_text("", "utf-8")
+            lacks = mock.patch.object(build, "lacks", lambda name, *_: "no compiler" if name == "forma-go" else "")
+            with lacks, mock.patch("sys.argv", ["build.py", folder]), mock.patch("subprocess.run") as run:
+                self.assertEqual(build.main(), 1)
+            self.assertEqual((run.call_count, (Path(folder) / "new").exists()), (0, False))
+            self.assertIn("forma-go: no compiler", said.getvalue())
 
 
 if __name__ == "__main__":

@@ -90,6 +90,15 @@ def main():
     os.environ["PATH"] = path_of_compilers(os.environ["PATH"])
     folder = Path(sys.argv[1]).resolve()
     new = folder / "new"
+    # What is installed belongs together: an older reader beside a new server is slower at best.
+    behind = [
+        f"{name}: {why}"
+        for name, compiler, _, made, instead in PIECES
+        if name != PYREFLY and (folder / made.name).exists() and (why := lacks(name, compiler, instead))
+    ]
+    if behind:
+        print("\n".join(["build: nothing was built. These are installed and cannot be built anew here:", *behind]), file=sys.stderr)
+        return 1
     new.mkdir(parents=True, exist_ok=True)
     said, failed = [], False
     for name, compiler, commands, made, instead in PIECES:

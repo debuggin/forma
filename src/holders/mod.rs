@@ -22,6 +22,7 @@ pub enum Lang {
     PowerShell,
     Proto,
     Sql,
+    Svelte,
     Toml,
 }
 
@@ -61,6 +62,7 @@ fn kinds(lang: Lang) -> Option<Kinds> {
             ".",
         ),
         Lang::Proto => (&["rpc"], &["message", "enum", "service", "oneof", "extend"], NONE, "."),
+        Lang::Svelte => (&["snippet_statement"], NONE, NONE, "."),
         Lang::Batch | Lang::Containerfile | Lang::Sql | Lang::Toml => return None,
         Lang::Known(lang) => match lang {
             L::C | L::Cpp => (
@@ -170,6 +172,7 @@ pub fn language(path: &Path) -> Option<Lang> {
         (_, "ps1" | "psm1") => return Some(Lang::PowerShell),
         (_, "proto") => return Some(Lang::Proto),
         (_, "sql") => return Some(Lang::Sql),
+        (_, "svelte") => return Some(Lang::Svelte),
         (_, "toml") => return Some(Lang::Toml),
         (_, "h" | "hxx" | "inl" | "ipp" | "tpp" | "inc" | "cppm" | "ixx") => SupportLang::Cpp,
         (_, "jsonc") => SupportLang::Json,
@@ -186,6 +189,7 @@ fn grammar(lang: Lang) -> Option<tree_sitter::Language> {
         Lang::Containerfile => tree_sitter_containerfile::LANGUAGE.into(),
         Lang::PowerShell => tree_sitter_powershell::LANGUAGE.into(),
         Lang::Proto => tree_sitter_proto::LANGUAGE.into(),
+        Lang::Svelte => tree_sitter_svelte_ng::LANGUAGE.into(),
         Lang::Toml => tree_sitter_toml_ng::LANGUAGE.into(),
         Lang::Batch | Lang::Sql => return None,
     })
@@ -233,6 +237,11 @@ pub fn holders(lang: Lang, text: &[u8]) -> Vec<Holder> {
             }
         }
     };
+    // Markup outside a snippet belongs to the component's default export.
+    if lang == Lang::Svelte && !text.trim_ascii_end().is_empty() {
+        let last = text.trim_ascii_end().iter().filter(|sign| **sign == b'\n').count() + 1;
+        found.push(Holder { name: "component".into(), from: 1, first: 1, last, function: true, code: true });
+    }
     found.sort_by_key(|h| (h.first, std::cmp::Reverse(h.last)));
     found
 }
@@ -287,6 +296,20 @@ fn declared(lang: Lang, root: Node, text: &[u8]) -> Vec<Holder> {
     // Each node with the name of the type around it.
     let mut open = vec![(root, String::new())];
     while let Some((node, mut within)) = open.pop() {
+        // Module and instance scripts have separate scopes. Parse each body as TypeScript,
+        // keeping the line numbers of the component.
+        if lang == Lang::Svelte
+            && node.kind() == "raw_text"
+            && node.parent().is_some_and(|p| p.kind() == "script_element")
+        {
+            let offset = node.start_position().row;
+            for mut item in holders(Lang::Known(SupportLang::TypeScript), &text[node.byte_range()]) {
+                item.from += offset;
+                item.first += offset;
+                item.last += offset;
+                found.push(item);
+            }
+        }
         let function = kinds.functions.contains(&node.kind());
         if (function || kinds.types.contains(&node.kind()))
             && let Some(name) = name(lang, node, text)
@@ -386,6 +409,12 @@ fn name(lang: Lang, node: Node, text: &[u8]) -> Option<String> {
     };
     match (lang, node.kind()) {
         (Lang::Known(lang), _) => name_in_code(lang, node, text),
+        (Lang::Svelte, _) => {
+            let head = child("snippet_start")?;
+            let mut cursor = head.walk();
+            let name = head.named_children(&mut cursor).find(|node| node.kind() == "snippet_name")?;
+            Some(read(name, text))
+        }
         (Lang::CMake, "normal_command") => {
             // One line tells itself what it is.
             (last_line(node) > node.start_position().row + 1).then(|| command(node, text))?
@@ -497,4 +526,29 @@ fn name_in_code(lang: SupportLang, node: Node, text: &[u8]) -> Option<String> {
             Some(read(name, text))
         }
     }
+}
+
+#[test]
+fn svelte_scripts_and_snippets() {
+    let text = r#"<!-- <script>function phantom() {}</script> -->
+<script module lang="ts">export function price(n: number) {
+    return n
+}</script>
+<script lang="ts">
+    // A click
+    const buy = () => price(1)
+</script>
+{#snippet row(n: number)}
+    <button onclick={buy}>{price(n)}</button>
+{/snippet}
+<button onclick={buy}>Buy</button>
+<style>button { color: red }</style>"#;
+    let lang = language(Path::new("Shop.svelte")).unwrap();
+    let all = holders(lang, text.as_bytes());
+    let here = |line| at(&all, line).map(|h| (h.name.as_str(), h.first, h.last));
+    assert_eq!(here(3), Some(("price", 2, 4)));
+    assert_eq!(here(6), Some(("buy", 7, 7)));
+    assert_eq!(here(10), Some(("row", 9, 11)));
+    assert_eq!(here(12), Some(("component", 1, 13)));
+    assert!(!all.iter().any(|h| h.name == "phantom"));
 }

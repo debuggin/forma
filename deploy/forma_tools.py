@@ -62,7 +62,7 @@ MINIMUM = {"go": (1, 27, 4), "dotnet": (11,), "cargo": (1, 96), "rustc": (1, 96)
 EXTENSIONS = {
     "cpp": "c cc cpp cxx h hh hpp inl", "rust": "rs", "csharp": "cs csproj", "go": "go",
     "lua": "lua", "python": "py", "shell": "sh bash", "powershell": "ps1 psm1", "batch": "bat cmd",
-    "typescript": "ts tsx mts cts js jsx mjs cjs",
+    "typescript": "ts tsx mts cts js jsx mjs cjs svelte",
 }
 
 

@@ -174,10 +174,22 @@ pub fn update(paths: Vec<PathBuf>, since: Option<Instant>) {
     });
 }
 
+/// What is known of a tree cannot be read: nothing that was asked wrongly.
+#[derive(Debug)]
+pub struct Broken(String);
+
+impl std::fmt::Display for Broken {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Broken {}
+
 /// What was changed in the tree this path is in since a commit, and is used where nothing was changed.
 pub fn check(path: &Path, since: &str) -> Result<String> {
     let projects = TREES.get().context("no facts are kept here")?;
-    let facts = projects.of(path)?.with_context(|| {
+    let facts = projects.of(path).map_err(|e| Broken(format!("{e:#}")))?.with_context(|| {
         let broken: String = projects.broken.iter().map(|one| format!("; {one}")).collect();
         format!("{} is in no tree that facts are kept of{broken}", path.display())
     })?;

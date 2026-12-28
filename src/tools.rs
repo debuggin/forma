@@ -1,13 +1,15 @@
 //! The tools: what an agent reads about them, and how their arguments become a question. The arguments have the names
 //! that agents know from the search tools they already use.
 
-use crate::calls::{TREES, check};
+use crate::calls::{Broken, TREES, check};
 use crate::find::{Finder, Lines, Place};
 use crate::show::{Question, render};
 use crate::typed;
-use anyhow::{Result, bail};
-use rmcp::model::{JsonObject, MetaObject, Tool, ToolAnnotations};
+use anyhow::{Error, Result, bail};
+use rmcp::ErrorData;
+use rmcp::model::{CallToolResult, ContentBlock, JsonObject, MetaObject, Tool, ToolAnnotations};
 use serde_json::{Map, Value, json};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -95,6 +97,25 @@ pub fn tools() -> Vec<Tool> {
         tools.push(tool("check_change", CHECK_CHANGE, args, &["path"]));
     }
     tools
+}
+
+/// What a call that gave no answer sends back. A refusal says in `_meta` that it is one: no agent is shown that, but Claude
+/// Code and Codex write it down, so that whoever reads their records can tell it from a fault. A fault is an error of the
+/// protocol, which Codex and Antigravity keep apart from a tool's own no.
+pub fn no_answer(why: &Error) -> Result<CallToolResult, ErrorData> {
+    let text = format!("{why:#}");
+    // Bytes that are no text are the file's, and no fault.
+    let broke = |e: &(dyn std::error::Error + 'static)| {
+        e.is::<Broken>()
+            || e.is::<rusqlite::Error>()
+            || e.downcast_ref::<io::Error>().is_some_and(|e| e.kind() != io::ErrorKind::InvalidData)
+    };
+    if why.chain().any(broke) {
+        return Err(ErrorData::internal_error(text, None));
+    }
+    let mut meta = MetaObject::new();
+    meta.0.insert("outcome".into(), json!("refused"));
+    Ok(CallToolResult::error(vec![ContentBlock::text(text)]).with_meta(Some(meta)))
 }
 
 /// Runs a tool and returns its answer.

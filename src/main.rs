@@ -9,7 +9,7 @@ use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
 use axum::response::{IntoResponse, Response};
 use forma::calls::{OPENING, SETUP, TREES, discover, update};
 use forma::facts::{Base, LANGUAGES, Language, Places, Projects, Reader, Trees, start_reader};
-use forma::tools::{INSTRUCTIONS, call, paths, tools};
+use forma::tools::{INSTRUCTIONS, call, no_answer, paths, tools};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListToolsResult,
     PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -256,7 +256,7 @@ impl ServerHandler for FormaServer {
         };
         let result = match answer {
             Ok(answer) => CallToolResult::success(vec![ContentBlock::text(answer)]),
-            Err(e) => CallToolResult::error(vec![ContentBlock::text(format!("{e:#}"))]),
+            Err(e) => no_answer(&e)?,
         };
         Ok(result.into())
     }

@@ -128,7 +128,7 @@ fn code_that_does_not_compile_is_told_with_errors_and_a_missing_crate_is_a_failu
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().join("tree");
     std::fs::create_dir_all(root.join("src")).unwrap();
-    let manifest = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    let manifest = "[workspace]\n[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
     std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
     std::fs::write(
         root.join("Cargo.lock"),

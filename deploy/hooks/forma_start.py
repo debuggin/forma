@@ -172,15 +172,12 @@ def running(program, folder):
     return pid if program_of(pid)[:15].lower() == program.name[:15].lower() else None
 
 
-def start(program, folder, env, url, until=None):
+def start(program, folder, env, url, until=None, session=False):
     """Returns once the server answers."""
     until = until or time.monotonic() + PATIENCE
     if not program.is_file():
         raise OSError(f"{program} is not there")
     tools = program.with_name("forma_tools.py")
-    if tools.is_file():
-        prepared = runpy.run_path(str(tools))["prepare"](for_compilers(env))
-        env = prepared | {"FORMA_TOKEN": env["FORMA_TOKEN"]}
     if WINDOWS:
         apart = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.NORMAL_PRIORITY_CLASS}
         # Whether Ctrl+C counts is handed down, and the server is told to end with it.
@@ -190,10 +187,19 @@ def start(program, folder, env, url, until=None):
     log = folder / "forma.log"
     with log.open("ab") as said:
         begun = said.tell()
+        # The server can answer while Git and the compilers are still starting.
+        source = subprocess.DEVNULL
+        if tools.is_file():
+            probe = subprocess.Popen([sys.executable, tools], env=for_compilers(env), cwd=folder,
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=said, **apart)
+            source = probe.stdout
+            env = env | {"FORMA_DISCOVERY": "session" if session else "start"}
         server = subprocess.Popen(
             [program], env=env, cwd=folder,
-            stdin=subprocess.DEVNULL, stdout=said, stderr=said, **apart,
+            stdin=source, stdout=said, stderr=said, **apart,
         )  # fmt: skip
+        if source != subprocess.DEVNULL:
+            source.close()
     (folder / "forma.pid").write_text(str(server.pid), "utf-8")
 
     def answers_now():
@@ -293,7 +299,7 @@ def main():
                 elif running(program, folder):
                     wait_until(lambda: answers(url), f"it runs, but gives no answer at {url}", until)
                 elif not answers(url):
-                    start(program, folder, env, url, until)
+                    start(program, folder, env, url, until, session=word == "session")
         if word == "session":
             line = tell_folder(url, env["FORMA_TOKEN"])
             if line:

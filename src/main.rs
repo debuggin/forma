@@ -44,7 +44,7 @@ const PROJECTS_VAR: &str = "FORMA_PROJECTS";
 const STORES_VAR: &str = "FORMA_STORES";
 
 /// The projects these settings name. One that cannot be opened holds up no other.
-fn projects() -> Result<Projects> {
+fn projects(discovery: &Value) -> Result<Projects> {
     let mut projects = Projects::default();
     let Some(folder) = std::env::var_os(PROJECTS_VAR).map(PathBuf::from).filter(|folder| folder.is_dir())
     else {
@@ -57,11 +57,11 @@ fn projects() -> Result<Projects> {
     files.sort();
     let at_once = std::thread::available_parallelism().map_or(4, usize::from);
     let places = Places::new(at_once);
-    let missing: Value =
-        std::env::var("FORMA_MISSING").ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     for file in files {
         let name = file.file_stem().unwrap_or_default().to_string_lossy();
-        match open(&file, &stores, &places, &missing[name.as_ref()]) {
+        let missing = &discovery["missing"][name.as_ref()];
+        let environment = &discovery["environment"][name.as_ref()];
+        match open(&file, &stores, &places, missing, environment) {
             Ok(trees) => projects.open.push(trees),
             Err(error) => {
                 let broken = format!("the project in {} could not be opened: {error:#}", file.display());
@@ -75,7 +75,7 @@ fn projects() -> Result<Projects> {
 
 /// One project: the tree that was built, folders beside it with scripts that need no build, and the readers. Its facts
 /// stand in a folder with the name of its file.
-fn open(file: &Path, stores: &Path, places: &Places, missing: &Value) -> Result<Trees> {
+fn open(file: &Path, stores: &Path, places: &Places, missing: &Value, environment: &Value) -> Result<Trees> {
     let given: Map<String, Value> = serde_json::from_slice(&std::fs::read(file)?)?;
     let known = ["built", "folders", "readers"];
     if let Some(odd) = given.keys().find(|name| !known.contains(&name.as_str())) {
@@ -93,6 +93,13 @@ fn open(file: &Path, stores: &Path, places: &Places, missing: &Value) -> Result<
     let (mut readers, names) = readers_of(readers)?;
     // A missing database must not prevent the other readers from opening the tree.
     readers.retain(|r| !missing[r.language.key()].is_string());
+    for reader in &mut readers {
+        if let Some(changes) = environment[reader.language.key()].as_object() {
+            for (key, value) in changes {
+                reader.environment.push((key.clone(), value.as_str().context("expected text")?.to_owned()));
+            }
+        }
+    }
     let names = names.filter(|_| !missing["names"].is_string());
     let folder = stores.join(file.file_stem().context("it has no name")?);
     std::fs::create_dir_all(&folder)?;
@@ -208,6 +215,7 @@ impl ServerHandler for FormaServer {
 struct Door {
     token: String,
     service: StreamableHttpService<FormaServer, NeverSessionManager>,
+    ready: tokio::sync::watch::Receiver<bool>,
 }
 
 async fn answer(State(door): State<Arc<Door>>, request: Request) -> Response {
@@ -224,6 +232,8 @@ async fn answer(State(door): State<Arc<Door>>, request: Request) -> Response {
                 let folder = PathBuf::from(String::from_utf8_lossy(&folder).trim());
                 let mut notice = String::new();
                 if folder.is_absolute() {
+                    // The hook already bounds its wait. Keep the folder until the projects are known.
+                    let _ = door.ready.clone().wait_for(|ready| *ready).await;
                     if let Some(projects) = TREES.get() {
                         notice = projects.notice(&folder, None);
                     }
@@ -235,6 +245,18 @@ async fn answer(State(door): State<Arc<Door>>, request: Request) -> Response {
         },
         _ => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+fn begin(discovery: &Value) -> Result<()> {
+    let projects = projects(discovery)?;
+    if !(projects.open.is_empty() && projects.broken.is_empty()) {
+        let named = projects.named();
+        // Nobody else sets it.
+        let _ = TREES.set(projects);
+        // Other trees begin with what is known of these.
+        update(named, None);
+    }
+    Ok(())
 }
 
 #[tokio::main]
@@ -250,13 +272,25 @@ async fn main() -> Result<()> {
     if token.is_empty() {
         bail!("{TOKEN_VAR} is empty");
     }
-    let projects = projects()?;
-    if !(projects.open.is_empty() && projects.broken.is_empty()) {
-        let named = projects.named();
-        // Nobody else sets it.
-        let _ = TREES.set(projects);
-        // Other trees begin with what is known of these.
-        update(named, None);
+    let (done, ready) = tokio::sync::watch::channel(false);
+    let start = move || -> Result<()> {
+        let discovery = if std::env::var_os("FORMA_DISCOVERY").is_some() {
+            serde_json::from_reader(std::io::stdin()).context("checking the readers")?
+        } else {
+            Value::Null
+        };
+        begin(&discovery)?;
+        done.send_replace(true);
+        Ok(())
+    };
+    if std::env::var("FORMA_DISCOVERY").as_deref() == Ok("session") {
+        std::thread::spawn(move || {
+            if let Err(error) = start() {
+                tracing::error!("could not open projects: {error:#}");
+            }
+        });
+    } else {
+        start()?;
     }
     let listen = std::env::var(LISTEN_VAR).unwrap_or_else(|_| LISTEN.to_string());
     let listen: SocketAddr = listen.parse().with_context(|| format!("{LISTEN_VAR} {listen}"))?;
@@ -266,7 +300,7 @@ async fn main() -> Result<()> {
     let service = StreamableHttpService::new(|| Ok(FormaServer), Arc::default(), config);
     let listener = TcpListener::bind(listen).await.with_context(|| format!("address {listen}"))?;
     info!("Forma {} answers on http://{listen}/mcp", env!("CARGO_PKG_VERSION"));
-    let app = Router::new().fallback(answer).with_state(Arc::new(Door { token, service }));
+    let app = Router::new().fallback(answer).with_state(Arc::new(Door { token, service, ready }));
     axum::serve(listener, app).with_graceful_shutdown(told_to_stop()).await?;
     info!("Forma stopped");
     Ok(())
@@ -304,7 +338,7 @@ mod tests {
         }});
         std::fs::write(&file, config.to_string()).unwrap();
         let missing = serde_json::json!({"go": "Go from https://go.dev/dl/", "csharp": "the .NET SDK"});
-        let trees = open(&file, home.path(), &Places::new(1), &missing).unwrap();
+        let trees = open(&file, home.path(), &Places::new(1), &missing, &Value::Null).unwrap();
         let projects = Projects { open: vec![trees], ..Projects::default() };
         let session = projects.notice(&root, None);
         assert!(session.contains("go.dev") && session.contains(".NET"));

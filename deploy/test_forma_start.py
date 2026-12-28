@@ -79,6 +79,25 @@ class Settings(unittest.TestCase):
 
 
 class Hook(unittest.TestCase):
+    def test_the_session_can_start_the_server_while_discovery_is_still_running(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            program = home / ("forma.exe" if forma_start.WINDOWS else "forma")
+            program.touch()
+            (home / "forma_tools.py").write_text("raise AssertionError('synchronous discovery')", "utf-8")
+            probe, server = mock.Mock(), mock.Mock(pid=42)
+            server.poll.return_value = None
+            with mock.patch.object(forma_start, "settings", return_value={"FORMA_LISTEN": "localhost", "FORMA_TOKEN": ""}), \
+                 mock.patch.object(forma_start, "answers", side_effect=[False, False, True]), \
+                 mock.patch.object(forma_start, "tell_folder", return_value=""), mock.patch.object(forma_start, "running", return_value=None), \
+                 mock.patch("sys.argv", ["hook", str(program), folder, "session"]), \
+                 mock.patch("subprocess.Popen", side_effect=[probe, server]) as launch:
+                self.assertEqual(forma_start.main(), 0)
+            discovery, serving = launch.call_args_list
+            self.assertNotIn("FORMA_TOKEN", discovery.kwargs["env"])
+            self.assertIs(serving.kwargs["stdin"], probe.stdout)
+            probe.wait.assert_not_called()
+
     def test_compiler_probes_receive_no_server_credential(self):
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder)
@@ -86,11 +105,12 @@ class Hook(unittest.TestCase):
             program = home / "forma"
             program.touch()
 
-            def probe(env):
-                self.assertNotIn("FORMA_TOKEN", env)
+            def probe(args, **options):
+                self.assertEqual(args[1], home / "forma_tools.py")
+                self.assertNotIn("FORMA_TOKEN", options["env"])
                 raise ValueError("probed")
 
-            with mock.patch("runpy.run_path", return_value={"prepare": probe}), self.assertRaisesRegex(ValueError, "probed"):
+            with mock.patch("subprocess.Popen", side_effect=probe), self.assertRaisesRegex(ValueError, "probed"):
                 forma_start.start(program, home, {"FORMA_TOKEN": ""}, "")
 
     def test_session_shows_the_reply_once_even_for_antigravity(self):

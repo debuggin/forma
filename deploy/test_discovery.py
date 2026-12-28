@@ -95,7 +95,7 @@ class Discovery(unittest.TestCase):
         with mock.patch.object(tools, "languages", return_value={"csharp"}), mock.patch("subprocess.run") as run:
             tools.add(self.root, self.place, self.env)
             run.assert_not_called()
-            self.assertIn(".NET 11 SDK", json.loads(tools.prepare(self.env)["FORMA_MISSING"])["one"]["csharp"])
+            self.assertIn(".NET 11 SDK", tools.prepare(self.env)["missing"]["one"]["csharp"])
 
     def test_commands_for_the_host(self):
         win = tools.remedies("win32", "AMD64")
@@ -220,7 +220,7 @@ class Discovery(unittest.TestCase):
         with mock.patch.object(tools, "languages", return_value={"cpp"}), mock.patch.object(
             tools.Tools, "cpp_need", return_value=tools.LLVM
         ) as probe:
-            self.assertEqual(json.loads(tools.prepare(self.env)["FORMA_MISSING"]), {})
+            self.assertEqual(tools.prepare(self.env)["missing"], {})
             probe.assert_not_called()
 
     def test_the_missing_headers_are_named_in_the_session_too(self):
@@ -229,10 +229,10 @@ class Discovery(unittest.TestCase):
         with mock.patch.object(tools, "languages", return_value={"cpp"}):
             with mock.patch.object(tools.Tools, "archive", return_value=self.home), mock.patch("shutil.which", return_value=None):
                 with mock.patch("subprocess.run", return_value=mock.Mock(returncode=1)):
-                    missing = json.loads(tools.prepare(self.env)["FORMA_MISSING"])
+                    missing = tools.prepare(self.env)["missing"]
                     self.assertIn("sudo apt install build-essential", missing["one"]["cpp"])
                     self.file(Path(reader["program"]))
-                    missing = json.loads(tools.prepare(self.env)["FORMA_MISSING"])
+                    missing = tools.prepare(self.env)["missing"]
                     self.assertEqual(missing, {})
 
     def test_missing_runtime_tools_are_reported_only_for_the_project_using_them(self):
@@ -240,11 +240,20 @@ class Discovery(unittest.TestCase):
         self.file(self.projects / "one.json", json.dumps({"built": str(self.root), "readers": readers}))
         self.file(self.projects / "two.json", json.dumps({"built": str(self.home), "readers": {}}))
         with mock.patch.object(tools, "languages", return_value=set()):
-            reported = json.loads(tools.prepare(self.env)["FORMA_MISSING"])
+            reported = tools.prepare(self.env)["missing"]
         self.assertEqual(list(reported), ["one"])
         self.assertEqual(set(reported["one"]), set(readers))
         for key, need in (("cpp", "llvm"), ("go", "go"), ("rust", "cargo"), ("csharp", "dotnet")):
             self.assertEqual(reported["one"][key], tools.NEED[need])
+
+    def test_start_checks_identical_reader_environments_once(self):
+        go = self.tool("go", "go version go1.27.5")
+        reader = {"program": str(self.file(tools.program(self.place, "go"))), "environment": {"PATH": str(go.parent)}}
+        for name in ("one", "two"):
+            self.file(self.projects / f"{name}.json", json.dumps({"built": str(self.root), "readers": {"go": reader}}))
+        with mock.patch.object(tools, "languages", return_value={"go"}):
+            self.assertEqual(tools.prepare(self.env)["missing"], {})
+        self.assertEqual(tools.output.call_count, 1)
 
     def test_add_finds_the_build_and_preserves_explicit_settings(self):
         self.tool("go", "go version go1.27.4", "go/bin")

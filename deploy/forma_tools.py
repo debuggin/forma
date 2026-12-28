@@ -414,12 +414,24 @@ def add(root, place, env):
 
 
 def prepare(env):
-    """Only on server start. Keep searches and session hooks free of compiler probes."""
+    """Check each distinct reader environment once, before its first use."""
     settings = list(projects(env))
-    keys = {k for _, project in settings for k in project.get("readers", {})}
     tools = Tools(env.copy(), databases(project for _, project in settings))
-    found, absent = runtime(tools, keys)
-    reports = {}
+
+    @cache
+    def check(key, values):
+        own = dict(values)
+        original = env | own
+        tools_for_reader = Tools(original.copy(), own=own)
+        found, missing = runtime(tools_for_reader, [key])
+        changes = {k: v for k, v in found.items() if original.get(k) != v}
+        # A reader inherits the server's environment. Replace rejected settings there too.
+        for k in original.keys() - found.keys():
+            binary = tools_for_reader.find(k.lower()) if k in ("CARGO", "RUSTC") else None
+            changes[k] = str(binary) if binary else ""
+        return changes, missing.get(key)
+
+    reports, environments = {}, {}
     for path, project in settings:
         missing = {}
         readers = project.get("readers", {})
@@ -429,10 +441,12 @@ def prepare(env):
             own = reader.get("environment", {})
             if not isinstance(own, dict) or not all(isinstance(v, str) for v in own.values()):
                 continue
-            unavailable = runtime(Tools(env | own, own=own), [key])[1] if own else absent
+            changes, unavailable = check(key, tuple(sorted(own.items())))
+            if changes:
+                environments.setdefault(path.stem, {})[key] = changes
             binary = Path(reader["program"])
-            if key in unavailable:
-                missing[key] = unavailable[key]
+            if unavailable:
+                missing[key] = unavailable
             elif not binary.is_file():
                 need = tools.cpp_need() if key == "cpp" else ""
                 missing[key] = need or f"{binary.name}: sh deploy/build.sh"
@@ -447,12 +461,16 @@ def prepare(env):
                     continue
                 if "--pyrefly" not in args[:-1] or not Path(args[args.index("--pyrefly") + 1]).is_file():
                     missing[key] = "Pyrefly: sh deploy/build.sh"
-        try:
-            for key in languages(project["built"]) - readers.keys():
-                missing[key] = 'reader setup: sh deploy/run.sh add "<project folder>"'
-        except (OSError, ValueError):
-            pass  # A project that can't be opened is reported by the server.
+        if not EXTENSIONS.keys() <= readers.keys():
+            try:
+                for key in languages(project["built"]) - readers.keys():
+                    missing[key] = 'reader setup: sh deploy/run.sh add "<project folder>"'
+            except (OSError, ValueError):
+                pass  # A project that can't be opened is reported by the server.
         if missing:
             reports[path.stem] = missing
-    found["FORMA_MISSING"] = json.dumps(reports)
-    return found
+    return {"missing": reports, "environment": environments}
+
+
+if __name__ == "__main__":
+    json.dump(prepare(dict(os.environ)), sys.stdout)

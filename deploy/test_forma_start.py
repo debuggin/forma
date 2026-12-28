@@ -260,13 +260,21 @@ class Build(unittest.TestCase):
                     self.assertEqual(build.sources(name), versions[name][0], "check the facts and update readers/versions")
 
     def test_changed_reader_does_not_claim_its_old_facts(self):
-        with tempfile.TemporaryDirectory() as place, mock.patch.object(build, "sources", return_value="changed"):
+        with tempfile.TemporaryDirectory() as place, mock.patch.object(sys, "stderr", new_callable=io.StringIO) as said:
             folder = Path(place)
             (folder / "forma-cpp").write_bytes(b"reader")
-            with contextlib.redirect_stderr(io.StringIO()) as said:
+            versions = build.versions()
+            with mock.patch.object(build, "CLONE", folder), mock.patch.object(build, "versions", return_value=versions):
+                source = folder / "readers/cpp/facts.cpp"
+                source.parent.mkdir(parents=True)
+                source.write_bytes(b"changed")
                 build.stamp(folder, "forma-cpp")
+                version = (folder / "forma-cpp.facts").read_text().split()[1]
+                self.assertEqual(version, build.sources("forma-cpp"))
+                source.write_bytes(b"changed again")
+                self.assertNotEqual(version, build.sources("forma-cpp"))
             self.assertIn("forma-cpp", said.getvalue())
-            self.assertEqual((folder / "forma-cpp.facts").read_text().split()[1], "changed")
+            self.assertNotEqual(version, versions["forma-cpp"][1])
 
     def setUp(self):
         self.enterContext(mock.patch.dict(os.environ, {"PATH": ""}, clear=True))

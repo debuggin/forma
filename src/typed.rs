@@ -694,7 +694,7 @@ fn split(line: &str) -> Result<Vec<Command>> {
                 let is_path = begun.chars().nth(1) == Some(':') || begun.is_empty() && next(at) == Some('\\');
                 match next(at) {
                     Some('\n') => at += 1,
-                    Some(_) if is_path => put('\\', true),
+                    Some(one) if is_path && one != '\'' => put('\\', true),
                     Some(one) => {
                         put(one, true);
                         at += 1;

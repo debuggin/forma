@@ -5,6 +5,7 @@ import os
 import secrets
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -46,29 +47,29 @@ class Projects(unittest.TestCase):
             listen = f"127.0.0.1:{port.getsockname()[1]}"
         url = "http://" + listen
         token = secrets.token_hex()
-        env = self.env | {"FORMA_LISTEN": listen, "FORMA_TOKEN": token}
+        (self.place / "token.txt").write_text(token)
+        env = self.env | {"FORMA_LISTEN": listen}
+        hook = [sys.executable, forma_start.__file__, program, self.place]
         self.addCleanup(forma_start.stop, program, self.place, url + "/mcp")
-        forma_start.start(program, self.place, env, url + "/mcp")
-
-        def post(path, body):
-            headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json",
-                       "Accept": "application/json, text/event-stream"}
-            with urllib.request.urlopen(urllib.request.Request(url + path, body, headers), timeout=5) as reply:
-                return reply.read()
+        subprocess.run(hook, env=env, check=True)
 
         def grep(root):
+            headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json",
+                       "Accept": "application/json, text/event-stream"}
             args = {"path": [str(root)], "pattern": "function fare"}
             request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                        "params": {"name": "grep", "arguments": args}}
-            result = json.loads(post("/mcp", json.dumps(request).encode()))["result"]
-            return result["content"][0]["text"]
+            call = urllib.request.Request(url + "/mcp", json.dumps(request).encode(), headers)
+            with urllib.request.urlopen(call, timeout=5) as reply:
+                return json.load(reply)["result"]["content"][0]["text"]
 
         for first in ("session", "search"):
             with self.subTest(first=first):
                 root = self.tree(first, "fare.ts")
                 (root / "fare.ts").write_text("function fare() { return 2 }\nfunction sell() { return fare() }\n")
                 if first == "session":
-                    self.assertEqual(post("/update", str(root).encode()), b"")
+                    session = subprocess.run([*hook, "session"], cwd=root, env=env, check=True, capture_output=True)
+                    self.assertEqual(session.stdout, b"")
                 else:
                     self.assertIn("1:function fare", grep(root))
                 # A second search could set up the project itself. Wait for the first request to finish the reading.
@@ -84,7 +85,7 @@ class Projects(unittest.TestCase):
                 self.assertEqual(Path(reader["program"]), tools.program(program.parent, "typescript"))
                 answer = grep(root)
                 self.assertIn("called by 1", answer)
-                self.assertIn("fare.ts:2 sell", answer)
+                self.assertIn("fare.ts:2 fare.sell", answer)
 
     def test_a_worktree_names_the_main_tree_but_can_have_its_own_language(self):
         main = self.tree("café Δ")

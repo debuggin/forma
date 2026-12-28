@@ -7,6 +7,7 @@ import re
 import shutil
 import sys
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from pathlib import Path
 
@@ -413,27 +414,35 @@ def add(root, place, env):
     print(f"project: {path}")
 
 
+def reader_environment(env, key, own):
+    original = env | own
+    tools = Tools(original.copy(), own=own)
+    found, missing = runtime(tools, [key])
+    changes = {k: v for k, v in found.items() if original.get(k) != v}
+    # A reader inherits the server's environment. Replace rejected settings there too.
+    for k in original.keys() - found.keys():
+        binary = tools.find(k.lower()) if k in ("CARGO", "RUSTC") else None
+        changes[k] = str(binary) if binary else ""
+    return changes, missing.get(key)
+
+
 def prepare(env):
-    """Check each distinct reader environment once, before its first use."""
+    """Run the distinct compiler checks alongside Git so the first session can get its advice."""
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return inspect_projects(env, pool)
+
+
+def inspect_projects(env, pool):
     settings = list(projects(env))
     tools = Tools(env.copy(), databases(project for _, project in settings))
 
     @cache
     def check(key, values):
-        own = dict(values)
-        original = env | own
-        tools_for_reader = Tools(original.copy(), own=own)
-        found, missing = runtime(tools_for_reader, [key])
-        changes = {k: v for k, v in found.items() if original.get(k) != v}
-        # A reader inherits the server's environment. Replace rejected settings there too.
-        for k in original.keys() - found.keys():
-            binary = tools_for_reader.find(k.lower()) if k in ("CARGO", "RUSTC") else None
-            changes[k] = str(binary) if binary else ""
-        return changes, missing.get(key)
+        return pool.submit(reader_environment, env, key, dict(values))
 
-    reports, environments = {}, {}
+    reports, environments, checks = {}, {}, {}
     for path, project in settings:
-        missing = {}
+        missing = reports[path.stem] = {}
         readers = project.get("readers", {})
         for key, reader in readers.items():
             if not isinstance(reader, dict) or not isinstance(reader.get("program"), str):
@@ -441,13 +450,10 @@ def prepare(env):
             own = reader.get("environment", {})
             if not isinstance(own, dict) or not all(isinstance(v, str) for v in own.values()):
                 continue
-            changes, unavailable = check(key, tuple(sorted(own.items())))
-            if changes:
-                environments.setdefault(path.stem, {})[key] = changes
+            if key in ("go", "rust", "csharp"):
+                checks[path.stem, key] = check(key, tuple(sorted(own.items())))
             binary = Path(reader["program"])
-            if unavailable:
-                missing[key] = unavailable
-            elif not binary.is_file():
+            if not binary.is_file():
                 need = tools.cpp_need() if key == "cpp" else ""
                 missing[key] = need or f"{binary.name}: sh deploy/build.sh"
             elif key in ("cpp", "csharp") and isinstance(reader.get("commands"), str) and not (
@@ -467,9 +473,13 @@ def prepare(env):
                     missing[key] = 'reader setup: sh deploy/run.sh add "<project folder>"'
             except (OSError, ValueError):
                 pass  # A project that can't be opened is reported by the server.
-        if missing:
-            reports[path.stem] = missing
-    return {"missing": reports, "environment": environments}
+    for (project, key), pending in checks.items():
+        changes, unavailable = pending.result()
+        if unavailable:
+            reports[project][key] = unavailable
+        elif changes:
+            environments.setdefault(project, {})[key] = changes
+    return {"missing": {k: v for k, v in reports.items() if v}, "environment": environments}
 
 
 if __name__ == "__main__":

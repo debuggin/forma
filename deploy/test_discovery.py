@@ -255,6 +255,13 @@ class Discovery(unittest.TestCase):
             self.assertEqual(tools.prepare(self.env)["missing"], {})
         self.assertEqual(tools.output.call_count, 1)
 
+    def test_start_does_not_list_files_if_all_languages_have_readers(self):
+        readers = {key: {"program": str(self.file(tools.program(self.place, key)))} for key in tools.EXTENSIONS}
+        self.file(self.projects / "one.json", json.dumps({"built": str(self.root), "readers": readers}))
+        with mock.patch.object(tools, "languages", return_value=set()) as listed:
+            tools.prepare(self.env)
+        listed.assert_not_called()
+
     def test_add_finds_the_build_and_preserves_explicit_settings(self):
         self.tool("go", "go version go1.27.4", "go/bin")
         self.tool("dotnet", "11.0.101 [sdk]", "dotnet")

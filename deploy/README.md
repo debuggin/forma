@@ -38,7 +38,8 @@ sh build.sh
 ```
 
 Windows can't replace a program while it is running, so newly built
-programs wait in a subfolder named `new` until `run.sh` installs them. Each reader is built only if its compiler is in
+programs wait in a subfolder named `new` until `run.sh` installs them. That folder only appears once everything in it is
+built, so `run.sh` can be called at any time. Each reader is built only if its compiler is in
 the PATH; for every reader that is skipped, a line of output says what is missing. The server works without it, and its
 answers say what it doesn't know. If a reader is already installed and can't be built again, `build.sh` builds nothing,
 names it and fails, so that a new server never runs with an old reader.

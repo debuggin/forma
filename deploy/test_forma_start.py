@@ -155,6 +155,37 @@ class Build(unittest.TestCase):
             self.assertEqual((run.call_count, (Path(folder) / "new").exists()), (0, False))
             self.assertIn("forma-go: no compiler", said.getvalue())
 
+    def test_what_is_built_is_there_as_a_whole_or_not_at_all(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch("sys.stdout", new_callable=io.StringIO) as said:
+            place = Path(folder)
+            made = [place / "made" / name for name in ("one", "two")]
+            (place / "made").mkdir()
+            seen = []
+
+            def run(command, **_):
+                # Somebody calls run.sh while this build is under way.
+                (place / "run" / "token.txt").write_text("secret", "utf-8")
+                words = ["forma_start.py", str(place / "run" / "forma"), str(place / "run")]
+                with mock.patch("sys.argv", words), mock.patch.object(forma_start, "answers", lambda _: True):
+                    with mock.patch.object(forma_start, "replace") as replace:
+                        self.assertEqual(forma_start.main(), 0)
+                seen.append(replace.called)
+                made[int(command[1])].write_text(command[1], "utf-8")
+                return mock.Mock(returncode=0 if command[2] == "good" else 1)
+
+            for second, there in (("bad", False), ("good", True)):
+                seen.clear()
+                pieces = [
+                    ("one", "python", [["python", "0", "good"]], made[0], ""),
+                    ("two", "python", [["python", "1", second]], made[1], ""),
+                ]
+                with mock.patch.object(build, "PIECES", pieces), mock.patch("subprocess.run", run):
+                    with mock.patch.object(build, "lacks", lambda *_: ""), mock.patch("sys.argv", ["", f"{folder}/run"]):
+                        self.assertEqual(build.main(), 0 if there else 1)
+                self.assertEqual((seen, (place / "run" / "new").exists()), ([False, False], there))
+            self.assertEqual(sorted(one.name for one in (place / "run" / "new").iterdir()), ["one", "two"])
+            self.assertIn("nothing will be installed", said.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

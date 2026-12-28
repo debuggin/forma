@@ -3,7 +3,7 @@
   python build.py FOLDER
 
 FOLDER is where the programs run from, apart from the clone, because Windows does not replace a program that runs. What is
-built goes into FOLDER/new, and run.sh puts it in the place of what runs. The compilers are taken from the PATH. What one
+built goes into FOLDER/building, which is called FOLDER/new once all is in it, and run.sh puts that in the place of what runs. The compilers are taken from the PATH. What one
 of them needs beside that it reads from the environment by itself, as CMake does CMAKE_PREFIX_PATH, CMAKE_GENERATOR and
 CMAKE_TOOLCHAIN_FILE.
 """
@@ -99,7 +99,10 @@ def main():
     if behind:
         print("\n".join(["build: nothing was built. These are installed and cannot be built anew here:", *behind]), file=sys.stderr)
         return 1
-    new.mkdir(parents=True, exist_ok=True)
+    # run.sh can be called at any time, and takes whatever is called new.
+    building = folder / "building"
+    shutil.rmtree(building, ignore_errors=True)
+    building.mkdir(parents=True)
     said, failed = [], False
     for name, compiler, commands, made, instead in PIECES:
         if why := lacks(name, compiler, instead):
@@ -120,10 +123,19 @@ def main():
             failed = True
             continue
         if made.is_dir():
-            shutil.copytree(made, new / made.name, dirs_exist_ok=True)
+            shutil.copytree(made, building / made.name)
         else:
-            shutil.copy2(made, new / made.name)
+            shutil.copy2(made, building / made.name)
         said.append(f"{name}: built")
+    if failed:
+        said.append("build: nothing will be installed, for not all of it could be built")
+    else:
+        # What an earlier build has left there and this one had no need to make.
+        for one in list(new.iterdir()) if new.is_dir() else []:
+            if not (building / one.name).exists():
+                one.rename(building / one.name)
+        shutil.rmtree(new, ignore_errors=True)
+        building.rename(new)
     print("\n".join(["", *said]))
     return 1 if failed else 0
 

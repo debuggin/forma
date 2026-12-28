@@ -544,7 +544,7 @@ impl Known {
             .unwrap(),
         }
         for ((_, file), lines) in &rows {
-            writeln!(out, " {file}:{}{}", places(lines), graph.around(file, lines)).unwrap();
+            writeln!(out, " {file}:{}", graph.around(file, lines)).unwrap();
             told.insert(file.clone());
         }
         if !unclear.is_empty() {
@@ -581,7 +581,7 @@ impl Known {
                 ))
             }
             // Exports of systems and libraries are none of ours.
-            Space::C => graph.export(text).map(|place| format!("C {text}, {place}")),
+            Space::C => graph.export(text).map(|place| format!("C {place}")),
             Space::Setting | Space::Sql | Space::File => {
                 let mine = |entry: &&Entry| self.names.file(entry.file) == own && inside(entry.line);
                 let mut names = vec![name.clone()];
@@ -762,7 +762,7 @@ impl Known {
             )
             .unwrap();
             for ((_, file), lines) in &rows {
-                writeln!(out, " {file}:{}{}", places(lines), graph.around(file, lines)).unwrap();
+                writeln!(out, " {file}:{}", graph.around(file, lines)).unwrap();
                 told.insert(file.clone());
             }
         }

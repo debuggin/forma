@@ -8,13 +8,45 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 /// By what the callers are sorted: tests last, then file, line and number of the function.
-type Place<'a> = (bool, &'a str, u32, u32);
+pub(super) type Place<'a> = (bool, &'a str, u32, u32);
 
 /// Where one caller calls, and in which ways.
 #[derive(Default)]
 struct Calls {
     lines: BTreeSet<u32>,
     how: BTreeSet<&'static str>,
+}
+
+/// A function's extent belongs to its file. A call in a macro can be in another.
+pub(super) struct Location<'a> {
+    pub file: &'a str,
+    pub first: u32,
+    pub last: u32,
+    name: String,
+}
+
+impl<'a> Location<'a> {
+    fn label(&self) -> String {
+        format!("{}-{} {}", self.first, self.last, self.name)
+    }
+
+    pub fn full(&self) -> String {
+        if self.file.is_empty() { self.name.clone() } else { format!("{}:{}", self.file, self.label()) }
+    }
+
+    pub fn at(&self, file: &'a str, lines: &BTreeSet<u32>) -> (&'a str, String) {
+        let sites = places(lines);
+        if self.file.is_empty() {
+            return (file, format!("{sites} {}", self.name));
+        }
+        let mut label = self.label();
+        if self.file == file {
+            write!(label, " @{sites}").unwrap();
+        } else {
+            write!(label, " @{file}:{sites}").unwrap();
+        }
+        (self.file, label)
+    }
 }
 
 /// Lines of a file as it is now.
@@ -179,9 +211,7 @@ impl Graph {
             all => writeln!(out, "{how} in {}{}:", number(all, "function"), some(tests, ", ", " in tests"))
                 .unwrap(),
         }
-        let users = users.iter();
-        let users =
-            users.map(|((_, file, id), lines)| (*file, format!("{} {}", places(lines), self.short(*id))));
+        let users = users.iter().map(|((_, file, id), lines)| self.location(*id).at(file, lines));
         by_file(out, users);
     }
 
@@ -243,8 +273,8 @@ impl Graph {
         let mut nearest: Vec<_> = callers.iter().collect();
         nearest.sort_by_key(|((test, file, ..), _)| (*test, std::cmp::Reverse(near(file))));
         let named = nearest.into_iter().map(|((_, file, _, id), calls)| {
-            let file = if *file == home { "line " } else { *file };
-            (file, format!("{} {}", places(&calls.lines), self.short(*id)))
+            let (file, caller) = self.location(*id).at(file, &calls.lines);
+            (if file == home { "line " } else { file }, caller)
         });
         let named: Vec<String> = files(named)
             .into_iter()
@@ -262,8 +292,9 @@ impl Graph {
             _ => writeln!(out, "called by {}{}:", functions.len(), some(tests, ", ", " in tests")).unwrap(),
         }
         let callers = callers.iter().map(|((_, file, _, id), Calls { lines, how })| {
-            let how: String = how.iter().copied().collect();
-            (*file, format!("{} {}{how}", places(lines), self.short(*id)))
+            let (file, mut caller) = self.location(*id).at(file, lines);
+            caller.extend(how.iter().copied());
+            (file, caller)
         });
         by_file(out, callers);
         if !library.is_empty() {
@@ -335,17 +366,17 @@ impl Graph {
             writeln!(out, "calls {}:", seen.len()).unwrap();
         }
         let callees = seen.iter().map(|(target, kinds)| {
-            let it = &self.functions[*target as usize];
-            let mut callee = format!("{} {}", it.first, self.short(*target));
+            let location = self.location(*target);
+            let mut callee = location.label();
             let under = self.under(*target);
             if kinds.contains(&Kind::Virtual) && !under.is_empty() {
-                let names = under.iter().map(|id| self.short(*id)).collect();
+                let names = under.iter().map(|id| self.location(*id).full()).collect();
                 write!(callee, " (or what overrides it: {})", named(&names)).unwrap();
             }
             if kinds.len() == 1 && kinds.contains(&Kind::Names) {
                 callee.push_str(self.named_only(function));
             }
-            (self.files[it.file as usize].as_str(), callee)
+            (location.file, callee)
         });
         by_file(out, callees);
         if !handed.is_empty() {
@@ -378,7 +409,7 @@ impl Graph {
                 writeln!(out, " not settled: line {} calls {}, {why}", call.line, call.what).unwrap();
                 continue;
             }
-            let names: BTreeSet<String> = reached.iter().map(|id| self.short(*id)).collect();
+            let names: BTreeSet<String> = reached.iter().map(|id| self.location(*id).full()).collect();
             let what = if names.is_empty() {
                 "what it holds is not known".to_string()
             } else {
@@ -530,23 +561,35 @@ impl Graph {
     pub(super) fn export(&self, name: &str) -> Option<String> {
         let mut all = (0..self.functions.len() as u32).filter(|id| self.exported(*id) == Some(name));
         let id = all.find(|id| self.functions[*id as usize].flags.contains('d'))?;
-        Some(format!("{}:{}", self.file_of(id), self.functions[id as usize].first))
+        Some(self.location(id).full())
     }
 
     /// A function by the line it begins in, with its name where a compiler has told of it.
     pub(super) fn place(&self, file: &str, line: u32) -> String {
         match self.functions_at(Path::new(file), &[line as usize])[..] {
-            [Some(id)] => format!("{} {file}:{line}", self.short(id)),
+            [Some(id)] => self.location(id).full(),
             _ => format!("{file}:{line}"),
         }
     }
 
-    /// The names of the functions these lines stand in, as far as a compiler has told of them.
+    /// Keep each use of a registered name with the function it stands in, if known.
     pub(super) fn around(&self, file: &str, lines: &BTreeSet<u32>) -> String {
-        let lines: Vec<usize> = lines.iter().map(|line| *line as usize).collect();
-        let around = self.functions_at(Path::new(file), &lines).into_iter().flatten();
-        let names: BTreeSet<String> = around.map(|id| self.short(id)).collect();
-        if names.is_empty() { String::new() } else { format!(" {}", named(&names)) }
+        let rows: Vec<usize> = lines.iter().map(|line| *line as usize).collect();
+        let mut uses = BTreeMap::<_, BTreeSet<u32>>::new();
+        for (id, line) in self.functions_at(Path::new(file), &rows).into_iter().zip(lines) {
+            let first = id.map(|id| self.functions[id as usize].first);
+            uses.entry((first, id)).or_default().insert(*line);
+        }
+        let labels = uses.iter().map(|((_, id), lines)| match id {
+            Some(id) => self.location(*id).at(file, lines).1,
+            None => places(lines),
+        });
+        labels.collect::<Vec<_>>().join(", ")
+    }
+
+    pub(super) fn location(&self, function: u32) -> Location<'_> {
+        let it = &self.functions[function as usize];
+        Location { file: self.file_of(function), first: it.first, last: it.last, name: self.short(function) }
     }
 
     fn file_of(&self, function: u32) -> &str {

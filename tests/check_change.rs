@@ -101,7 +101,7 @@ fn a_change_names_the_caller_it_did_not_touch() {
     assert_eq!(
         ask(json!({ "path": root.join("a.cpp") })).unwrap(),
         "changed: 1 functions, types and fields; 1 of them are used where nothing is changed\n\
-         work is called by 1 function unchanged:\n b.cpp:2 far\n"
+         a.cpp:1-3 work is called by 1 function unchanged:\n b.cpp:2-2 far @2\n"
     );
     assert!(ask(json!({ "path": root, "since": "no-such-commit" })).unwrap_err().starts_with("git: "));
     assert!(ask(json!({ "path": root, "since": "--output=x" })).unwrap_err().contains("is no commit"));
@@ -116,20 +116,22 @@ fn a_change_names_the_caller_it_did_not_touch() {
     };
     let told = search(json!({ "head_limit": 9 }));
     assert!(
-        told.contains("called by 1:\n b.cpp:2 far\n") && told.contains("calls 1:\n a.cpp:1 work\n"),
+        told.contains("called by 1:\n b.cpp:2-2 far @2\n") && told.contains("calls 1:\n a.cpp:1-3 work\n"),
         "{told}"
     );
     assert!(told.contains("\nb.cpp\n in far 2-2\n2:"), "{told}");
     let read = json!({"path":root, "commands":["sed -n 2p a.cpp; tail -1 b.cpp"]});
     let selected = call("searches", read.as_object().unwrap(), &AtomicBool::new(false)).unwrap();
     assert!(
-        selected.contains("called by 1:\n b.cpp:2 far\n") && selected.contains("calls 1:\n a.cpp:1 work\n"),
+        selected.contains("called by 1:\n b.cpp:2-2 far @2\n")
+            && selected.contains("calls 1:\n a.cpp:1-3 work\n"),
         "{selected}"
     );
     assert!(!selected.contains("1:int work()") && selected.contains("2:    return 2;"), "{selected}");
     let whole = search(json!({}));
     assert!(
-        whole.contains(" in work 1-3\n1-int work() {\n") && whole.contains("called by 1:\n b.cpp:2 far\n"),
+        whole.contains(" in work 1-3\n1-int work() {\n")
+            && whole.contains("called by 1:\n b.cpp:2-2 far @2\n"),
         "{whole}"
     );
 
@@ -138,7 +140,7 @@ fn a_change_names_the_caller_it_did_not_touch() {
         std::fs::write(folder.join("deep/s.lua"), &changed).unwrap();
     }
     let says = "changed: 1 functions, types and fields; 1 of them are used where nothing is changed\n\
-                one is called by 1 function unchanged:\n deep/s.lua:4 two\n";
+                deep/s.lua:1-2 one is called by 1 function unchanged:\n deep/s.lua:3-5 two @4\n";
     assert_eq!(ask(json!({ "path": folders[0] })).unwrap(), says);
     // Of what it leaves out git knows no change, so there is no answer.
     let left_out = ask(json!({ "path": folders[1] })).unwrap_err();

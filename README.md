@@ -17,8 +17,8 @@ src/tickets.rs
 3-    adults * 900 + children * 450
 4-}
 called by 2:
- src/refunds.rs:5 refunds::give_back
- src/tickets.rs:7 tickets::sell
+ src/refunds.rs:4-6 refunds::give_back @5
+ src/tickets.rs:6-8 tickets::sell @7
 a change reaches 3 functions: src 3
 ```
 
@@ -31,9 +31,9 @@ haven't been touched, so the agent can go through them before it calls the job d
 
 ```
 changed: 1 functions, types and fields; 1 of them are used where nothing is changed
-tickets::price is called by 2 functions unchanged:
- src/refunds.rs:5 refunds::give_back
- src/tickets.rs:7 tickets::sell
+src/tickets.rs:2-4 tickets::price is called by 2 functions unchanged:
+ src/refunds.rs:4-6 refunds::give_back @5
+ src/tickets.rs:6-8 tickets::sell @7
 ```
 
 We can't promise that this leads to fewer broken changes: our first comparison, with an early version and only some of

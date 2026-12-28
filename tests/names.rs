@@ -200,7 +200,7 @@ fn a_function_is_told_with_what_it_uses_by_name(tree: &Tree) {
 
 fn a_table_is_told_with_its_users(tree: &Tree) {
     let answer = tree.grep("CREATE TABLE", "bells.sql");
-    let told = "by name, SQL bells: used in 2 files:\n host.cpp:9 start\n night.lua:1\n";
+    let told = "by name, SQL bells: used in 2 files:\n host.cpp:7-10 start @9\n night.lua:1\n";
     assert!(answer.ends_with(told), "{answer}");
 }
 

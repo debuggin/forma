@@ -108,15 +108,25 @@ fn a_change_names_the_caller_it_did_not_touch() {
     assert!(ask(json!({ "path": folder.path() })).unwrap_err().contains("in no tree"));
     assert!(tools().iter().any(|tool| tool.name == "check_change"));
 
-    // A function that is not shown whole has its callers behind its name, and one without any has nothing there.
+    // A hit limit leaves room for both definitions and the facts in both directions.
     let search = |more: serde_json::Value| {
         let mut args = json!({ "pattern": "return", "path": root });
         args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         call("grep", args.as_object().unwrap(), &AtomicBool::new(false)).unwrap()
     };
     let told = search(json!({ "head_limit": 9 }));
-    assert!(told.contains("\na.cpp\n in work 1-3, called by 1: b.cpp:2 far\n2:    return 2;\n"), "{told}");
+    assert!(
+        told.contains("called by 1:\n b.cpp:2 far\n") && told.contains("calls 1:\n a.cpp:1 work\n"),
+        "{told}"
+    );
     assert!(told.contains("\nb.cpp\n in far 2-2\n2:"), "{told}");
+    let read = json!({"path":root, "commands":["sed -n 2p a.cpp; tail -1 b.cpp"]});
+    let selected = call("searches", read.as_object().unwrap(), &AtomicBool::new(false)).unwrap();
+    assert!(
+        selected.contains("called by 1:\n b.cpp:2 far\n") && selected.contains("calls 1:\n a.cpp:1 work\n"),
+        "{selected}"
+    );
+    assert!(!selected.contains("1:int work()") && selected.contains("2:    return 2;"), "{selected}");
     let whole = search(json!({}));
     assert!(
         whole.contains(" in work 1-3\n1-int work() {\n") && whole.contains("called by 1:\n b.cpp:2 far\n"),

@@ -184,14 +184,14 @@ fn context_and_patterns_over_lines_and_looking_ahead() {
 fn syntax_is_found_over_lines_and_in_headers() {
     let text = "void f() {\n    call(1,\n         2);\n    // call(1, 2)\n}\n";
     let tree = tree(&[("a.h", text), ("b.cpp", text), ("c.lua", "call(1, 2)\n")]);
-    let answer = ask(&tree, "ast_grep", json!({ "pattern": "call($A, $B)", "lang": "cpp" })).unwrap();
-    assert!(answer.starts_with("2 hits in 2 files"), "{answer}");
+    let answer = typed(&tree, &["ast-grep -p 'call($A, $B)' -l cpp"]);
+    assert!(answer.starts_with("$ ast-grep -p 'call($A, $B)' -l cpp\n2 hits in 2 files"), "{answer}");
     assert!(
         answer.contains("a.h\n in f 1-5\n1-void f() {\n2:    call(1,\n3:         2);\n4-    // call(1, 2)\n")
     );
     let page = "<script>\ncall(1, 2)\n</script>\n";
     fs::write(tree.path().join("d.html"), page).unwrap();
-    let answer = ask(&tree, "ast_grep", json!({ "pattern": "call($$$)", "lang": "js" })).unwrap();
+    let answer = typed(&tree, &["ast-grep -p 'call($$$)' -l js"]);
     assert!(answer.ends_with("d.html\n2:call(1, 2)\n"), "{answer}");
 }
 
@@ -199,11 +199,9 @@ fn syntax_is_found_over_lines_and_in_headers() {
 fn a_piece_of_syntax_over_several_lines_counts_once() {
     let text = "call(1,\n     2,\n     3);\n".repeat(3);
     let tree = tree(&[("a.lua", &text)]);
-    let ask = |limit: usize| {
-        ask(&tree, "ast_grep", json!({ "pattern": "call($$$)", "lang": "lua", "head_limit": limit })).unwrap()
-    };
+    let ask = |limit: usize| typed(&tree, &[&format!("ast-grep -p 'call($$$)' -l lua | head -{limit}")]);
     let answer = ask(1);
-    let want = "3 hits in 1 file, from ROOT\na.lua\n1:call(1,\n2:     2,\n3:     3);\nNot shown: 2 hits in 1 file\na.lua:2\n";
+    let want = "$ ast-grep -p 'call($$$)' -l lua | head -1\n3 hits in 1 file, from ROOT\na.lua\n1:call(1,\n2:     2,\n3:     3);\nNot shown: 2 hits in 1 file\na.lua:2\n";
     assert_eq!(answer, want);
     assert!(!ask(3).contains("Not shown"));
 }
@@ -237,7 +235,8 @@ fn a_wrong_call_is_told_what_would_be_right() {
     assert!(refused("grep", json!({ "pattern": "x", "path": gone })).contains("There is no file or folder"));
     assert!(refused("grep", json!({ "pattern": "f(" })).contains("unclosed group"));
     assert!(refused("grep", json!({ "pattern": "x", "type": "nothing" })).contains("nothing"));
-    assert!(refused("ast_grep", json!({ "pattern": "f()", "lang": "klingon" })).contains("There are "));
+    assert!(typed(&tree, &["ast-grep -p 'f()' -l klingon"]).contains("There are "));
+    assert_eq!(refused("unknown", json!({})), "There is no tool 'unknown'. There are grep, searches");
     let none = ask(&tree, "grep", json!({ "pattern": "x\\|y" })).unwrap();
     assert_eq!(
         none,
@@ -247,7 +246,10 @@ fn a_wrong_call_is_told_what_would_be_right() {
 
 #[test]
 fn the_tools_only_read_and_are_shown_at_once() {
-    for tool in tools() {
+    let all = tools();
+    let names: Vec<&str> = all.iter().map(|tool| tool.name.as_ref()).collect();
+    assert_eq!(names, ["grep", "searches"]);
+    for tool in all {
         assert_eq!(tool.annotations.as_ref().and_then(|a| a.read_only_hint), Some(true));
         assert!(tool.meta.as_ref().is_some_and(|meta| meta.0.contains_key("anthropic/alwaysLoad")));
         assert!(tool.description.as_ref().is_some_and(|text| text.len() < 600), "{}", tool.name);
@@ -276,12 +278,11 @@ fn several_commands_have_the_answers_they_have_alone() {
             "sg -p 'word($A)' -l cpp src",
         ],
     );
+    let cpp = alone("grep", json!({ "pattern": "word", "path": src, "glob": "*.cpp" }));
     let want = format!(
-        "$ rg -n word src -g '*.cpp'\n{}\n$ grep -rnz x src\nNot searched: the flag -z is not read here, and could change \
-         what is found\n\n$ grep -rin 'word' src --include=*.h\n{}\n$ sg -p 'word($A)' -l cpp src\n{}",
-        alone("grep", json!({ "pattern": "word", "path": src, "glob": "*.cpp" })),
+        "$ rg -n word src -g '*.cpp'\n{cpp}\n$ grep -rnz x src\nNot searched: the flag -z is not read here, and could change \
+         what is found\n\n$ grep -rin 'word' src --include=*.h\n{}\n$ sg -p 'word($A)' -l cpp src\n{cpp}",
         alone("grep", json!({ "pattern": "word", "path": src, "glob": "*.h", "-i": true })),
-        alone("ast_grep", json!({ "pattern": "word($A)", "lang": "cpp", "path": src })),
     );
     assert_eq!(told, want);
 }

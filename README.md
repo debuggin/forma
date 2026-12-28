@@ -73,11 +73,13 @@ it can read every file the server can read.
 
 ### Your projects
 
-Start an agent session in a Git working tree, or search a path in it. Forma records the project in
-`~/.forma/projects`. All worktrees of the repository share one project. Searches also work outside Git.
+`grep` and `searches` work in any folder. Start an agent session in a Git working tree or search a path in it
+and Forma records the project in `~/.forma/projects`. It picks the readers for the languages it finds and reads
+the code in the background. All worktrees of the repository share one project.
 
 Prepare the project as for a local build. C++ needs a `compile_commands.json`, Rust a `Cargo.lock`, Go its modules and
-C# restored projects. [deploy/README.md](deploy/README.md) explains which folders Forma skips, how to leave out
+C# restored projects. For TypeScript and JavaScript, Forma needs Node.js 18 or newer and comes with a copy of the
+TypeScript compiler. [deploy/README.md](deploy/README.md) explains which folders Forma skips, how to leave out
 a project and how to set one up ahead of time with `sh deploy/run.sh add ../harbour`. If a tool is
 missing, the build gives its installation command or download address. The session hook and searches in the affected
 language say what to get. After installing it, run `sh deploy/build.sh` and `sh deploy/run.sh`.
@@ -168,7 +170,7 @@ number. It can still ignore it, but at least now it has to do it on purpose.
 | Tool | What it does |
 |---|---|
 | `grep` | Searches all text files for a regular expression, with the same hits as `rg --engine auto` in ripgrep 16.0.0 |
-| `ast_grep` | Searches the files of one language for a syntax pattern, with the same hits as `ast-grep run` 0.51.3, except that `.h` files also count as C++ |
+| `searches` | Answers several `grep`, `git grep`, `rg` or `ast-grep` commands in one call, with each answer under its command |
 | `check_change` | Lists changed functions, types and fields that are still used by code the edit didn't touch. Available only when there is a project in `~/.forma/projects` |
 
 Agents get the full list of arguments from the server through MCP. Two things may surprise you: paths must be absolute,

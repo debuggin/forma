@@ -14,18 +14,13 @@ use std::time::Instant;
 
 /// What an agent is told when it connects.
 pub const INSTRUCTIONS: &str = "\
-Searches code and all other text files. grep and ast_grep find what the programs of that name find, and show each hit in \
-the function it stands in. Take them instead of a grep in the shell: no reading of the file after it to see where a hit is.";
+Searches code and all other text files. grep finds what the program of that name finds, and shows each hit in \
+the function it stands in. Take it instead of a grep in the shell: no reading of the file after it to see where a hit is.";
 
 const GREP: &str = "\
 Searches files for a regular expression, as ripgrep does: the same syntax, the same hits, and what git ignores is left \
 out. Each hit stands under its file and what it is in, with the lines this goes over: the function or type, the key \
 in settings, the statement in SQL, the heading in a text. A few short functions come whole. A line with a hit is number:text, any other number-text. Use it for every search in files.";
-
-const AST_GREP: &str = "\
-Searches code for a piece of syntax, as ast-grep does: a pattern is code in which $NAME stands for any one part and $$$ \
-for any number of them, as in 'foo($A, $$$)'. Line breaks, spaces and comments make no difference. Take it for what a \
-regular expression cannot say, such as calls over several lines. The answer has the form of grep's.";
 
 const SEARCHES: &str = "\
 Answers several searches in one call: a list of grep, git grep, rg and ast-grep commands, each written as in the shell, as in \
@@ -64,48 +59,29 @@ pub fn tools() -> Vec<Tool> {
     let count = |help: &str| json!({ "type": "integer", "minimum": 0, "description": help });
     let yes = |help: &str| json!({ "type": "boolean", "description": help });
     let list = |help: &str| json!({ "type": "array", "items": { "type": "string" }, "description": help });
-    let path = list(
-        "Files or folders to search, each with its whole path, as in C:/code/project/src or /home/me/project",
-    );
-    let glob = list("Only files that fit, as in *.cpp or src/**/*.h, or with ! in front all but those");
-    let limit = count("Show at most so many hits; the others are counted");
-    let mode = json!({ "type": "string", "enum": ["content", "files_with_matches", "count"],
-        "description": "content, the lines, if left out. The other two list the files with their number of hits" });
     let facts = TREES.get().is_some();
-    let mut tools = vec![
-        tool(
-            "grep",
-            &(GREP.to_string() + if facts { WITH_CALLS } else { "" }),
-            json!({
-                "pattern": text("The regular expression. Either-or is a|b, a bracket as a sign is \\("),
-                "path": path,
-                "glob": glob,
-                "type": list("Only files of this type, as in cpp, cs, go, lua, py, rust, sql, json"),
-                "-i": yes("Ignore case"),
-                "-n": yes("Line numbers; they are always there"),
-                "-A": count("Lines to show after each hit"),
-                "-B": count("Lines to show before each hit"),
-                "-C": count("Lines to show before and after each hit"),
-                "multiline": yes("Let the pattern go over line ends, with \\n or (?s:.)"),
-                "output_mode": mode,
-                "head_limit": limit,
-            }),
-            &["pattern", "path"],
-        ),
-        tool(
-            "ast_grep",
-            AST_GREP,
-            json!({
-                "pattern": text("The piece of code"),
-                "lang": text("Its language, as in cpp, cs, go, lua, py, rust, ts, bash"),
-                "path": path,
-                "glob": glob,
-                "output_mode": mode,
-                "head_limit": limit,
-            }),
-            &["pattern", "lang", "path"],
-        ),
-    ];
+    let mut tools = vec![tool(
+        "grep",
+        &(GREP.to_string() + if facts { WITH_CALLS } else { "" }),
+        json!({
+            "pattern": text("The regular expression. Either-or is a|b, a bracket as a sign is \\("),
+            "path": list(
+                "Files or folders to search, each with its whole path, as in C:/code/project/src or /home/me/project",
+            ),
+            "glob": list("Only files that fit, as in *.cpp or src/**/*.h, or with ! in front all but those"),
+            "type": list("Only files of this type, as in cpp, cs, go, lua, py, rust, sql, json"),
+            "-i": yes("Ignore case"),
+            "-n": yes("Line numbers; they are always there"),
+            "-A": count("Lines to show after each hit"),
+            "-B": count("Lines to show before each hit"),
+            "-C": count("Lines to show before and after each hit"),
+            "multiline": yes("Let the pattern go over line ends, with \\n or (?s:.)"),
+            "output_mode": json!({ "type": "string", "enum": ["content", "files_with_matches", "count"],
+                "description": "content, the lines, if left out. The other two list the files with their number of hits" }),
+            "head_limit": count("Show at most so many hits; the others are counted"),
+        }),
+        &["pattern", "path"],
+    )];
     let args = json!({
         "commands": list("The commands, one search in each"),
         "path": text("The folder they are written for, its whole path; what is no whole path in them counts from it"),
@@ -139,22 +115,17 @@ pub fn call(name: &str, args: &Map<String, Value>, unwanted: &AtomicBool) -> Res
         return check(&args.whole(&args.text("path"))?, if since.is_empty() { "HEAD" } else { &since });
     }
     let pattern = args.text("pattern");
-    let finder = if name == "grep" {
-        let around = args.count("-C");
-        Finder::text(
-            &pattern,
-            Lines {
-                ignore_case: args.is_set("-i"),
-                multiline: args.is_set("multiline"),
-                before: args.count("-B").or(around).unwrap_or(0),
-                after: args.count("-A").or(around).unwrap_or(0),
-                ..Lines::default()
-            },
-        )?
-    } else {
-        Finder::syntax(&pattern, &args.text("lang"))?
-    };
-    let odd = finder.has_error();
+    let around = args.count("-C");
+    let finder = Finder::text(
+        &pattern,
+        Lines {
+            ignore_case: args.is_set("-i"),
+            multiline: args.is_set("multiline"),
+            before: args.count("-B").or(around).unwrap_or(0),
+            after: args.count("-A").or(around).unwrap_or(0),
+            ..Lines::default()
+        },
+    )?;
     let place = Place {
         paths: args.paths()?,
         globs: args.list("glob"),
@@ -170,13 +141,8 @@ pub fn call(name: &str, args: &Map<String, Value>, unwanted: &AtomicBool) -> Res
         since,
     };
     let mut answer = question.answer(unwanted)?;
-    if answer.starts_with("No hits") {
-        if name == "grep" && pattern.contains("\\|") {
-            answer.push_str("\\| stands for the sign | itself. Either-or is a|b, without the backslash\n");
-        }
-        if odd {
-            answer.push_str("The pattern is no whole piece of code in this language, so it may never fit\n");
-        }
+    if answer.starts_with("No hits") && pattern.contains("\\|") {
+        answer.push_str("\\| stands for the sign | itself. Either-or is a|b, without the backslash\n");
     }
     Ok(answer)
 }

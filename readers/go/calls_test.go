@@ -207,3 +207,40 @@ func TestWhatABuildMadeStandsInTheOtherTree(t *testing.T) {
 		t.Errorf("a missing folder is a failure with its name: %s", said)
 	}
 }
+
+// A package that a build has not made yet takes only those with it that need it.
+func TestAMissingPackageHoldsUpNoOther(t *testing.T) {
+	root := t.TempDir()
+	version := strings.TrimPrefix(runtime.Version(), "go")
+	for path, text := range map[string]string{
+		"go.mod":          "module app\n\ngo " + version + "\n\nrequire made v0.0.0\n\nreplace made => ./out\n",
+		"out/go.mod":      "module made\n\ngo " + version + "\n",
+		"out/one/one.go":  "package one\n",
+		"sound/sound.go":  "package sound\n\nfunc One() { two() }\n\nfunc two() {}\n",
+		"needs/needs.go":  "package needs\n\nimport \"made/absent\"\n\nfunc One() { two(); absent.Three() }\n\nfunc two() {}\n",
+		"above/above.go":  "package above\n\nimport \"app/needs\"\n\nfunc Four() { needs.One() }\n",
+		"sound/s_test.go": "package sound\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) { One() }\n",
+	} {
+		path = filepath.Join(root, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines, said := read(t, root, root, "go.mod")
+	for _, want := range [][]string{
+		{"E", "go|app/sound.One", "go|app/sound.two", "call", "sound/sound.go", "3"},
+		{"E", "go|app/needs.One", "go|app/needs.two", "call", "needs/needs.go", "5"},
+		{"E", "go|app/above.Four", "go|app/needs.One", "call", "above/above.go", "5"},
+		{"Z", "go.mod", "errors"},
+	} {
+		if !has(lines, want...) {
+			t.Errorf("not told: %v; %s", want, said)
+		}
+	}
+	if !strings.Contains(said, "made/absent") {
+		t.Errorf("the missing package is not named: %s", said)
+	}
+}

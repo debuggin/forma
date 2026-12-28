@@ -794,7 +794,8 @@ func open(t types.Type, seen map[types.Type]bool) bool {
 // used names the packages of ours that the module in dir uses and that lie in another module of the tree. They are read with
 // it: what a function there stands for depends on the program.
 func (r *reader) used(dir string, flags []string) ([]string, error) {
-	words := append([]string{"list", "-deps", "-test"}, flags...)
+	// With -e a package that is missing or broken holds up no other; it is told of when the packages are loaded.
+	words := append([]string{"list", "-e", "-deps", "-test"}, flags...)
 	list := exec.Command("go", append(words, "-f", "{{if .Module}}{{if not .Module.Main}}{{.ImportPath}}\t{{.Dir}}\t{{.Module.Dir}}{{end}}{{end}}", "./...")...)
 	list.Dir = dir
 	var said strings.Builder

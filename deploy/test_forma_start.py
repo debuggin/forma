@@ -184,6 +184,22 @@ class Build(unittest.TestCase):
                         self.assertEqual(build.main(), 0 if there else 1)
                 self.assertEqual((seen, (place / "run" / "new").exists()), ([False, False], there))
             self.assertEqual(sorted(one.name for one in (place / "run" / "new").iterdir()), ["one", "two"])
+            # One that this build does not make stays, and is never seen without the others.
+            (place / "run" / "new" / "three").write_text("3", "utf-8")
+            moves = []
+            rename = Path.rename
+
+            def moved(one, to):
+                new = place / "run" / "new"
+                moves.append(sorted(there.name for there in new.iterdir()) if new.exists() else None)
+                return rename(one, to)
+
+            with mock.patch.object(build, "PIECES", pieces), mock.patch("subprocess.run", run):
+                with mock.patch.object(build, "lacks", lambda *_: ""), mock.patch("sys.argv", ["", f"{folder}/run"]):
+                    with mock.patch.object(Path, "rename", moved):
+                        self.assertEqual(build.main(), 0)
+            self.assertEqual(moves, [["one", "three", "two"], None, None])
+            self.assertEqual(sorted(one.name for one in (place / "run" / "new").iterdir()), ["one", "three", "two"])
             self.assertIn("nothing will be installed", said.getvalue())
 
 

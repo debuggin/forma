@@ -131,10 +131,14 @@ def main():
         said.append("build: nothing will be installed, for not all of it could be built")
     else:
         # What an earlier build has left there and this one had no need to make.
-        for one in list(new.iterdir()) if new.is_dir() else []:
-            if not (building / one.name).exists():
-                one.rename(building / one.name)
-        shutil.rmtree(new, ignore_errors=True)
+        if new.is_dir():
+            earlier = folder / "earlier"
+            shutil.rmtree(earlier, ignore_errors=True)
+            new.rename(earlier)
+            for one in list(earlier.iterdir()):
+                if not (building / one.name).exists():
+                    one.rename(building / one.name)
+            shutil.rmtree(earlier)
         building.rename(new)
     print("\n".join(["", *said]))
     return 1 if failed else 0

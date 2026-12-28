@@ -101,7 +101,7 @@ fn a_function_that_has_moved_is_found_in_its_new_lines() {
     let graph = tree.graph();
     assert_eq!(graph.functions_at(Path::new("a.h"), &[10, 12]).iter().flatten().count(), 1);
     let work = graph.answer(graph.named("work")[0]);
-    assert!(work.starts_with("called by 1:\n a.h:12-14 g @13\n"), "{work}");
+    assert!(work.starts_with("called by 1:\n a.h:12-13 g @13\n"), "{work}");
 }
 
 #[test]

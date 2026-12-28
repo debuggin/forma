@@ -34,7 +34,7 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, RwLock, RwLockReadGuard, Weak};
 use std::time::Instant;
 use store::Store;
 
@@ -104,15 +104,17 @@ pub struct Facts {
     shared: Arc<Shared>,
     /// The tree whose build made the files that are not in git.
     built: PathBuf,
-    /// The readers there are, each with the commands of the build, when it goes by them.
-    readers: Vec<(Reader, Option<Mutex<Commands>>)>,
     reader: Option<Sender<reader::Order>>,
     names: Option<names::Watch>,
 }
 
+/// A reader with the commands of the build, when it goes by them.
+type Configured = (Reader, Option<Mutex<Commands>>);
+
 /// What the answers and the reading both know.
 struct Shared {
     root: PathBuf,
+    readers: RwLock<Vec<Configured>>,
     files: Mutex<Files>,
     graph: RwLock<Arc<Graph>>,
     unread: Mutex<Unread>,
@@ -120,6 +122,31 @@ struct Shared {
     looked: Mutex<Option<(Instant, Weak<Graph>)>>,
     /// Told whenever fewer units wait.
     read: Condvar,
+}
+
+impl Shared {
+    fn readers(&self) -> RwLockReadGuard<'_, Vec<Configured>> {
+        self.readers.read().unwrap_or_else(|broken| broken.into_inner())
+    }
+
+    /// Prepare the new languages before taking the lock. The same thread keeps reading this tree.
+    fn add_readers(&self, readers: impl Iterator<Item = Reader>, built: &Path, folder: &Path) -> Result<()> {
+        let mut more = Vec::new();
+        for mut reader in readers {
+            let commands = if let Some(from) = &reader.database {
+                let copy = folder.join(reader.language.key());
+                let all = reader.language == Language::Cpp;
+                let commands = Commands::new(from, built, &self.root, copy.clone(), all)?;
+                reader.database = Some(copy);
+                Some(Mutex::new(commands))
+            } else {
+                None
+            };
+            more.push((reader, commands));
+        }
+        self.readers.write().unwrap_or_else(|broken| broken.into_inner()).extend(more);
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -153,25 +180,15 @@ impl Facts {
         let built = readers.as_ref().map_or(root.clone(), |readers| Self::real(&readers.built));
         let shared = Arc::new(Shared {
             root: root.to_path_buf(),
+            readers: RwLock::default(),
             files: Mutex::default(),
             graph: RwLock::new(Arc::new(Graph::load(&store, root, &built)?)),
             unread: Mutex::default(),
             looked: Mutex::default(),
             read: Condvar::new(),
         });
-        let mut all = Vec::new();
         if let Some(readers) = &mut readers {
-            for reader in &mut readers.all {
-                let copy = readers.folder.join(reader.language.key());
-                let commands = reader.database.replace(copy.clone());
-                let commands = commands
-                    .map(|from| Commands::new(&from, &built, root, copy, reader.language == Language::Cpp))
-                    .transpose()?;
-                if commands.is_none() {
-                    reader.database = None;
-                }
-                all.push((reader.clone(), commands.map(Mutex::new)));
-            }
+            shared.add_readers(readers.all.drain(..), &built, &readers.folder)?;
         }
         let names = readers.as_ref().and_then(|readers| {
             let (before, places) = (readers.before.as_deref(), readers.places.clone());
@@ -185,7 +202,7 @@ impl Facts {
                 .spawn(move || readers.serve(store, &shared, &orders))
                 .map(|_| order)
         });
-        Ok(Self { shared, built, readers: all, reader: reader.transpose()?, names })
+        Ok(Self { shared, built, reader: reader.transpose()?, names })
     }
 
     /// Of the function written in these lines of a file: who calls it, what it calls, how far a change reaches and what
@@ -270,7 +287,8 @@ impl Facts {
         let about = About::one(file, self.path(file), name.as_deref());
         let behind = self.renew(&about, since);
         let Some(language) = Language::of(file) else { return (behind, about, None) };
-        if self.reader.is_some() && !self.readers.iter().any(|(known, _)| known.language == language) {
+        if self.reader.is_some() && !self.shared.readers().iter().any(|(known, _)| known.language == language)
+        {
             // The search reports the missing tool once, even for hits outside a function.
             return (Behind::default(), about, None);
         }
@@ -418,7 +436,7 @@ impl Facts {
                     }
                 }
                 drop(looked);
-                let readable = |(reader, commands): &(Reader, Option<Mutex<Commands>>)| {
+                let readable = |(reader, commands): &Configured| {
                     let (language, reader) = (reader.language, reader.identity());
                     let commands = commands.as_ref().map(|commands| {
                         let mut commands = commands.lock().unwrap_or_else(|broken| broken.into_inner());
@@ -434,7 +452,7 @@ impl Facts {
                     };
                     files::Readable { language, units, reader, commands }
                 };
-                let languages: Vec<files::Readable> = self.readers.iter().map(readable).collect();
+                let languages: Vec<files::Readable> = shared.readers().iter().map(readable).collect();
                 let mut held = files.held();
                 held.retain(|file| Language::of_unit(file).is_some_and(|of| about.languages.contains(&of)));
                 held.sort_unstable();

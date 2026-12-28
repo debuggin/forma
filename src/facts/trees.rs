@@ -59,13 +59,19 @@ impl Projects {
         self.open.read().unwrap_or_else(|broken| broken.into_inner())
     }
 
-    /// A new project, or more languages in one already open. Do all the work before taking the lock.
+    /// Keep each open tree and its one writer, including what it is reading now.
     pub fn put(&self, trees: Trees) {
         let mut open = self.open.write().unwrap_or_else(|broken| broken.into_inner());
-        if let Some(old) = open.iter_mut().find(|one| one.base.folder == trees.base.folder) {
-            *old = trees;
-        } else {
+        let Some(old) = open.iter_mut().find(|one| one.base.folder == trees.base.folder) else {
             open.push(trees);
+            return;
+        };
+        old.missing = trees.missing;
+        // Only append: each tree takes the rest the next time it is asked for.
+        for reader in trees.base.readers {
+            if !old.base.readers.iter().any(|one| one.language == reader.language) {
+                old.base.readers.push(reader);
+            }
         }
     }
 
@@ -166,7 +172,13 @@ impl Trees {
     pub fn of(&self, file: &Path) -> Result<Option<Arc<Facts>>> {
         let Some((home, root, tree)) = self.tree(file) else { return Ok(None) };
         let mut facts = lock(&tree);
-        if facts.is_none() {
+        if let Some(known) = facts.as_ref() {
+            let have = known.shared.readers().len();
+            if have < self.readers(home).count() {
+                let more = self.readers(home).skip(have).cloned();
+                known.shared.add_readers(more, &home.root, &self.folder(&root))?;
+            }
+        } else {
             *facts = Some(Arc::new(self.begin(home, &root)?));
         }
         Ok(facts.clone())
@@ -174,9 +186,19 @@ impl Trees {
 
     /// The same without waiting: nothing within when they are not loaded yet.
     fn loaded(&self, file: &Path) -> Option<Option<Arc<Facts>>> {
-        let (_, _, tree) = self.tree(file)?;
+        let (home, _, tree) = self.tree(file)?;
         // Whoever holds it is loading them.
-        Some(tree.try_lock().ok().and_then(|facts| facts.clone()))
+        let facts = tree.try_lock().ok().and_then(|facts| facts.clone());
+        Some(facts.filter(|known| known.shared.readers().len() == self.readers(home).count()))
+    }
+
+    fn folder(&self, root: &Path) -> PathBuf {
+        self.base.folder.join(if root == self.base.root { "base".to_string() } else { name(root) })
+    }
+
+    fn readers(&self, home: &Home) -> impl Iterator<Item = &Reader> {
+        let built = home.root == self.base.root;
+        self.base.readers.iter().filter(move |reader| built || reader.language.needs_no_build())
     }
 
     /// The tree a file is in, and the folder of the settings it belongs to.
@@ -210,8 +232,7 @@ impl Trees {
     fn begin(&self, home: &Home, root: &Path) -> Result<Facts> {
         let is_built = home.root == self.base.root;
         let is_base = root == home.root;
-        let folder = if is_built && is_base { "base".to_string() } else { name(root) };
-        let folder = self.base.folder.join(folder);
+        let folder = self.folder(root);
         std::fs::create_dir_all(&folder)?;
         // Of itself the first tree has no name in the store.
         let store = if is_base {
@@ -225,9 +246,7 @@ impl Trees {
             }
             store
         };
-        let mut readers = self.base.readers.clone();
-        // Only one tree was built.
-        readers.retain(|reader| is_built || reader.language.needs_no_build());
+        let readers = self.readers(home).cloned().collect();
         let (built, places) = (home.root.clone(), self.places.clone());
         let names = self.base.names.clone().filter(|_| is_built);
         let before = (!is_base).then(|| self.base.folder.join("base"));

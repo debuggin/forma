@@ -18,6 +18,7 @@ fn main() {
         let root = Path::new(&words[words.iter().position(|word| word == "--root").unwrap() + 1]);
         let mut runs = File::options().create(true).append(true).open(own.with_file_name("runs")).unwrap();
         writeln!(runs, "{}", root.file_name().unwrap().display()).unwrap();
+        wait(|| !own.with_file_name("wait").exists());
         if std::fs::read_to_string(root.join("a.go")).is_ok_and(|text| text.contains("broken")) {
             eprintln!("a.go is broken");
             std::process::exit(3);
@@ -35,7 +36,16 @@ fn main() {
     after_a_replacement_only_the_base_is_read();
     named_folders_have_facts_of_their_own();
     each_project_answers_for_itself();
-    println!("test result: ok. 6 passed; 0 failed; 0 ignored");
+    adding_a_language_keeps_the_reading_under_way();
+    println!("test result: ok. 7 passed; 0 failed; 0 ignored");
+}
+
+fn wait(done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < end, "the reader did not make progress");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 struct Tree {
@@ -292,4 +302,45 @@ fn each_project_answers_for_itself() {
         assert!(answer.contains(says), "{answer}");
     }
     assert!(projects.of(two.root.parent().unwrap()).unwrap().is_none(), "it is in no project");
+}
+
+fn adding_a_language_keeps_the_reading_under_way() {
+    let (go, lua) = (Tree::new(SOURCE), Tree::new(""));
+    go.tells(&(WORK.to_string() + USER));
+    let places = Places::new(3);
+    let projects = Projects::default();
+    let put = |readers| {
+        let root = go.root.clone();
+        let folder = go.store.with_file_name("stores");
+        let base = Base { root, folder, readers, names: None, places: places.clone(), folders: vec![] };
+        projects.put(Trees::new(base).unwrap());
+    };
+    put(vec![go.reader()]);
+    let hold = go.program.with_file_name("wait");
+    let runs = go.program.with_file_name("runs");
+    std::fs::write(&hold, "").unwrap();
+    let first = projects.of(&go.root).unwrap().unwrap();
+    let reading = std::thread::spawn(move || first.update());
+    wait(|| runs.exists());
+
+    // A search can order a reading itself while the update still has Go open.
+    let file = go.root.join("a.lua");
+    let source = "local function other() end\n";
+    std::fs::write(&file, source).unwrap();
+    let told = format!(
+        "H\ta.lua\t{}\nF\tlua|other\ta.lua\t1\t1\td\tother\tfunction\nZ\ta.lua\twhole\n",
+        state(source)
+    );
+    std::fs::write(lua.program.with_extension("told"), told).unwrap();
+    put(vec![go.reader(), Reader { language: Language::Lua, ..lua.reader() }]);
+    let now = projects.of(&file).unwrap().unwrap();
+    now.answer(&file, 1, 1, Instant::now());
+    wait(|| lua.program.with_file_name("runs").exists());
+    std::fs::remove_file(hold).unwrap();
+    wait(|| reading.is_finished());
+    reading.join().unwrap();
+    now.update();
+    assert_eq!(std::fs::read_to_string(runs).unwrap().lines().count(), 1, "Go ran twice");
+    assert!(now.answer(&file, 1, 1, Instant::now()).unwrap().starts_with("called by nothing"));
+    assert!(now.answer(&go.root.join("a.go"), 2, 2, Instant::now()).unwrap().starts_with("called by 1"));
 }

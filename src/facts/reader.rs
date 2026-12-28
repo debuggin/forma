@@ -9,7 +9,7 @@ use super::{Failed, Shared, Unread};
 use anyhow::{Context, Result, anyhow};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, MutexGuard};
@@ -123,7 +123,7 @@ impl Readers {
                 turn.has_begun(units.len());
                 count += 1;
                 let is_asked = lock(shared).is_asked;
-                match self.start(&shared.root, count, &units, is_asked) {
+                match self.start(shared, count, &units, is_asked) {
                     Ok((child, out)) => {
                         let is_low = !is_asked;
                         running.push(Running { language, child, out, units, is_low, _place: place });
@@ -206,16 +206,23 @@ impl Readers {
         })
     }
 
-    fn start(&self, root: &Path, count: usize, units: &[Open], is_asked: bool) -> Result<(Child, PathBuf)> {
+    fn start(
+        &self,
+        shared: &Shared,
+        count: usize,
+        units: &[Open],
+        is_asked: bool,
+    ) -> Result<(Child, PathBuf)> {
         let own = std::process::id();
         let list = self.folder.join(format!("{own}.{count}.list"));
         let out = self.folder.join(format!("{own}.{count}.tsv"));
         let names: String = units.iter().map(|one| one.unit.unit.clone() + "\n").collect();
         std::fs::write(&list, names)?;
         let language = units[0].unit.language;
-        let reader = self.all.iter().find(|reader| reader.language == language);
-        let reader = reader.with_context(|| format!("no reader for {}", language.name()))?;
-        let mut command = reader.command(root, &self.built, &list, &out);
+        let readers = shared.readers();
+        let reader = readers.iter().find(|(reader, _)| reader.language == language);
+        let (reader, _) = reader.with_context(|| format!("no reader for {}", language.name()))?;
+        let mut command = reader.command(&shared.root, &self.built, &list, &out);
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(File::create(out.with_extension("err"))?);
         let child = places::start(&mut command, is_asked)
             .with_context(|| format!("starting {}", reader.program.display()))?;

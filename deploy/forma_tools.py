@@ -211,6 +211,8 @@ class Tools:
             found = version(text)
             if found >= MINIMUM.get(name, (0,)) and found > best:
                 best, chosen = found, path
+                if "PATH" in self.own and path.parent in self.path:
+                    break
         if chosen:
             self.chosen[name] = f"{chosen} ({'.'.join(map(str, best))})"
         elif key and self.discard_inherited(key):
@@ -371,7 +373,8 @@ def runtime(tools, keys):
         if key not in keys:
             continue
         if binary := tools.find(name):
-            env["PATH"] = str(binary.parent) + os.pathsep + env["PATH"]
+            if binary.parent != Path(env["PATH"].split(os.pathsep, 1)[0]):
+                env["PATH"] = str(binary.parent) + os.pathsep + env["PATH"]
             if name == "dotnet":
                 env["DOTNET_ROOT"] = str(binary.resolve().parent)
         else:

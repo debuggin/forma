@@ -255,6 +255,14 @@ class Discovery(unittest.TestCase):
             self.assertEqual(tools.prepare(self.env)["missing"], {})
         self.assertEqual(tools.output.call_count, 1)
 
+    def test_the_projects_path_keeps_its_working_go_ahead_of_a_newer_installation(self):
+        chosen = self.tool("go", "go version go1.27.4", "project/bin")
+        self.tool("go", "go version go1.27.5", "go/bin")
+        own = {"PATH": str(chosen.parent)}
+        changes, missing = tools.reader_environment(self.env, "go", own)
+        self.assertIsNone(missing)
+        self.assertEqual((own | changes)["PATH"], own["PATH"])
+
     def test_start_does_not_list_files_if_all_languages_have_readers(self):
         readers = {key: {"program": str(self.file(tools.program(self.place, key)))} for key in tools.EXTENSIONS}
         self.file(self.projects / "one.json", json.dumps({"built": str(self.root), "readers": readers}))

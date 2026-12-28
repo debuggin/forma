@@ -64,6 +64,20 @@ class Settings(unittest.TestCase):
 
 
 class Hook(unittest.TestCase):
+    def test_compiler_probes_receive_no_server_credential(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            (home / "forma_tools.py").touch()
+            program = home / "forma"
+            program.touch()
+
+            def probe(env):
+                self.assertNotIn("FORMA_TOKEN", env)
+                raise ValueError("probed")
+
+            with mock.patch("runpy.run_path", return_value={"prepare": probe}), self.assertRaisesRegex(ValueError, "probed"):
+                forma_start.start(program, home, {"FORMA_TOKEN": ""}, "")
+
     def test_session_shows_the_reply_once_even_for_antigravity(self):
         line = "Go needs Go from https://go.dev/dl/"
         with mock.patch.object(forma_start, "settings", return_value={"FORMA_LISTEN": "localhost", "FORMA_TOKEN": ""}):

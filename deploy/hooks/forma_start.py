@@ -73,6 +73,10 @@ def settings(folder):
     return environment(folder) | {"FORMA_TOKEN": (folder / "token.txt").read_text("utf-8").strip()}
 
 
+def for_compilers(env):
+    return {name: value for name, value in env.items() if name != "FORMA_TOKEN"}
+
+
 def answers(url):
     """Whether a server is there: it refuses who has no token, and that is answer enough. A closed port of Windows is
     only known after a while, and Claude Code asks for the server only in the first seconds of a session."""
@@ -171,7 +175,7 @@ def start(program, folder, env, url, until=None):
         raise OSError(f"{program} is not there")
     tools = program.with_name("forma_tools.py")
     if tools.is_file():
-        env = runpy.run_path(str(tools))["prepare"](env)
+        env = env | runpy.run_path(str(tools))["prepare"](for_compilers(env))
     if WINDOWS:
         apart = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.NORMAL_PRIORITY_CLASS}
         # Whether Ctrl+C counts is handed down, and the server is told to end with it.
@@ -272,7 +276,7 @@ def main():
             if len(sys.argv) != 5:
                 raise ValueError("give add the project's folder")
             tools = Path(__file__).resolve().parent.parent / "forma_tools.py"
-            runpy.run_path(str(tools))["add"](Path(sys.argv[4]).resolve(), program.parent, env)
+            runpy.run_path(str(tools))["add"](Path(sys.argv[4]).resolve(), program.parent, for_compilers(env))
             word = "anew"
         url = f"http://{env['FORMA_LISTEN']}/mcp"
         is_new = word != "session" and (word == "anew" or (program.parent / "new").is_dir())

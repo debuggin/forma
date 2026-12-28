@@ -45,7 +45,6 @@ const SO_FAR: &str = "without that, ";
 
 pub struct Facts {
     shared: Arc<Shared>,
-    files: Mutex<Files>,
     /// The tree whose build made the files that are not in git.
     built: PathBuf,
     /// The readers there are, each with the commands of the build, when it goes by them.
@@ -57,6 +56,7 @@ pub struct Facts {
 /// What the answers and the reading both know.
 struct Shared {
     root: PathBuf,
+    files: Mutex<Files>,
     graph: RwLock<Arc<Graph>>,
     unread: Mutex<Unread>,
     read: Condvar,
@@ -77,13 +77,13 @@ struct Failed {
 }
 
 impl Facts {
-    /// The facts on the tree at `root`, kept in the file `store`. Without readers a changed file is only named.
-    pub fn open(store: &Path, root: &Path, mut readers: Option<Readers>) -> Result<Self> {
-        let store = Store::open(store)?;
+    /// The facts on the tree at `root`, kept in this store. Without readers a changed file is only named.
+    pub fn open(store: Store, root: &Path, mut readers: Option<Readers>) -> Result<Self> {
         let root = &Self::real(root);
         let built = readers.as_ref().map_or(root.clone(), |readers| Self::real(&readers.built));
         let shared = Arc::new(Shared {
             root: root.to_path_buf(),
+            files: Mutex::default(),
             graph: RwLock::new(Arc::new(Graph::load(&store, root, &built)?)),
             unread: Mutex::default(),
             read: Condvar::new(),
@@ -93,7 +93,9 @@ impl Facts {
             for reader in &mut readers.all {
                 let copy = readers.folder.join(reader.language.key());
                 let commands = reader.database.replace(copy.clone());
-                let commands = commands.map(|from| Commands::new(&from, &built, root, copy)).transpose()?;
+                let commands = commands
+                    .map(|from| Commands::new(&from, &built, root, copy, reader.language == Language::Cpp))
+                    .transpose()?;
                 if commands.is_none() {
                     reader.database = None;
                 }
@@ -112,7 +114,7 @@ impl Facts {
                 .spawn(move || readers.serve(store, &shared, &orders))
                 .map(|_| order)
         });
-        Ok(Self { shared, files: Mutex::default(), built, readers: all, reader: reader.transpose()?, names })
+        Ok(Self { shared, built, readers: all, reader: reader.transpose()?, names })
     }
 
     /// Of the function written in these lines of a file: who calls it, what it calls, how far a change reaches and what
@@ -215,7 +217,7 @@ impl Facts {
 
     /// The SHA-256 of a file as it is now.
     fn state(&self, path: &str) -> Option<String> {
-        let files = self.files.lock().unwrap_or_else(|broken| broken.into_inner());
+        let files = self.shared.files.lock().unwrap_or_else(|broken| broken.into_inner());
         files.state(path).filter(|state| !state.is_empty()).map(String::from)
     }
 
@@ -247,7 +249,7 @@ impl Facts {
         let (stale, held, mut unread) = loop {
             let graph = self.graph();
             let (stale, held) = {
-                let mut files = self.files.lock().unwrap_or_else(|broken| broken.into_inner());
+                let mut files = shared.files.lock().unwrap_or_else(|broken| broken.into_inner());
                 let last = self.names.as_ref().map(names::Watch::last).unwrap_or_default();
                 files.look(&shared.root, &self.built, &graph, last.files());
                 if let Some(names) = &self.names {

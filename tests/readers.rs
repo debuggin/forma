@@ -1,7 +1,9 @@
 //! What is read again when a reader, or what it could not read, has changed. A copy of this program plays the reader: it
 //! tells what stands in the file beside it, and fails while the source says that it is broken.
 
-use forma::facts::{Base, Facts, Language, Places, Projects, Reader, Readers, Trees, store::state};
+use forma::facts::{
+    Base, Facts, Language, Places, Projects, Reader, Readers, Trees, store::Store, store::state,
+};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -111,7 +113,7 @@ impl Tree {
             built: self.root.clone(),
             places: Places::new(1),
         };
-        Facts::open(&self.store, &self.root, Some(readers)).unwrap()
+        Facts::open(Store::open(&self.store).unwrap(), &self.root, Some(readers)).unwrap()
     }
 }
 

@@ -162,7 +162,7 @@ fn a_function_of_one_name_in_two_programs() {
 fn without_a_reader_a_changed_file_is_named() {
     let tree = Tree::new(&[("a.cpp", "one")]);
     tree.take(&(tree.state("a.cpp") + &function("work", "a.cpp", 1, 1, "d") + "Z\ta.cpp\twhole\n"));
-    let facts = Facts::open(&tree.store(), &tree.root(), None).unwrap();
+    let facts = Facts::open(Store::open(&tree.store()).unwrap(), &tree.root(), None).unwrap();
     let answer = || facts.answer(&tree.root().join("a.cpp"), 1, 1, Instant::now()).unwrap();
     assert_eq!(answer(), "called by nothing the compiler sees\n");
     std::fs::write(tree.root().join("a.cpp"), "other").unwrap();
@@ -184,7 +184,7 @@ fn a_type_with_its_builders_and_fields() {
         + "R\tcpp|make\tcpp|T@size\twrites\ta.cpp\t2\nR\tcpp|make\tcpp|T@size\treads\ta.cpp\t3\n"
         + "Z\ta.cpp\twhole\n";
     tree.take(&told);
-    let facts = Facts::open(&tree.store(), &tree.root(), None).unwrap();
+    let facts = Facts::open(Store::open(&tree.store()).unwrap(), &tree.root(), None).unwrap();
     assert_eq!(
         facts.answer(&tree.root().join("a.h"), 1, 4, Instant::now()).unwrap(),
         "built in 1 function:\n a.cpp:2 space::make\nnamed in 1 function:\n a.cpp:2 space::make\n \

@@ -1,9 +1,9 @@
-//! Each working tree of a repository has facts of its own. A new one begins with those of the base tree: whatever is
-//! the same there needs no reading, and the rest is read as any changed file is.
+//! Each working tree of a repository has facts of its own, in one store with all others. A new one begins with those of the
+//! base tree. What is another there is taken from any tree that has read the same, and only the rest is read.
 
-use super::commands;
-use super::store::Store;
-use super::{Facts, Language, Places, Reader, Readers};
+use super::commands::{DATABASE, KEPT};
+use super::store::{self, Store};
+use super::{Facts, LANGUAGES, Places, Reader, Readers};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -25,8 +25,9 @@ pub struct Base {
     pub patience: Duration,
 }
 
-/// The file with the facts, in the folder of its tree.
-const STORE: &str = "facts.db";
+/// The file with the facts on a repository, for all its trees. Once each tree had one of its own.
+const STORE: &str = "base.db";
+const ONCE: &str = "facts.db";
 
 /// A folder that is named in the settings. Other working trees of its repository, if it is in one, begin with its facts.
 struct Home {
@@ -39,9 +40,9 @@ struct Home {
 }
 
 impl Home {
-    fn new(root: PathBuf, repository: Option<PathBuf>, folder: &Path, store: &str) -> Result<Self> {
+    fn new(root: PathBuf, repository: Option<PathBuf>, folder: &Path) -> Result<Self> {
         std::fs::create_dir_all(folder)?;
-        let store = folder.join(store);
+        let store = folder.join(STORE);
         let open = Mutex::new(Store::open(&store)?);
         Ok(Self { root, repository, store, _open: open })
     }
@@ -83,17 +84,22 @@ impl Trees {
         base.root = plain(&base.root.canonicalize()?);
         let own =
             repository(&base.root).with_context(|| format!("{} is no git tree", base.root.display()))?;
-        let mut homes = vec![Home::new(base.root.clone(), Some(own), &base.folder, "base.db")?];
+        let mut homes = vec![Home::new(base.root.clone(), Some(own), &base.folder)?];
         for folder in &base.folders {
             let root = folder.canonicalize().with_context(|| folder.display().to_string())?;
             let root = plain(&root);
             // What only lies in a repository, and is not its root, has no other working trees.
             let repository = root.join(".git").exists().then(|| repository(&root)).flatten();
             let own = base.folder.join(name(&root));
-            homes.push(Home::new(root, repository, &own, STORE)?);
+            homes.push(Home::new(root, repository, &own)?);
+        }
+        for folder in base.folder.read_dir()?.flatten() {
+            store::remove(&folder.path().join(ONCE))?;
         }
         let places = base.places.apart();
-        Ok(Self { base, homes, places, open: Mutex::default() })
+        let trees = Self { base, homes, places, open: Mutex::default() };
+        trees.tidy();
+        Ok(trees)
     }
 
     /// Until when a question that begins now waits for what has changed.
@@ -140,36 +146,62 @@ impl Trees {
         let folder = if is_built && is_base { "base".to_string() } else { name(root) };
         let folder = self.base.folder.join(folder);
         std::fs::create_dir_all(&folder)?;
-        let store = if is_base { home.store.clone() } else { folder.join(STORE) };
-        if !is_base {
-            // Also one that is older than the base: when a reader has been replaced, only the base has to be read again.
-            let mut now = Vec::new();
-            for reader in &self.base.readers {
-                let commands = reader.database.as_ref().map(|from| commands::states(from, &self.base.root));
-                now.push((reader.language, commands.transpose()?, reader.identity()));
+        // Of itself the first tree has no name in the store.
+        let store = if is_base {
+            Store::open(&home.store)?
+        } else {
+            let mut store = Store::of_tree(&home.store, &root.to_string_lossy())?;
+            if store.is_empty()? {
+                store.begin_with("")?;
+                // Somebody works on another branch now; one that is done may be gone.
+                self.tidy();
             }
-            let is_now = |unit: &str, by: &str| {
-                let language = Language::of_unit(unit);
-                now.iter().filter(|(one, ..)| Some(*one) == language).any(|(_, commands, reader)| {
-                    let Some(reader) = reader else { return false };
-                    match commands {
-                        None => by == reader,
-                        Some(all) => all.get(unit).is_some_and(|one| commands::with(reader, one) == by),
-                    }
-                })
-            };
-            if !store.exists() || Store::count(&store, is_now)? < Store::count(&home.store, is_now)? {
-                Store::open(&home.store)?.copy(&store)?;
-            }
-        }
+            store
+        };
         let mut readers = self.base.readers.clone();
         // Only one tree was built.
         readers.retain(|reader| is_built || reader.language.needs_no_build());
         let (built, places) = (home.root.clone(), self.places.clone());
         let names = self.base.names.clone().filter(|_| is_built);
         let before = (!is_base).then(|| self.base.folder.join("base"));
-        Facts::open(&store, root, Some(Readers { all: readers, names, before, folder, built, places }))
+        Facts::open(store, root, Some(Readers { all: readers, names, before, folder, built, places }))
     }
+
+    /// Takes away what is kept for trees that are not there any more. Nobody waits for it.
+    fn tidy(&self) {
+        let stores: Vec<PathBuf> = self.homes.iter().map(|home| home.store.clone()).collect();
+        let folder = self.base.folder.clone();
+        std::thread::spawn(move || {
+            for store in stores {
+                match Store::tidy(&store, |tree| Path::new(tree).join(".git").exists()) {
+                    Ok(gone) => {
+                        for tree in gone {
+                            clear(&folder.join(name(Path::new(&tree))));
+                        }
+                    }
+                    Err(error) => tracing::error!("{} was not tidied: {error:#}", store.display()),
+                }
+            }
+        });
+    }
+}
+
+/// Deletes what was written into the folder of a tree, and nothing that somebody else has put there.
+fn clear(folder: &Path) {
+    for reader in LANGUAGES.map(|language| folder.join(language.key())).iter().filter(|path| path.is_dir()) {
+        for name in [DATABASE, KEPT] {
+            let _ = std::fs::remove_file(reader.join(name));
+        }
+        let _ = std::fs::remove_dir(reader);
+    }
+    let files = folder.read_dir().into_iter().flatten().flatten().map(|file| file.path());
+    for file in files.filter(|file| file.is_file()) {
+        if file.extension().is_some_and(|end| ["tsv", "list", "err"].iter().any(|own| end == *own)) {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+    // It stays when there is anything else in it.
+    let _ = std::fs::remove_dir(folder);
 }
 
 /// What the folder of a tree is called.

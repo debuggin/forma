@@ -2,7 +2,7 @@
 
 use super::language::Language;
 use super::states::{States, Told, newest};
-use super::store::Store;
+use super::store::{Held, Store};
 use anyhow::Result;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -122,6 +122,7 @@ pub(super) enum Why {
     InScript,
 }
 
+#[derive(Clone, Default)]
 pub(super) struct Unit {
     pub path: String,
     /// Which reader has read it, by its identity.
@@ -169,39 +170,58 @@ pub struct Graph {
 impl Graph {
     /// The facts of a store on the tree at `root`; `built` is the one whose build made what is not in git.
     pub fn load(store: &Store, root: &Path, built: &Path) -> Result<Self> {
-        let conn = &store.conn;
+        // All of it from one moment, while others write.
+        let conn = &*store.conn.unchecked_transaction()?;
         let mut files: Vec<String> = Vec::new();
         let mut find = conn.prepare("SELECT id, path FROM files")?;
         let mut rows = find.query([])?;
         while let Some(row) = rows.next()? {
             put(&mut files, row.get::<_, u32>(0)?, row.get(1)?, String::new());
         }
-        let mut units: Vec<Unit> = Vec::new();
-        let mut find = conn.prepare("SELECT id, path, reader FROM units")?;
-        let mut rows = find.query([])?;
-        while let Some(row) = rows.next()? {
-            let id = row.get::<_, usize>(0)?;
-            units.resize_with(units.len().max(id + 1), || Unit {
-                path: String::new(),
-                reader: String::new(),
-                reads: 0,
-            });
-            (units[id].path, units[id].reader) = (row.get(1)?, row.get(2)?);
+        let held = store.held()?;
+        // The store has the pieces of other trees as well.
+        let mut is_held: Vec<bool> = Vec::new();
+        for reading in held.iter().flat_map(|one| std::iter::once(&one.reading).chain(&one.kept)) {
+            let most = reading.pieces.last().map_or(0, |last| *last as usize + 1);
+            is_held.resize(is_held.len().max(most), false);
+            reading.pieces.iter().for_each(|piece| is_held[*piece as usize] = true);
         }
-        let mut reads: HashMap<u32, Vec<(String, Vec<u32>)>> = HashMap::new();
-        let mut find = conn.prepare("SELECT unit, file, sha256 FROM reads")?;
+        let is_held = |piece: u32| is_held.get(piece as usize).copied().unwrap_or_default();
+        let mut state_of: Vec<(u32, String)> = Vec::new();
+        let mut find = conn.prepare("SELECT id, file, sha256 FROM states")?;
         let mut rows = find.query([])?;
         while let Some(row) = rows.next()? {
-            let unit: u32 = row.get(0)?;
-            units[unit as usize].reads += 1;
-            let sha256 = row.get_ref(2)?.as_str()?;
-            let states = reads.entry(row.get(1)?).or_default();
-            match states.iter_mut().find(|(state, _)| state == sha256) {
-                Some((_, units)) => units.push(unit),
-                None => states.push((sha256.to_string(), vec![unit])),
+            put(&mut state_of, row.get::<_, u32>(0)?, (row.get(1)?, row.get(2)?), (NONE, String::new()));
+        }
+        let mut units: Vec<Unit> = Vec::new();
+        let mut reads: HashMap<u32, Vec<(String, Vec<u32>)>> = HashMap::new();
+        for one in &held {
+            let id = one.reading.unit;
+            let unit = Unit {
+                path: one.path.clone(),
+                reader: one.reading.reader.clone(),
+                reads: one.reading.states.len(),
+            };
+            put(&mut units, id, unit, Unit::default());
+            for (file, sha256) in one.reading.states.iter().map(|state| &state_of[*state as usize]) {
+                let states = reads.entry(*file).or_default();
+                match states.iter_mut().find(|(state, _)| state == sha256) {
+                    Some((_, units)) => units.push(id),
+                    None => states.push((sha256.clone(), vec![id])),
+                }
             }
         }
-        let mut states = States::load(conn, &files, &reads, [root, built])?;
+        let mut file_of: Vec<u32> = Vec::new();
+        let mut find = conn.prepare("SELECT id, file FROM pieces")?;
+        let mut rows = find.query([])?;
+        while let Some(row) = rows.next()? {
+            put(&mut file_of, row.get::<_, u32>(0)?, row.get::<_, Option<u32>>(1)?.unwrap_or(NONE), NONE);
+        }
+        let state = |id: u32| {
+            let (file, sha256) = &state_of[id as usize];
+            (*file, sha256.as_str())
+        };
+        let mut states = States::load(&held, &files, &reads, state, &file_of, [root, built]);
         // The functions a unit without errors tells of in the newest state of their file, each with the file.
         let mut whole: HashSet<(u32, u32)> = HashSet::new();
         let mut keys: Vec<String> = Vec::new();
@@ -225,6 +245,9 @@ impl Graph {
         let mut rows = find.query([])?;
         while let Some(row) = rows.next()? {
             let (id, piece) = (row.get::<_, usize>(0)?, row.get(6)?);
+            if !is_held(piece) {
+                continue;
+            }
             let at = &mut functions[id];
             let (flags, told) = (row.get_ref(4)?.as_str()?, states.told(piece));
             if states.is_whole(piece) {
@@ -249,8 +272,9 @@ impl Graph {
         }
         // What was written once and is not any more.
         let mut was_written: Vec<(u32, Lines)> = Vec::new();
-        let mut find = conn.prepare("SELECT function, file, first, last, flags, name, sha256 FROM gone")?;
-        let mut rows = find.query([])?;
+        let mut find = conn
+            .prepare("SELECT function, file, first, last, flags, name, sha256 FROM gone WHERE tree = ?1")?;
+        let mut rows = find.query([store.tree()])?;
         while let Some(row) = rows.next()? {
             let (function, file): (u32, u32) = (row.get(0)?, row.get(1)?);
             let (first, last) = (row.get(2)?, row.get(3)?);
@@ -287,8 +311,12 @@ impl Graph {
         let mut find = conn.prepare("SELECT source, target, kind, file, line, piece FROM edges")?;
         let mut rows = find.query([])?;
         while let Some(row) = rows.next()? {
+            let piece = row.get(5)?;
+            if !is_held(piece) {
+                continue;
+            }
             let kind = Kind::of(row.get_ref(2)?.as_str()?);
-            let told = states.told(row.get(5)?);
+            let told = states.told(piece);
             let edge = Edge {
                 source: is(row.get(0)?),
                 target: is(row.get(1)?),
@@ -314,8 +342,9 @@ impl Graph {
             })
             .collect();
         let mut lost = Vec::new();
-        let mut find = conn.prepare("SELECT source, target, kind, file, line, sha256 FROM lost")?;
-        let mut rows = find.query([])?;
+        let mut find =
+            conn.prepare("SELECT source, target, kind, file, line, sha256 FROM lost WHERE tree = ?1")?;
+        let mut rows = find.query([store.tree()])?;
         while let Some(row) = rows.next()? {
             let (source, target): (u32, u32) = (is(row.get(0)?), is(row.get(1)?));
             let (file, line) = (row.get(3)?, row.get(4)?);
@@ -340,6 +369,10 @@ impl Graph {
         let mut find = conn.prepare("SELECT source, file, line, pointer, what, piece FROM unsettled")?;
         let mut rows = find.query([])?;
         while let Some(row) = rows.next()? {
+            let piece = row.get(5)?;
+            if !is_held(piece) {
+                continue;
+            }
             let call = Open {
                 source: is(row.get(0)?),
                 file: row.get(1)?,
@@ -349,7 +382,7 @@ impl Graph {
             };
             // What a template leaves open, one of its instances may have settled.
             if call.pointer || !settled.contains(&(call.source, call.file, call.line)) {
-                open.push((call, states.told(row.get(5)?)));
+                open.push((call, states.told(piece)));
             }
         }
         newest(
@@ -364,20 +397,26 @@ impl Graph {
         open.dedup();
 
         let (mut bases, mut overriders) = (HashMap::new(), HashMap::new());
-        let mut find = conn.prepare("SELECT DISTINCT function, base FROM overrides")?;
+        let mut find = conn.prepare("SELECT function, base, piece FROM overrides")?;
         let mut rows = find.query([])?;
+        let mut seen = HashSet::new();
         while let Some(row) = rows.next()? {
-            let (function, base) = (is(row.get(0)?), is(row.get(1)?));
-            add(&mut bases, function, base);
-            add(&mut overriders, base, function);
+            let (function, base): (u32, u32) = (row.get(0)?, row.get(1)?);
+            if is_held(row.get(2)?) && seen.insert((function, base)) {
+                add(&mut bases, is(function), is(base));
+                add(&mut overriders, is(base), is(function));
+            }
         }
         let (mut types, mut of_type) = (HashMap::new(), HashMap::new());
-        let mut find = conn.prepare("SELECT DISTINCT function, type FROM addresses")?;
+        let mut find = conn.prepare("SELECT function, type, piece FROM addresses")?;
         let mut rows = find.query([])?;
+        let mut seen = HashSet::new();
         while let Some(row) = rows.next()? {
-            let (function, kind): (u32, String) = (is(row.get(0)?), row.get(1)?);
-            add(&mut types, function, kind.clone());
-            add(&mut of_type, kind, function);
+            let (function, kind): (u32, String) = (row.get(0)?, row.get(1)?);
+            if is_held(row.get(2)?) && seen.insert((function, kind.clone())) {
+                add(&mut types, is(function), kind.clone());
+                add(&mut of_type, kind, is(function));
+            }
         }
         let mut in_file: HashMap<u32, Vec<u32>> = HashMap::new();
         for (id, function) in functions.iter().enumerate() {
@@ -386,18 +425,33 @@ impl Graph {
             }
         }
         // A line is left out when every unit that reads its file leaves it out.
-        let mut skipped: HashMap<u32, Vec<(u32, u32)>> = HashMap::new();
-        let mut find = conn.prepare(
-            "SELECT s.file, s.first, s.last, MIN(s.piece) FROM skipped s JOIN holds h ON h.piece = s.piece GROUP BY 1, 2, 3
-             HAVING COUNT(DISTINCT h.unit) = (SELECT COUNT(*) FROM reads r WHERE r.file = s.file)",
-        )?;
+        let mut left_out: HashMap<u32, Vec<(u32, u32, u32)>> = HashMap::new();
+        let mut find = conn.prepare("SELECT piece, file, first, last FROM skipped")?;
         let mut rows = find.query([])?;
         while let Some(row) = rows.next()? {
-            if states.told(row.get(3)?).state == 0 {
-                add(&mut skipped, row.get(0)?, (row.get(1)?, row.get(2)?));
+            let piece = row.get(0)?;
+            if is_held(piece) && states.told(piece).state == 0 {
+                add(&mut left_out, piece, (row.get(1)?, row.get(2)?, row.get(3)?));
             }
         }
-        let (things, uses) = things(conn, &keys, &one, &states, &whole)?;
+        // A unit tells all of one file in one piece.
+        let mut by: HashMap<(u32, u32, u32), usize> = HashMap::new();
+        let mut may = vec![false; file_of.len()];
+        left_out.keys().for_each(|piece| may[*piece as usize] = true);
+        for piece in held.iter().flat_map(|one| &one.reading.pieces).filter(|piece| may[**piece as usize]) {
+            left_out[piece].iter().for_each(|lines| *by.entry(*lines).or_default() += 1);
+        }
+        let mut skipped: HashMap<u32, Vec<(u32, u32)>> = HashMap::new();
+        for ((file, first, last), units) in by {
+            if reads
+                .get(&file)
+                .is_some_and(|all| all.iter().map(|(_, units)| units.len()).sum::<usize>() == units)
+            {
+                add(&mut skipped, file, (first, last));
+            }
+        }
+        skipped.values_mut().for_each(|lines| lines.sort_unstable());
+        let (things, uses) = things(conn, &keys, &one, &states, &whole, &is_held)?;
         // By the file they are first declared in; that of a function of C++ can be a header.
         let home = |id: usize| match keys[id].rsplit_once("@@").and_then(|(_, place)| place.rsplit_once(':'))
         {
@@ -451,19 +505,17 @@ impl Graph {
             declared,
             skipped,
         };
-        graph.look_at_unseen(store)?;
+        graph.look_at_unseen(&held, &state_of);
         Ok(graph)
     }
 
     /// Keeps all text no reader has understood, so that a name that stands there is told and not passed over.
-    fn look_at_unseen(&mut self, store: &Store) -> Result<()> {
+    fn look_at_unseen(&mut self, held: &[Held], state_of: &[(u32, String)]) {
         let mut whole: HashMap<String, bool> = HashMap::new();
-        let mut find = store.conn.prepare(
-            "SELECT f.path, MAX(u.whole) FROM reads r JOIN files f ON f.id = r.file JOIN units u ON u.id = r.unit GROUP BY r.file",
-        )?;
-        let mut rows = find.query([])?;
-        while let Some(row) = rows.next()? {
-            whole.insert(row.get(0)?, row.get(1)?);
+        for one in held {
+            for (file, _) in one.reading.states.iter().map(|state| &state_of[*state as usize]) {
+                *whole.entry(self.files[*file as usize].clone()).or_default() |= one.reading.whole;
+            }
         }
         let mut known: HashMap<String, u32> =
             (0..).zip(&self.files).map(|(id, path)| (path.clone(), id)).collect();
@@ -503,7 +555,6 @@ impl Graph {
             (why != Why::InScript || text.contains("python")).then_some(Unseen { file, why, text })
         });
         self.unseen = read.collect();
-        Ok(())
     }
 
     /// Why nothing is known of these lines: no reader has understood them.
@@ -591,12 +642,17 @@ fn things(
     one: &[u32],
     states: &States,
     told_whole: &HashSet<(u32, u32)>,
+    is_held: &dyn Fn(u32) -> bool,
 ) -> Result<(HashMap<u32, Thing>, Vec<Use>)> {
     let mut things: HashMap<u32, Thing> = HashMap::new();
     let mut find = conn.prepare("SELECT thing, name, file, line, kind, whole, piece FROM things")?;
     let mut rows = find.query([])?;
     while let Some(row) = rows.next()? {
-        let (id, told) = (row.get(0)?, states.told(row.get(6)?));
+        let (id, piece) = (row.get(0)?, row.get(6)?);
+        if !is_held(piece) {
+            continue;
+        }
+        let told = states.told(piece);
         if things.get(&id).is_none_or(|known| told < known.told) {
             let is_type = row.get_ref(4)?.as_str()? == "type";
             let (name, file, line, whole) = (row.get(1)?, row.get(2)?, row.get(3)?, row.get(5)?);
@@ -622,7 +678,10 @@ fn things(
     let mut find = conn.prepare("SELECT thing, source, kind, file, line, piece FROM uses")?;
     let mut rows = find.query([])?;
     while let Some(row) = rows.next()? {
-        let thing = row.get(0)?;
+        let (thing, piece) = (row.get(0)?, row.get(5)?);
+        if !is_held(piece) {
+            continue;
+        }
         let way = match row.get_ref(2)?.as_str()? {
             "builds" => Way::Builds,
             "writes" => Way::Writes,
@@ -631,7 +690,7 @@ fn things(
         };
         let source = one[row.get::<_, usize>(1)?];
         let thing = named.get(&thing).copied().unwrap_or(thing);
-        let told = states.told(row.get(5)?);
+        let told = states.told(piece);
         uses.push((Use { thing, way, source, file: row.get(3)?, line: row.get(4)?, told }, told));
     }
     newest(

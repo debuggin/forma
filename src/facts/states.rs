@@ -2,9 +2,8 @@
 //! is, and of a unit that no longer compiles there is also its last whole reading. Facts of one state must not be taken
 //! for those of another: their lines differ, and so can what is there.
 
-use super::store;
-use anyhow::Result;
-use rusqlite::Connection;
+use super::graph::NONE;
+use super::store::{self, Held};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -25,22 +24,33 @@ pub(super) struct States {
     /// The states in which a file was read, the one on the disk first.
     of: HashMap<u32, Vec<String>>,
     /// The pieces that are not told of the newest state, or are only kept.
-    pieces: HashMap<i64, Told>,
+    pieces: HashMap<u32, Told>,
     /// Of the files with such pieces, those that a unit without errors tells of the newest state.
-    whole: HashSet<i64>,
+    whole: HashSet<u32>,
     mixed: HashSet<u32>,
     /// The files of which there is a last whole reading.
     kept: HashSet<u32>,
 }
 
 impl States {
-    pub fn load(conn: &Connection, files: &[String], reads: &Reads, roots: [&Path; 2]) -> Result<Self> {
+    /// `state` gives the file of a state and its hash, `file_of` the file of a piece.
+    pub fn load<'a>(
+        held: &[Held],
+        files: &[String],
+        reads: &Reads,
+        state: impl Fn(u32) -> (u32, &'a str),
+        file_of: &[u32],
+        roots: [&Path; 2],
+    ) -> Self {
         let mut states = Self::default();
-        let mut find = conn.prepare("SELECT DISTINCT file, sha256 FROM kept_reads")?;
-        let mut rows = find.query([])?;
         let mut kept: HashMap<u32, Vec<String>> = HashMap::new();
-        while let Some(row) = rows.next()? {
-            kept.entry(row.get(0)?).or_default().push(row.get(1)?);
+        for (file, sha256) in
+            held.iter().flat_map(|one| &one.kept).flat_map(|one| &one.states).map(|id| state(*id))
+        {
+            let all = kept.entry(file).or_default();
+            if !all.iter().any(|known| known == sha256) {
+                all.push(sha256.to_string());
+            }
         }
         states.kept = kept.keys().copied().collect();
         for (file, read) in reads {
@@ -60,55 +70,58 @@ impl States {
         }
         states.of.extend(kept);
 
-        let mut found: HashMap<i64, Told> = HashMap::new();
-        for (holds, reads, kept) in [("holds", "reads", false), ("kept_holds", "kept_reads", true)] {
-            let mut find = conn.prepare(&format!(
-                "SELECT DISTINCT p.id, r.sha256 FROM pieces p JOIN {holds} h ON h.piece = p.id
-                 JOIN {reads} r ON r.unit = h.unit AND r.file = p.file WHERE p.file = ?1"
-            ))?;
-            for (file, all) in states.of.iter().filter(|(_, all)| all.len() > 1) {
-                let mut rows = find.query([file])?;
-                while let Some(row) = rows.next()? {
-                    let sha256 = row.get_ref(1)?.as_str()?;
-                    let state = all.iter().position(|state| state == sha256).unwrap_or_default() as u16;
-                    let told = Told { state, kept };
-                    found.entry(row.get(0)?).and_modify(|best| *best = told.min(*best)).or_insert(told);
+        let mut found: HashMap<u32, Told> = HashMap::new();
+        let readings = held.iter().map(|one| (&one.reading, false));
+        let readings = readings.chain(held.iter().filter_map(|one| Some((one.kept.as_ref()?, true))));
+        // Of a file in one state there is nothing to tell apart.
+        let several: HashSet<u32> =
+            states.of.iter().filter(|(_, all)| all.len() > 1).map(|(file, _)| *file).collect();
+        for (reading, kept) in readings.clone() {
+            let read = reading.states.iter().map(|id| state(*id)).filter(|(file, _)| several.contains(file));
+            let read: HashMap<u32, u16> = read
+                .map(|(file, sha256)| {
+                    let at = states.of[&file].iter().position(|state| state == sha256);
+                    (file, at.unwrap_or_default() as u16)
+                })
+                .collect();
+            if read.is_empty() {
+                continue;
+            }
+            for piece in &reading.pieces {
+                if let Some(state) = read.get(&file_of[*piece as usize]) {
+                    let told = Told { state: *state, kept };
+                    found.entry(*piece).and_modify(|best| *best = told.min(*best)).or_insert(told);
                 }
             }
         }
-        let mut find = conn.prepare(
-            "SELECT DISTINCT k.piece FROM kept_holds k WHERE NOT EXISTS (SELECT 1 FROM holds h WHERE h.piece = k.piece)",
-        )?;
-        let mut rows = find.query([])?;
-        while let Some(row) = rows.next()? {
-            found.entry(row.get(0)?).or_default().kept = true;
+        if held.iter().any(|one| one.kept.is_some()) {
+            let mut now = vec![false; file_of.len()];
+            held.iter().flat_map(|one| &one.reading.pieces).for_each(|piece| now[*piece as usize] = true);
+            for piece in held.iter().flat_map(|one| &one.kept).flat_map(|one| &one.pieces) {
+                if !now[*piece as usize] {
+                    found.entry(*piece).or_default().kept = true;
+                }
+            }
         }
         found.retain(|_, told| *told != Told::default());
         states.pieces = found;
 
-        let mut file_of = conn.prepare("SELECT file FROM pieces WHERE id = ?1")?;
-        for piece in states.pieces.keys() {
-            if let Some(file) = file_of.query_row([piece], |row| row.get::<_, Option<u32>>(0))? {
-                states.mixed.insert(file);
-            }
-        }
-        let mut find = conn.prepare(
-            "SELECT DISTINCT p.id FROM pieces p JOIN holds h ON h.piece = p.id JOIN units u ON u.id = h.unit
-             WHERE p.file = ?1 AND u.whole",
-        )?;
-        for file in &states.mixed {
-            let mut rows = find.query([file])?;
-            while let Some(row) = rows.next()? {
-                let piece = row.get(0)?;
-                if !states.pieces.contains_key(&piece) {
-                    states.whole.insert(piece);
+        let files = states.pieces.keys().map(|piece| file_of[*piece as usize]);
+        states.mixed = files.filter(|file| *file != NONE).collect();
+        if !states.mixed.is_empty() {
+            for (reading, _) in readings.filter(|(reading, kept)| reading.whole && !kept) {
+                for piece in &reading.pieces {
+                    if states.mixed.contains(&file_of[*piece as usize]) && !states.pieces.contains_key(piece)
+                    {
+                        states.whole.insert(*piece);
+                    }
                 }
             }
         }
-        Ok(states)
+        states
     }
 
-    pub fn told(&self, piece: i64) -> Told {
+    pub fn told(&self, piece: u32) -> Told {
         self.pieces.get(&piece).copied().unwrap_or_default()
     }
 
@@ -128,7 +141,7 @@ impl States {
     }
 
     /// Whether a unit without errors tells this piece of the newest state. It is known of the mixed files only.
-    pub fn is_whole(&self, piece: i64) -> bool {
+    pub fn is_whole(&self, piece: u32) -> bool {
         self.whole.contains(&piece)
     }
 

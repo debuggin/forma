@@ -63,7 +63,7 @@ fn a_change_names_the_caller_it_did_not_touch() {
              function\nE\tlua|two\tlua|one\tcall\tdeep/s.lua\t4\t-\nZ\tdeep/s.lua\twhole\n",
             state(&changed)
         );
-        Store::open(&own.join("facts.db")).unwrap().take(told.as_bytes()).unwrap();
+        Store::open(&own.join("base.db")).unwrap().take(told.as_bytes()).unwrap();
     }
     let base = Base {
         root: root.clone(),

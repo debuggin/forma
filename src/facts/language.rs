@@ -1,5 +1,6 @@
 //! What is different between the languages: which files are theirs, what one unit is, and how their reader is started.
 
+use super::commands::KEPT;
 use super::store::state;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -275,6 +276,9 @@ impl Reader {
             |path: &Path| path.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_string();
         if self.language == Language::Cpp {
             command.args(&self.database).arg(slashes(root) + "/").arg(out).arg("these").arg(list);
+            if let Some(database) = self.database.as_ref().filter(|_| root != built) {
+                command.arg(slashes(built) + "/").arg(database.join(KEPT));
+            }
         } else {
             command.args(["--root", &slashes(root), "--built", &slashes(built)]);
             command.arg("--units").arg(list).arg("--out").arg(out);

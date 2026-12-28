@@ -50,6 +50,10 @@
 using namespace clang;
 
 static std::string root; // lower case, forward slashes, with a last slash
+/// Another tree, which was built, and what of the first folders or files below the root git keeps, in lower case. Whatever else is
+/// not in this tree was made by the build and is there.
+static std::string built;
+static std::vector<std::string> kept;
 static std::unique_ptr<llvm::raw_fd_ostream> out;
 static bool against = false; // also writes what clang's code generator calls, to hold the facts against
 
@@ -69,6 +73,7 @@ namespace {
 /// The files as this program has first found them. The sources of a project read the same headers, and look for them in the same
 /// folders, so each is asked of the disk once. It gives the bytes, never the file mapped into memory: Windows lets nobody save a
 /// file that is mapped, and a file that changes while it is mapped changes under the compiler.
+/// What only a build makes is taken from the tree that was built when this one doesn't have it.
 class Files : public llvm::vfs::ProxyFileSystem {
   public:
     Files() : ProxyFileSystem(llvm::vfs::getRealFileSystem()) {}
@@ -83,7 +88,7 @@ class Files : public llvm::vfs::ProxyFileSystem {
         One& one = known(path);
         if (!one.status) { return one.status.getError(); }
         if (!one.bytes) {
-            auto file = ProxyFileSystem::openFileForRead(path);
+            auto file = ProxyFileSystem::openFileForRead(one.there.empty() ? path : llvm::Twine(one.there));
             if (!file) { return file.getError(); }
             // The state is that of the bytes, should the file have changed since it was first asked for.
             auto status = (*file)->status();
@@ -99,6 +104,7 @@ class Files : public llvm::vfs::ProxyFileSystem {
     struct One {
         llvm::ErrorOr<llvm::vfs::Status> status = std::error_code();
         std::unique_ptr<llvm::MemoryBuffer> bytes;
+        std::string there; // where it is, when that is another place
     };
 
     class Read : public llvm::vfs::File {
@@ -121,8 +127,17 @@ class Files : public llvm::vfs::ProxyFileSystem {
         // Two commands can be given in two folders.
         (void)makeAbsolute(whole);
         auto [at, fresh] = known_.try_emplace(whole);
-        if (fresh) { at->second.status = ProxyFileSystem::status(path); }
-        return at->second;
+        if (!fresh) { return at->second; }
+        One& one = at->second;
+        one.status = ProxyFileSystem::status(path);
+        if (one.status || built.empty()) { return one; }
+        const std::string below = ours(whole);
+        const std::string first = llvm::StringRef(below).split('/').first.lower();
+        if (!below.empty() && llvm::find(kept, first) == kept.end()) {
+            one.there = built + below;
+            one.status = ProxyFileSystem::status(one.there);
+        }
+        return one;
     }
 
     llvm::StringMap<One> known_;
@@ -1013,7 +1028,9 @@ class GeneratedFactory : public tooling::FrontendActionFactory {
 } // namespace
 
 // facts <folder of the database> <root> <out> <number> <of> [<part of the path>] [against]: every of-th unit from number on
-// facts <folder of the database> <root> <out> these <file>: the units named in this file, one in a line, by their path from the root
+// facts <folder of the database> <root> <out> these <file> [<built> <kept>]: the units named in this file, one in a line, by their
+// path from the root. Given another tree that was built, and a file with the names git keeps in the root, one in a line, whatever
+// else is not in the root is taken from there.
 int main(int count, char** words) {
     if (count < 6) {
         llvm::errs() << "needs: folder of the compile database, root, output, then number and of, or these and a list\n";
@@ -1034,6 +1051,14 @@ int main(int count, char** words) {
         llvm::SmallVector<llvm::StringRef> lines;
         (*list)->getBuffer().split(lines, '\n', -1, false);
         for (const llvm::StringRef line : lines) { units.push_back((llvm::Twine(words[2]) + line.trim()).str()); }
+        if (count > 7) {
+            auto names = llvm::MemoryBuffer::getFile(words[7]);
+            if (!names) { llvm::errs() << words[7] << ": " << names.getError().message() << '\n'; return 1; }
+            built = words[6];
+            llvm::SmallVector<llvm::StringRef> all;
+            (*names)->getBuffer().split(all, '\n', -1, false);
+            for (const llvm::StringRef name : all) { kept.push_back(name.trim().lower()); }
+        }
     } else {
         const int number = std::stoi(words[4]);
         const int of = std::stoi(words[5]);

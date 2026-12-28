@@ -55,7 +55,8 @@ impl Trees {
             built: self.root("built"),
             places: Places::new(1),
         };
-        Facts::open(&self.folder.path().join("facts.db"), &self.root(tree), Some(readers)).unwrap()
+        let store = Store::open(&self.folder.path().join("facts.db")).unwrap();
+        Facts::open(store, &self.root(tree), Some(readers)).unwrap()
     }
 }
 

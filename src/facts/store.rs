@@ -1,45 +1,56 @@
-//! Keeps on disk what the readers wrote. Every unit tells again what stands in the headers it reads, so the facts of one
-//! function in one file are a piece, an equal piece is kept once, and the units that told it are its holders. When a
-//! unit is read anew it lets go of its old pieces, and a piece nobody holds is gone.
+//! Keeps on disk what the readers wrote, for all working trees of a repository together. Every unit tells again what stands in
+//! the headers it reads, so the facts of one function in one file are a piece, and an equal piece is kept once.
 //!
-//! In a unit that no longer compiles much is not told any more, above all the calls that no longer fit. So such a unit
-//! also keeps its last whole reading, until it is whole again.
+//! What came of one unit in one content is a reading: the files it has read, each in its state, and the pieces it told.
+//! What a program reads is all that its result depends on, so a tree with the same files needs no reading of its own,
+//! whether another tree has them or this one had them before. A tree says of each unit which reading holds for it now.
+//! A reading that no tree holds any more is kept for some days, since a branch comes back or is taken up by another tree.
+//!
+//! In a unit that no longer compiles much is not told any more, above all the calls that no longer fit. So a tree also
+//! keeps the last whole reading of such a unit, until it is whole again.
 //!
 //! In a language that finds a function only when it runs, a unit is whole although what it calls is gone. So it is written
-//! down what is not there any more: the functions that nobody tells of now, and the calls that have lost their target while
-//! the text they stand in is the same.
+//! down for each tree what is not there any more: the functions that nobody tells of now, and the calls that have lost their
+//! target while the text they stand in is the same.
 
 use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::BufRead;
 use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Raised when the tables change. The facts can be read anew at any time, so an older store is made afresh.
-const VERSION: i64 = 5;
+const VERSION: i64 = 6;
+
+/// A reading that no tree holds is kept this long.
+const KEPT: Duration = Duration::from_secs(2 * 24 * 3600);
+
+/// All trees write into one store, one after the other.
+const PATIENCE: Duration = Duration::from_secs(300);
 
 const TABLES: &str = "
-CREATE TABLE units(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, whole INTEGER NOT NULL, reader TEXT NOT NULL) STRICT;
+CREATE TABLE units(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE) STRICT;
 CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE) STRICT;
-CREATE TABLE reads(unit INTEGER NOT NULL, file INTEGER NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY(unit, file)) STRICT, WITHOUT ROWID;
-CREATE INDEX reads_of_file ON reads(file);
-CREATE TABLE kept_reads(unit INTEGER NOT NULL, file INTEGER NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY(unit, file)) STRICT, WITHOUT ROWID;
+CREATE TABLE states(id INTEGER PRIMARY KEY, file INTEGER NOT NULL, sha256 TEXT NOT NULL, UNIQUE(file, sha256)) STRICT;
 CREATE TABLE functions(id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE) STRICT;
 CREATE TABLE pieces(id INTEGER PRIMARY KEY, hash BLOB NOT NULL UNIQUE, file INTEGER) STRICT;
-CREATE INDEX pieces_of_file ON pieces(file);
-CREATE TABLE holds(unit INTEGER NOT NULL, piece INTEGER NOT NULL, PRIMARY KEY(unit, piece)) STRICT, WITHOUT ROWID;
-CREATE INDEX holds_of_piece ON holds(piece);
-CREATE TABLE kept_holds(unit INTEGER NOT NULL, piece INTEGER NOT NULL, PRIMARY KEY(unit, piece)) STRICT, WITHOUT ROWID;
-CREATE INDEX kept_holds_of_piece ON kept_holds(piece);
+CREATE TABLE readings(id INTEGER PRIMARY KEY, unit INTEGER NOT NULL, reader TEXT NOT NULL, whole INTEGER NOT NULL,
+    states BLOB NOT NULL, pieces BLOB NOT NULL, let_go INTEGER NOT NULL) STRICT;
+CREATE INDEX readings_of_unit ON readings(unit);
+CREATE TABLE trees(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE) STRICT;
+CREATE TABLE holds(tree INTEGER NOT NULL, unit INTEGER NOT NULL, reading INTEGER NOT NULL, kept INTEGER,
+    PRIMARY KEY(tree, unit)) STRICT, WITHOUT ROWID;
+CREATE TABLE gone(tree INTEGER NOT NULL, function INTEGER NOT NULL, file INTEGER NOT NULL, first INTEGER NOT NULL,
+    last INTEGER NOT NULL, flags TEXT NOT NULL, name TEXT NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY(tree, function)) STRICT, WITHOUT ROWID;
+CREATE TABLE lost(tree INTEGER NOT NULL, unit INTEGER NOT NULL, source INTEGER NOT NULL, target INTEGER NOT NULL, kind TEXT NOT NULL,
+    file INTEGER NOT NULL, line INTEGER NOT NULL, sha256 TEXT NOT NULL,
+    PRIMARY KEY(tree, unit, source, target, file, line, kind)) STRICT, WITHOUT ROWID;
 CREATE TABLE definitions(piece INTEGER NOT NULL, function INTEGER NOT NULL, file INTEGER NOT NULL, first INTEGER NOT NULL,
     last INTEGER NOT NULL, flags TEXT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL) STRICT;
 CREATE INDEX definitions_of_piece ON definitions(piece);
 CREATE INDEX definitions_of_function ON definitions(function);
-CREATE TABLE gone(function INTEGER PRIMARY KEY, file INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL,
-    flags TEXT NOT NULL, name TEXT NOT NULL, sha256 TEXT NOT NULL) STRICT;
-CREATE TABLE lost(unit INTEGER NOT NULL, source INTEGER NOT NULL, target INTEGER NOT NULL, kind TEXT NOT NULL,
-    file INTEGER NOT NULL, line INTEGER NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY(unit, source, target, file, line, kind)) STRICT, WITHOUT ROWID;
 CREATE TABLE edges(piece INTEGER NOT NULL, source INTEGER NOT NULL, target INTEGER NOT NULL, kind TEXT NOT NULL,
     file INTEGER NOT NULL, line INTEGER NOT NULL, some INTEGER NOT NULL) STRICT;
 CREATE INDEX edges_of_piece ON edges(piece);
@@ -73,6 +84,32 @@ pub fn state(bytes: impl AsRef<[u8]>) -> String {
 
 pub struct Store {
     pub(super) conn: Connection,
+    /// The tree this one speaks for.
+    tree: i64,
+    /// How many readings of this tree hold each piece. Counted when it is first asked for.
+    counts: Option<Counts>,
+}
+
+/// By the number of the piece.
+type Counts = Vec<u32>;
+
+/// What came of one unit in one content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Reading {
+    pub unit: u32,
+    pub reader: String,
+    pub whole: bool,
+    /// The files it has read in their states, and what it told; both by number, sorted.
+    pub states: Vec<u32>,
+    pub pieces: Vec<u32>,
+}
+
+/// What a tree holds of one unit.
+pub(super) struct Held {
+    pub path: String,
+    pub reading: Reading,
+    /// The last whole one, when this one is not.
+    pub kept: Option<Reading>,
 }
 
 /// What one unit told, sorted into pieces.
@@ -84,16 +121,30 @@ struct Unit {
 }
 
 impl Store {
+    /// The store for a repository with one tree.
     pub fn open(path: &Path) -> Result<Self> {
+        Self::of_tree(path, "")
+    }
+
+    /// The part of a store that is on one tree.
+    pub fn of_tree(path: &Path, tree: &str) -> Result<Self> {
         Self::remove_if(path, |version| version != 0 && version != VERSION)?;
-        let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let mut conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        conn.busy_timeout(PATIENCE)?;
         // The facts can be read anew, so a lost last write costs time and nothing else.
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA cache_size=-65536; PRAGMA temp_store=MEMORY;")?;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA cache_size=-65536; PRAGMA temp_store=MEMORY;
+             PRAGMA journal_size_limit=67108864;",
+        )?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version == 0 {
-            conn.execute_batch(&format!("BEGIN; {TABLES} PRAGMA user_version = {VERSION}; COMMIT;"))?;
+            tx.execute_batch(&format!("{TABLES} PRAGMA user_version = {VERSION};"))?;
         }
-        Ok(Self { conn })
+        tx.execute("INSERT OR IGNORE INTO trees(path) VALUES (?1)", [tree])?;
+        let tree = tx.query_row("SELECT id FROM trees WHERE path = ?1", [tree], |row| row.get(0))?;
+        tx.commit()?;
+        Ok(Self { conn, tree, counts: None })
     }
 
     /// Deletes a store whose tables have such a version.
@@ -102,26 +153,38 @@ impl Store {
             return Ok(());
         }
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        conn.busy_timeout(PATIENCE)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         drop(conn);
         if wrong(version) {
-            for end in ["", "-wal", "-shm"] {
-                let part = std::path::PathBuf::from(format!("{}{end}", path.display()));
-                if part.exists() {
-                    std::fs::remove_file(&part).with_context(|| format!("deleting {}", part.display()))?;
-                }
-            }
+            remove(path)?;
         }
         Ok(())
     }
 
-    /// How many units the readers there are now have read; `is_now` says it of a unit and its reader.
-    pub(super) fn count(path: &Path, is_now: impl Fn(&str, &str) -> bool) -> Result<usize> {
-        let store = Self::open(path)?;
-        let mut find = store.conn.prepare("SELECT path, reader FROM units")?;
-        let units = find.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        let units: Vec<(String, String)> = units.collect::<Result<_, _>>()?;
-        Ok(units.iter().filter(|(unit, reader)| is_now(unit, reader)).count())
+    /// Whether nothing is known of this tree yet.
+    pub(super) fn is_empty(&self) -> Result<bool> {
+        Ok(!self.conn.prepare("SELECT 1 FROM holds WHERE tree = ?1")?.exists([self.tree])?)
+    }
+
+    /// Begins with what is known of another tree.
+    pub(super) fn begin_with(&mut self, other: &str) -> Result<()> {
+        self.counts = None;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (table, columns) in [
+            ("holds", "unit, reading, kept"),
+            ("gone", "function, file, first, last, flags, name, sha256"),
+            ("lost", "unit, source, target, kind, file, line, sha256"),
+        ] {
+            tx.execute(
+                &format!(
+                    "INSERT OR IGNORE INTO {table}(tree, {columns}) SELECT ?1, {columns} FROM {table}
+                     WHERE tree = (SELECT id FROM trees WHERE path = ?2)"
+                ),
+                params![self.tree, other],
+            )?;
+        }
+        Ok(tx.commit()?)
     }
 
     /// Takes in what a reader wrote: each unit's facts take the place of those it told before. Returns how many units.
@@ -135,67 +198,392 @@ impl Store {
         reader: impl Fn(&str) -> &'a str,
         lines: impl BufRead,
     ) -> Result<usize> {
-        let mut unit = Unit::default();
-        let mut count = 0;
-        let mut names = Names::default();
-        let mut tx = self.conn.transaction()?;
-        for line in lines.split(b'\n') {
-            let line = line?;
-            let line = String::from_utf8_lossy(&line);
-            let line = line.trim_end_matches('\r');
-            let fields: Vec<&str> = line.split('\t').collect();
-            let piece = match fields[..] {
-                ["F" | "P" | "U", id, file, ..] | ["E" | "R", id, _, _, file, ..] => (id, file),
-                ["N", _, file, ..] => ("", file),
-                ["O" | "I", id, ..] => (id, ""),
-                ["S", file, ..] => ("", file),
-                ["H", file, sha256] => {
-                    unit.reads.push((file.to_string(), sha256.to_string()));
-                    continue;
-                }
-                ["Z", path, state] => {
-                    std::mem::take(&mut unit).keep(&tx, &mut names, path, reader(path), state == "whole")?;
-                    count += 1;
-                    if count % 50 == 0 {
-                        tx.commit()?;
-                        tx = self.conn.transaction()?;
+        self.change(|tx, tree, counts| {
+            let mut unit = Unit::default();
+            let mut count = 0;
+            let mut names = Names::default();
+            for line in lines.split(b'\n') {
+                let line = line?;
+                let line = String::from_utf8_lossy(&line);
+                let line = line.trim_end_matches('\r');
+                let fields: Vec<&str> = line.split('\t').collect();
+                let piece = match fields[..] {
+                    ["F" | "P" | "U", id, file, ..] | ["E" | "R", id, _, _, file, ..] => (id, file),
+                    ["N", _, file, ..] => ("", file),
+                    ["O" | "I", id, ..] => (id, ""),
+                    ["S", file, ..] => ("", file),
+                    ["H", file, sha256] => {
+                        unit.reads.push((file.to_string(), sha256.to_string()));
+                        continue;
                     }
-                    continue;
-                }
-                _ => continue,
-            };
-            unit.pieces.entry((piece.0.to_string(), piece.1.to_string())).or_default().push(line.to_string());
-        }
-        tx.commit()?;
-        Ok(count)
+                    ["Z", path, state] => {
+                        let (unit, reader) = (std::mem::take(&mut unit), reader(path));
+                        let reading = unit.keep(tx, &mut names, path, reader, state == "whole")?;
+                        hold(tx, tree, counts, reading)?;
+                        count += 1;
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let piece = (piece.0.to_string(), piece.1.to_string());
+                unit.pieces.entry(piece).or_default().push(line.to_string());
+            }
+            Ok(count)
+        })
     }
 
-    /// Writes all facts into a new file.
-    pub fn copy(&self, to: &Path) -> Result<()> {
-        // What was written beside an earlier one would be taken for the new one's.
-        Self::remove_if(to, |_| true)?;
-        let part = to.with_extension("part");
-        if part.exists() {
-            std::fs::remove_file(&part)?;
-        }
-        self.conn.execute("VACUUM INTO ?1", [part.to_string_lossy()])?;
-        Ok(std::fs::rename(part, to)?)
+    /// Takes for each of these units, given with its reader, what is known of the content it has now, and returns whether
+    /// there was any. `state` says how a file is now; it is asked once for each.
+    pub(super) fn take_known(
+        &mut self,
+        units: &[(&str, &str)],
+        mut state: impl FnMut(&str) -> String,
+    ) -> Result<Vec<bool>> {
+        self.change(|tx, tree, counts| {
+            let mut now: HashMap<String, String> = HashMap::new();
+            let mut is_now: HashMap<u32, bool> = HashMap::new();
+            let mut taken = Vec::new();
+            for (unit, reader) in units {
+                // Of two with the same files the later one counts.
+                let known: Vec<(i64, Vec<u8>)> = tx
+                    .prepare_cached(
+                        "SELECT r.id, r.states FROM readings r JOIN units u ON u.id = r.unit
+                         WHERE u.path = ?1 AND r.reader = ?2 ORDER BY r.id DESC",
+                    )?
+                    .query_map([unit, reader], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<_, _>>()?;
+                let mut found = None;
+                for (reading, states) in known {
+                    let mut fits = true;
+                    for id in numbers(&states) {
+                        let is_same = match is_now.get(&id) {
+                            Some(known) => *known,
+                            None => {
+                                let (file, then): (String, String) = tx
+                                    .prepare_cached(
+                                        "SELECT f.path, s.sha256 FROM states s JOIN files f ON f.id = s.file WHERE s.id = ?1",
+                                    )?
+                                    .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                                let is_same = *now.entry(file).or_insert_with_key(|file| state(file)) == then;
+                                is_now.insert(id, is_same);
+                                is_same
+                            }
+                        };
+                        if !is_same {
+                            fits = false;
+                            break;
+                        }
+                    }
+                    if fits {
+                        found = Some(reading);
+                        break;
+                    }
+                }
+                if let Some(reading) = found {
+                    hold(tx, tree, counts, reading)?;
+                }
+                taken.push(found.is_some());
+            }
+            Ok(taken)
+        })
     }
 
     /// A source that is gone takes with it what only it told.
     pub fn forget(&mut self, unit: &str) -> Result<()> {
-        let tx = self.conn.transaction()?;
-        // As whole it keeps nothing of what was before.
-        Unit::default().keep(&tx, &mut Names::default(), unit, "", true)?;
-        tx.execute("DELETE FROM lost WHERE unit = (SELECT id FROM units WHERE path = ?1)", [unit])?;
-        tx.execute("DELETE FROM units WHERE path = ?1", [unit])?;
-        Ok(tx.commit()?)
+        self.change(|tx, tree, counts| {
+            let unit: Option<i64> = tx
+                .prepare_cached("SELECT id FROM units WHERE path = ?1")?
+                .query_row([unit], |row| row.get(0))
+                .optional()?;
+            let Some(unit) = unit else { return Ok(()) };
+            let Some((last, kept)) = held(tx, tree, unit)? else { return Ok(()) };
+            tx.execute("DELETE FROM holds WHERE tree = ?1 AND unit = ?2", [tree, unit])?;
+            let last = [Some(last), kept].into_iter().flatten().collect::<Vec<_>>();
+            let before = count(tx, counts, &last, &[])?;
+            let none = Reading {
+                unit: unit as u32,
+                reader: String::new(),
+                whole: true,
+                states: vec![],
+                pieces: vec![],
+            };
+            lose(tx, tree, counts, &none, &before)?;
+            tx.execute("DELETE FROM lost WHERE tree = ?1 AND unit = ?2", [tree, unit])?;
+            Ok(())
+        })
     }
+
+    /// Does all of it or nothing.
+    fn change<T>(&mut self, does: impl FnOnce(&Transaction, i64, &mut Counts) -> Result<T>) -> Result<T> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // They hold again only when all of it was done.
+        let mut counts = match self.counts.take() {
+            Some(counts) => counts,
+            None => {
+                let mut counts = Counts::new();
+                let mut find = tx.prepare(
+                    "SELECT r.pieces FROM holds h JOIN readings r ON r.id = h.reading WHERE h.tree = ?1
+                     UNION ALL SELECT r.pieces FROM holds h JOIN readings r ON r.id = h.kept WHERE h.tree = ?1",
+                )?;
+                let mut rows = find.query([self.tree])?;
+                while let Some(row) = rows.next()? {
+                    for piece in numbers(row.get_ref(0)?.as_blob()?) {
+                        *of(&mut counts, piece) += 1;
+                    }
+                }
+                counts
+            }
+        };
+        let done = does(&tx, self.tree, &mut counts)?;
+        tx.commit()?;
+        self.counts = Some(counts);
+        Ok(done)
+    }
+
+    /// All that this tree holds, by the number of the unit.
+    pub(super) fn held(&self) -> Result<Vec<Held>> {
+        let mut find = self.conn.prepare(
+            "SELECT u.path, r.unit, r.reader, r.whole, r.states, r.pieces, k.unit, k.reader, k.whole, k.states, k.pieces
+             FROM holds h JOIN units u ON u.id = h.unit JOIN readings r ON r.id = h.reading
+             LEFT JOIN readings k ON k.id = h.kept WHERE h.tree = ?1 ORDER BY h.unit",
+        )?;
+        let mut rows = find.query([self.tree])?;
+        let mut all = Vec::new();
+        while let Some(row) = rows.next()? {
+            let kept = row.get::<_, Option<u32>>(6)?.map(|_| Reading::of(row, 6)).transpose()?;
+            all.push(Held { path: row.get(0)?, reading: Reading::of(row, 1)?, kept });
+        }
+        Ok(all)
+    }
+
+    pub(super) fn tree(&self) -> i64 {
+        self.tree
+    }
+
+    /// Lets go of the trees that are not there any more, and of what no tree has held for long. Returns those trees.
+    pub(super) fn tidy(path: &Path, is_there: impl Fn(&str) -> bool) -> Result<Vec<String>> {
+        let mut conn = Connection::open(path)?;
+        conn.busy_timeout(PATIENCE)?;
+        conn.execute_batch("PRAGMA synchronous=OFF; PRAGMA cache_size=-65536; PRAGMA temp_store=MEMORY;")?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let trees: Vec<(i64, String)> = tx
+            .prepare("SELECT id, path FROM trees WHERE path <> ''")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let gone: Vec<(i64, String)> = trees.into_iter().filter(|(_, path)| !is_there(path)).collect();
+        for (tree, _) in &gone {
+            tx.execute(
+                "UPDATE readings SET let_go = ?2 WHERE id IN (SELECT reading FROM holds WHERE tree = ?1
+                 UNION SELECT kept FROM holds WHERE tree = ?1)",
+                [*tree, now()],
+            )?;
+            for table in ["holds", "gone", "lost"] {
+                tx.execute(&format!("DELETE FROM {table} WHERE tree = ?1"), [tree])?;
+            }
+            tx.execute("DELETE FROM trees WHERE id = ?1", [tree])?;
+        }
+        let left = tx.execute(
+            "DELETE FROM readings WHERE let_go < ?1 AND id NOT IN (SELECT reading FROM holds)
+             AND id NOT IN (SELECT kept FROM holds WHERE kept IS NOT NULL)",
+            [now() - KEPT.as_secs() as i64],
+        )?;
+        if left > 0 {
+            sweep(&tx)?;
+        }
+        tx.commit()?;
+        Ok(gone.into_iter().map(|(_, path)| path).collect())
+    }
+}
+
+/// Deletes a store with the files beside it.
+pub(super) fn remove(path: &Path) -> Result<()> {
+    for end in ["", "-wal", "-shm"] {
+        let part = std::path::PathBuf::from(format!("{}{end}", path.display()));
+        if part.exists() {
+            std::fs::remove_file(&part).with_context(|| format!("deleting {}", part.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Seconds since 1970.
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64)
+}
+
+/// Deletes what no reading tells any more.
+fn sweep(tx: &Transaction) -> Result<()> {
+    let (mut told, mut read) = (Counts::new(), Counts::new());
+    let mut find = tx.prepare("SELECT pieces, states FROM readings")?;
+    let mut rows = find.query([])?;
+    while let Some(row) = rows.next()? {
+        numbers(row.get_ref(0)?.as_blob()?).for_each(|piece| *of(&mut told, piece) += 1);
+        numbers(row.get_ref(1)?.as_blob()?).for_each(|state| *of(&mut read, state) += 1);
+    }
+    for (table, counts) in [("pieces", &told), ("states", &read)] {
+        let all: Vec<u32> = tx
+            .prepare(&format!("SELECT id FROM {table}"))?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        for id in all.into_iter().filter(|id| counts.get(*id as usize).is_none_or(|count| *count == 0)) {
+            if table == "pieces" {
+                for table in FACTS {
+                    tx.prepare_cached(&format!("DELETE FROM {table} WHERE piece = ?1"))?.execute([id])?;
+                }
+            }
+            tx.prepare_cached(&format!("DELETE FROM {table} WHERE id = ?1"))?.execute([id])?;
+        }
+    }
+    Ok(tx.execute_batch(
+        "DELETE FROM functions WHERE id NOT IN (SELECT function FROM definitions UNION SELECT source FROM edges
+         UNION SELECT target FROM edges UNION SELECT source FROM unsettled UNION SELECT function FROM overrides
+         UNION SELECT base FROM overrides UNION SELECT function FROM addresses UNION SELECT thing FROM things
+         UNION SELECT source FROM uses UNION SELECT thing FROM uses UNION SELECT function FROM gone
+         UNION SELECT source FROM lost UNION SELECT target FROM lost);",
+    )?)
+}
+
+/// Numbers in rising order as bytes: of each how much it is more than the one before, seven bits in a byte.
+fn bytes(numbers: &[u32]) -> Vec<u8> {
+    let (mut out, mut last) = (Vec::with_capacity(numbers.len() * 2), 0);
+    for number in numbers {
+        let mut more = number - last;
+        last = *number;
+        while more >= 0x80 {
+            out.push(more as u8 | 0x80);
+            more >>= 7;
+        }
+        out.push(more as u8);
+    }
+    out
+}
+
+fn numbers(bytes: &[u8]) -> impl Iterator<Item = u32> {
+    let (mut bytes, mut last) = (bytes.iter(), 0_u32);
+    std::iter::from_fn(move || {
+        let (mut more, mut shift) = (0, 0);
+        loop {
+            let byte = *bytes.next()?;
+            more |= u32::from(byte & 0x7f) << shift;
+            if byte < 0x80 {
+                break;
+            }
+            shift += 7;
+        }
+        last += more;
+        Some(last)
+    })
+}
+
+fn of(counts: &mut Counts, id: u32) -> &mut u32 {
+    let id = id as usize;
+    if counts.len() <= id {
+        counts.resize(id + 1 + id / 8, 0);
+    }
+    &mut counts[id]
+}
+
+impl Reading {
+    /// The one whose columns begin here.
+    fn of(row: &rusqlite::Row, at: usize) -> rusqlite::Result<Self> {
+        Ok(Self {
+            unit: row.get(at)?,
+            reader: row.get(at + 1)?,
+            whole: row.get(at + 2)?,
+            states: numbers(row.get_ref(at + 3)?.as_blob()?).collect(),
+            pieces: numbers(row.get_ref(at + 4)?.as_blob()?).collect(),
+        })
+    }
+
+    fn find(tx: &Transaction, id: i64) -> Result<Self> {
+        let find = "SELECT unit, reader, whole, states, pieces FROM readings WHERE id = ?1";
+        Ok(tx.prepare_cached(find)?.query_row([id], |row| Self::of(row, 0))?)
+    }
+
+    /// The files it has read, each with its state.
+    fn files(&self, tx: &Transaction) -> Result<HashMap<i64, String>> {
+        let mut find = tx.prepare_cached("SELECT file, sha256 FROM states WHERE id = ?1")?;
+        let files = self.states.iter().map(|id| find.query_row([id], |row| Ok((row.get(0)?, row.get(1)?))));
+        Ok(files.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+/// What a tree holds of a unit: the reading, and the last whole one.
+fn held(tx: &Transaction, tree: i64, unit: i64) -> Result<Option<(i64, Option<i64>)>> {
+    Ok(tx
+        .prepare_cached("SELECT reading, kept FROM holds WHERE tree = ?1 AND unit = ?2")?
+        .query_row([tree, unit], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?)
+}
+
+/// A piece that the tree doesn't hold any more, with its file as it was read.
+struct Left {
+    piece: u32,
+    file: i64,
+    sha256: String,
+}
+
+/// Counts these readings out and those in, and returns what the tree holds no more with them, of the pieces of a file.
+fn count(tx: &Transaction, counts: &mut Counts, out: &[i64], into: &[i64]) -> Result<Vec<Left>> {
+    for id in into {
+        Reading::find(tx, *id)?.pieces.iter().for_each(|piece| *of(counts, *piece) += 1);
+    }
+    let out = out.iter().map(|id| Reading::find(tx, *id)).collect::<Result<Vec<_>>>()?;
+    out.iter().flat_map(|reading| &reading.pieces).for_each(|piece| *of(counts, *piece) -= 1);
+    let mut left = Vec::new();
+    for reading in &out {
+        let mut files = None;
+        for piece in reading.pieces.iter().filter(|piece| counts[**piece as usize] == 0) {
+            let file: Option<i64> = tx
+                .prepare_cached("SELECT file FROM pieces WHERE id = ?1")?
+                .query_row([piece], |row| row.get(0))?;
+            let files = match &files {
+                Some(files) => files,
+                None => files.insert(reading.files(tx)?),
+            };
+            if let Some((file, sha256)) = file.and_then(|file| Some((file, files.get(&file)?))) {
+                left.push(Left { piece: *piece, file, sha256: sha256.clone() });
+            }
+        }
+    }
+    Ok(left)
+}
+
+/// From now on this reading holds for its unit in this tree.
+fn hold(tx: &Transaction, tree: i64, counts: &mut Counts, id: i64) -> Result<()> {
+    let reading = Reading::find(tx, id)?;
+    let last = held(tx, tree, i64::from(reading.unit))?;
+    if last.is_some_and(|(last, _)| last == id) {
+        return Ok(());
+    }
+    let before = last.map(|(last, _)| Reading::find(tx, last)).transpose()?;
+    let kept = match (&before, last) {
+        _ if reading.whole => None,
+        (Some(before), Some((last, _))) if before.whole => Some(last),
+        (_, last) => last.and_then(|(_, kept)| kept),
+    };
+    tx.prepare_cached("INSERT OR REPLACE INTO holds(tree, unit, reading, kept) VALUES (?1, ?2, ?3, ?4)")?
+        .execute(params![tree, reading.unit, id, kept])?;
+    let out: Vec<i64> = last.into_iter().flat_map(|(last, kept)| [Some(last), kept]).flatten().collect();
+    let into: Vec<i64> = [Some(id), kept].into_iter().flatten().collect();
+    for id in &out {
+        tx.prepare_cached("UPDATE readings SET let_go = ?2 WHERE id = ?1")?.execute([*id, now()])?;
+    }
+    let left = count(tx, counts, &out, &into)?;
+    if before.is_some_and(|before| before.reader != reading.reader) {
+        // Another reader, or other commands: what is told no more was wrong, or is not compiled now.
+        tx.prepare_cached("DELETE FROM lost WHERE tree = ?1 AND unit = ?2")?
+            .execute(params![tree, reading.unit])?;
+    } else if reading.whole {
+        lose(tx, tree, counts, &reading, &left)?;
+    }
+    Ok(())
 }
 
 /// Numbers of names already seen in this run.
 #[derive(Default)]
 struct Names {
+    units: HashMap<String, i64>,
     functions: HashMap<String, i64>,
     files: HashMap<String, i64>,
 }
@@ -233,49 +621,25 @@ fn number(
 }
 
 impl Unit {
-    fn keep(self, tx: &Transaction, names: &mut Names, path: &str, reader: &str, whole: bool) -> Result<()> {
-        let last: Option<(bool, String)> = tx
-            .prepare_cached("SELECT whole, reader FROM units WHERE path = ?1")?
-            .query_row([path], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()?;
-        let unit: i64 = tx
-            .prepare_cached("INSERT INTO units(path, whole, reader) VALUES (?1, ?2, ?3) ON CONFLICT(path) DO UPDATE SET whole = ?2, reader = ?3 RETURNING id")?
-            .query_row(params![path, whole, reader], |row| row.get(0))?;
-        let mut before: Vec<i64> = tx
-            .prepare_cached(
-                "SELECT piece FROM holds WHERE unit = ?1 UNION SELECT piece FROM kept_holds WHERE unit = ?1",
-            )?
-            .query_map([unit], |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
-        // The pieces with their files as this unit has read them.
-        let then: Vec<(i64, i64, String)> = tx
-            .prepare_cached(
-                "SELECT h.piece, p.file, r.sha256 FROM holds h JOIN pieces p ON p.id = h.piece
-                 JOIN reads r ON r.unit = ?1 AND r.file = p.file WHERE h.unit = ?1
-                 UNION SELECT h.piece, p.file, r.sha256 FROM kept_holds h JOIN pieces p ON p.id = h.piece
-                 JOIN kept_reads r ON r.unit = ?1 AND r.file = p.file WHERE h.unit = ?1",
-            )?
-            .query_map([unit], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-            .collect::<Result<_, _>>()?;
-        let keeps_last = !whole && last.as_ref().is_some_and(|(was_whole, _)| *was_whole);
-        for (table, last) in [("holds", "kept_holds"), ("reads", "kept_reads")] {
-            if whole || keeps_last {
-                tx.prepare_cached(&format!("DELETE FROM {last} WHERE unit = ?1"))?.execute([unit])?;
-            }
-            if keeps_last {
-                tx.prepare_cached(&format!("INSERT INTO {last} SELECT * FROM {table} WHERE unit = ?1"))?
-                    .execute([unit])?;
-            }
-        }
-        tx.prepare_cached("DELETE FROM holds WHERE unit = ?1")?.execute([unit])?;
-        tx.prepare_cached("DELETE FROM reads WHERE unit = ?1")?.execute([unit])?;
+    /// Writes down what came of this unit, and returns the number of the reading.
+    fn keep(self, tx: &Transaction, names: &mut Names, path: &str, reader: &str, whole: bool) -> Result<i64> {
+        let unit = number(tx, &mut names.units, "units", "path", path)? as u32;
+        let mut states = Vec::new();
         for (file, sha256) in &self.reads {
             let file = names.file(tx, file)?;
-            tx.prepare_cached("INSERT OR IGNORE INTO reads(unit, file, sha256) VALUES (?1, ?2, ?3)")?
-                .execute(params![unit, file, sha256])?;
+            let known: Option<u32> = tx
+                .prepare_cached("SELECT id FROM states WHERE file = ?1 AND sha256 = ?2")?
+                .query_row(params![file, sha256], |row| row.get(0))
+                .optional()?;
+            states.push(match known {
+                Some(known) => known,
+                None => tx
+                    .prepare_cached("INSERT INTO states(file, sha256) VALUES (?1, ?2)")?
+                    .insert(params![file, sha256])? as u32,
+            });
         }
-        for ((_, file), lines) in &self.pieces {
-            let mut lines = lines.clone();
+        let mut pieces = Vec::new();
+        for ((_, file), mut lines) in self.pieces {
             lines.sort_unstable();
             let mut hash = Sha256::new();
             for line in &lines {
@@ -283,46 +647,43 @@ impl Unit {
                 hash.update(b"\n");
             }
             let hash = hash.finalize();
-            let known: Option<i64> = tx
+            let known: Option<u32> = tx
                 .prepare_cached("SELECT id FROM pieces WHERE hash = ?1")?
                 .query_row([hash.as_slice()], |row| row.get(0))
                 .optional()?;
-            let piece = match known {
+            pieces.push(match known {
                 Some(piece) => piece,
                 None => {
-                    let file = (!file.is_empty()).then(|| names.file(tx, file)).transpose()?;
+                    let file = (!file.is_empty()).then(|| names.file(tx, &file)).transpose()?;
                     let piece = tx
                         .prepare_cached("INSERT INTO pieces(hash, file) VALUES (?1, ?2)")?
                         .insert(params![hash.as_slice(), file])?;
                     for line in &lines {
                         write(tx, names, piece, line)?;
                     }
-                    piece
+                    piece as u32
                 }
-            };
-            tx.prepare_cached("INSERT INTO holds(unit, piece) VALUES (?1, ?2)")?.execute([unit, piece])?;
+            });
         }
-        before.retain(|piece| {
-            let held = tx
-                .prepare_cached(
-                    "SELECT 1 FROM holds WHERE piece = ?1 UNION ALL SELECT 1 FROM kept_holds WHERE piece = ?1",
-                )
-                .and_then(|mut find| find.exists([piece]));
-            !matches!(held, Ok(true))
-        });
-        if last.is_some_and(|(_, last)| last != reader) && !self.reads.is_empty() {
-            // Another reader, or other commands: what is told no more was wrong, or is not compiled now.
-            tx.prepare_cached("DELETE FROM lost WHERE unit = ?1")?.execute([unit])?;
-        } else if whole {
-            self.lose(tx, unit, &before, &then)?;
+        for all in [&mut states, &mut pieces] {
+            all.sort_unstable();
+            all.dedup();
         }
-        for piece in before {
-            for table in FACTS {
-                tx.prepare_cached(&format!("DELETE FROM {table} WHERE piece = ?1"))?.execute([piece])?;
-            }
-            tx.prepare_cached("DELETE FROM pieces WHERE id = ?1")?.execute([piece])?;
+        let (states, pieces) = (bytes(&states), bytes(&pieces));
+        let known: Option<i64> = tx
+            .prepare_cached(
+                "SELECT id FROM readings WHERE unit = ?1 AND reader = ?2 AND whole = ?3 AND states = ?4 AND pieces = ?5",
+            )?
+            .query_row(params![unit, reader, whole, states, pieces], |row| row.get(0))
+            .optional()?;
+        if let Some(known) = known {
+            return Ok(known);
         }
-        Ok(())
+        Ok(tx
+            .prepare_cached(
+                "INSERT INTO readings(unit, reader, whole, states, pieces, let_go) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?
+            .insert(params![unit, reader, whole, states, pieces, now()])?)
     }
 }
 
@@ -331,105 +692,100 @@ fn bare(key: &str) -> &str {
     key.split("@@").next().unwrap_or_default()
 }
 
-impl Unit {
-    /// Writes down what goes with these pieces, which nobody holds any more. `then` are the files of the pieces, as they
-    /// were read.
-    fn lose(&self, tx: &Transaction, unit: i64, pieces: &[i64], then: &[(i64, i64, String)]) -> Result<()> {
-        // Calls whose text has changed since are not lost, and neither are those that are told again.
-        let mut told: HashSet<(&str, &str, &str, &str)> = HashSet::new();
-        for line in self.pieces.values().flatten() {
-            if let ["E", from, to, _, file, at, _] = line.split('\t').collect::<Vec<_>>()[..] {
-                told.insert((bare(from), bare(to), file, at));
-            }
-        }
-        tx.prepare_cached(
-            "DELETE FROM lost WHERE unit = ?1 AND NOT EXISTS
-             (SELECT 1 FROM reads r WHERE r.unit = ?1 AND r.file = lost.file AND r.sha256 = lost.sha256)",
+/// Writes down what goes with the pieces that a tree holds no more, now that `reading` holds for their unit.
+fn lose(tx: &Transaction, tree: i64, counts: &Counts, reading: &Reading, left: &[Left]) -> Result<()> {
+    type Call = (i64, i64, String, i64, i64, String, String);
+    let as_call = |row: &rusqlite::Row| -> rusqlite::Result<Call> {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?))
+    };
+    let known: Vec<(Call, String)> = tx
+        .prepare_cached(
+            "SELECT l.source, l.target, l.kind, l.file, l.line, s.key, t.key, l.sha256 FROM lost l
+             JOIN functions s ON s.id = l.source JOIN functions t ON t.id = l.target
+             WHERE l.tree = ?1 AND l.unit = ?2",
         )?
-        .execute([unit])?;
-        type Call = (i64, i64, String, i64, i64, String, String, String);
-        let as_call = |row: &rusqlite::Row| -> rusqlite::Result<Call> {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-                row.get(5)?,
-                row.get(6)?,
-                row.get(7)?,
-            ))
-        };
-        let is_told = |(_, _, _, _, line, from, to, file): &Call| {
-            told.contains(&(bare(from), bare(to), file.as_str(), line.to_string().as_str()))
-        };
-        let known: Vec<Call> = tx
-            .prepare_cached(
-                "SELECT l.source, l.target, l.kind, l.file, l.line, s.key, t.key, f.path FROM lost l
-                 JOIN functions s ON s.id = l.source JOIN functions t ON t.id = l.target JOIN files f ON f.id = l.file
-                 WHERE l.unit = ?1",
-            )?
-            .query_map([unit], as_call)?
-            .collect::<Result<_, _>>()?;
-        for (source, target, _, file, line, ..) in known.iter().filter(|call| is_told(call)) {
-            tx.prepare_cached(
-                "DELETE FROM lost WHERE unit = ?1 AND source = ?2 AND target = ?3 AND file = ?4 AND line = ?5",
-            )?
-            .execute([unit, *source, *target, *file, *line])?;
-        }
-        let pieces: HashSet<i64> = pieces.iter().copied().collect();
-        for (piece, file, sha256) in then.iter().filter(|(piece, ..)| pieces.contains(piece)) {
-            let is_same = tx
-                .prepare_cached("SELECT 1 FROM reads WHERE unit = ?1 AND file = ?2 AND sha256 = ?3")?
-                .exists(params![unit, file, sha256])?;
-            if is_same {
-                let calls: Vec<Call> = tx
-                    .prepare_cached(
-                        "SELECT e.source, e.target, e.kind, e.file, e.line, s.key, t.key, f.path FROM edges e
-                         JOIN functions s ON s.id = e.source JOIN functions t ON t.id = e.target
-                         JOIN files f ON f.id = e.file WHERE e.piece = ?1",
-                    )?
-                    .query_map([piece], as_call)?
-                    .collect::<Result<_, _>>()?;
-                for call in calls.iter().filter(|call| !is_told(call)) {
-                    let (source, target, kind, file, line, ..) = call;
-                    tx.prepare_cached("INSERT OR REPLACE INTO lost VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?
-                        .execute(params![unit, source, target, kind, file, line, sha256])?;
-                }
-                // What is written in it is still there.
-                continue;
-            }
-            let written: Vec<(i64, String)> = tx
-                .prepare_cached(
-                    "SELECT d.function, f.key FROM definitions d JOIN functions f ON f.id = d.function
-                     WHERE d.piece = ?1 AND instr(d.flags, 'd') AND NOT instr(d.flags, 'l') AND NOT instr(d.flags, 'i')",
-                )?
-                .query_map([piece], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<Result<_, _>>()?;
-            for (function, key) in written {
-                // Under any place of its declaration: `A` is the sign behind `@`.
-                let still = tx
-                    .prepare_cached(
-                        "SELECT 1 FROM functions f JOIN definitions d ON d.function = f.id AND d.piece <> ?1
-                         WHERE (f.key = ?2 OR f.key >= ?3 AND f.key < ?4) AND instr(d.flags, 'd')",
-                    )?
-                    .exists(params![
-                        piece,
-                        bare(&key),
-                        format!("{}@@", bare(&key)),
-                        format!("{}@A", bare(&key))
-                    ])?;
-                if !still {
-                    tx.prepare_cached(
-                        "INSERT OR REPLACE INTO gone SELECT function, file, first, last, flags, name, ?2 FROM definitions
-                         WHERE piece = ?1 AND function = ?3",
-                    )?
-                    .execute(params![piece, sha256, function])?;
-                }
-            }
-        }
-        Ok(())
+        .query_map(params![tree, reading.unit], |row| Ok((as_call(row)?, row.get(7)?)))?
+        .collect::<Result<_, _>>()?;
+    if known.is_empty() && left.is_empty() {
+        return Ok(());
     }
+    let read = reading.files(tx)?;
+    let is_same = |file: i64, sha256: &str| read.get(&file).is_some_and(|now| now == sha256);
+    let pieces_of = "SELECT e.source, e.target, e.kind, e.file, e.line, s.key, t.key FROM edges e
+                     JOIN functions s ON s.id = e.source JOIN functions t ON t.id = e.target WHERE e.piece = ?1";
+    // Calls whose text has changed since are not lost, and neither are those that are told again. Only those files count
+    // that are the same.
+    let mut files: HashSet<i64> =
+        known.iter().filter(|(call, state)| is_same(call.3, state)).map(|(call, _)| call.3).collect();
+    files.extend(left.iter().filter(|one| is_same(one.file, &one.sha256)).map(|one| one.file));
+    let mut told: HashSet<(String, String, i64, i64)> = HashSet::new();
+    if !files.is_empty() {
+        let mut file_of = tx.prepare_cached("SELECT file FROM pieces WHERE id = ?1")?;
+        for piece in &reading.pieces {
+            let file: Option<i64> = file_of.query_row([piece], |row| row.get(0))?;
+            if file.is_some_and(|file| files.contains(&file)) {
+                let mut find = tx.prepare_cached(pieces_of)?;
+                for call in find.query_map([piece], as_call)? {
+                    let (_, _, _, file, line, from, to) = call?;
+                    told.insert((bare(&from).to_string(), bare(&to).to_string(), file, line));
+                }
+            }
+        }
+    }
+    let is_told = |(_, _, _, file, line, from, to): &Call| {
+        told.contains(&(bare(from).to_string(), bare(to).to_string(), *file, *line))
+    };
+    for (call, state) in &known {
+        if !is_same(call.3, state) || is_told(call) {
+            let (source, target, kind, file, line, ..) = call;
+            tx.prepare_cached(
+                "DELETE FROM lost WHERE tree = ?1 AND unit = ?2 AND source = ?3 AND target = ?4 AND kind = ?5
+                 AND file = ?6 AND line = ?7",
+            )?
+            .execute(params![tree, reading.unit, source, target, kind, file, line])?;
+        }
+    }
+    for Left { piece, file, sha256 } in left {
+        if is_same(*file, sha256) {
+            let calls: Vec<Call> =
+                tx.prepare_cached(pieces_of)?.query_map([piece], as_call)?.collect::<Result<_, _>>()?;
+            for call in calls.iter().filter(|call| !is_told(call)) {
+                let (source, target, kind, file, line, ..) = call;
+                tx.prepare_cached("INSERT OR REPLACE INTO lost VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?
+                    .execute(params![tree, reading.unit, source, target, kind, file, line, sha256])?;
+            }
+            // What is written in it is still there.
+            continue;
+        }
+        let written: Vec<(i64, String)> = tx
+            .prepare_cached(
+                "SELECT d.function, f.key FROM definitions d JOIN functions f ON f.id = d.function
+                 WHERE d.piece = ?1 AND instr(d.flags, 'd') AND NOT instr(d.flags, 'l') AND NOT instr(d.flags, 'i')",
+            )?
+            .query_map([piece], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        for (function, key) in written {
+            // Under any place of its declaration: `A` is the sign behind `@`.
+            let mut find = tx.prepare_cached(
+                "SELECT d.piece FROM functions f JOIN definitions d ON d.function = f.id
+                 WHERE (f.key = ?1 OR f.key >= ?2 AND f.key < ?3) AND instr(d.flags, 'd')",
+            )?;
+            let bare = bare(&key);
+            let mut others = find.query(params![bare, format!("{bare}@@"), format!("{bare}@A")])?;
+            let mut still = false;
+            while let Some(row) = others.next()? {
+                still |= counts.get(row.get::<_, usize>(0)?).is_some_and(|count| *count > 0);
+            }
+            if !still {
+                tx.prepare_cached(
+                    "INSERT OR REPLACE INTO gone SELECT ?4, function, file, first, last, flags, name, ?2 FROM definitions
+                     WHERE piece = ?1 AND function = ?3",
+                )?
+                .execute(params![piece, sha256, function, tree])?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// One line of a reader as a row.

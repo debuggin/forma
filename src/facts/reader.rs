@@ -7,7 +7,7 @@ use super::places::{Claim, Ours, Place, Places, Reading, tie};
 use super::store::Store;
 use super::{Failed, Shared, Unread};
 use anyhow::{Context, Result, anyhow};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -73,12 +73,38 @@ impl Readers {
                 }
             }
             new.extend(orders.try_iter().flatten());
-            for unit in new {
-                if unit.is_gone {
-                    match store.forget(&unit.unit) {
-                        Ok(()) => read.push(unit),
-                        Err(error) => failed(shared, &[&unit], &error),
-                    }
+            let before = read.len();
+            // What another tree has read stands in the store now, unless it could not be read.
+            let mut at = 0;
+            while at < elsewhere.len() {
+                if elsewhere[at].1.has_ended() {
+                    new.push(elsewhere.swap_remove(at).0);
+                } else {
+                    at += 1;
+                }
+            }
+            let (gone, new): (Order, Order) = new.into_iter().partition(|unit| unit.is_gone);
+            for unit in gone {
+                match store.forget(&unit.unit) {
+                    Ok(()) => read.push(unit),
+                    Err(error) => failed(shared, &[&unit], &error),
+                }
+            }
+            let asked: Vec<(&str, &str)> =
+                new.iter().map(|unit| (unit.unit.as_str(), unit.reader.as_str())).collect();
+            let known = if new.is_empty() {
+                Ok(Vec::new())
+            } else {
+                let mut files = shared.files.lock().unwrap_or_else(|broken| broken.into_inner());
+                store.take_known(&asked, |file| files.state_now(&shared.root, &self.built, file))
+            };
+            let known = known.unwrap_or_else(|error| {
+                tracing::error!("what is known was not found: {error:#}");
+                vec![false; new.len()]
+            });
+            for (unit, is_known) in new.into_iter().zip(known) {
+                if is_known {
+                    read.push(unit);
                     continue;
                 }
                 match self.places.claim(&unit) {
@@ -115,19 +141,6 @@ impl Readers {
                     _ => done.push(running.swap_remove(at)),
                 }
             }
-            let before = read.len();
-            elsewhere.retain(|(unit, reading)| {
-                let taken = match reading.told() {
-                    None => return true,
-                    Some(Ok(lines)) => store.take_from(|_| &unit.reader, lines.as_slice()).map(|_| ()),
-                    Some(Err(why)) => Err(anyhow!("{why}")),
-                };
-                match taken {
-                    Ok(()) => read.push(unit.clone()),
-                    Err(error) => failed(shared, &[unit], &error),
-                }
-                false
-            });
             let is_working = !(running.is_empty() && open.is_empty() && elsewhere.is_empty());
             if done.is_empty() && read.len() == before && is_working {
                 // Programs, places and what others read cannot be waited for together.
@@ -200,10 +213,10 @@ impl Running {
             Err(error) if ended.success() => return Err(error.into()),
             read => read.unwrap_or_default(),
         };
-        let mut each = by_unit(&lines);
+        let told = told(&lines);
         let mut unread = Vec::new();
         for one in std::mem::take(&mut self.units) {
-            if each.contains_key(one.unit.unit.as_str()) {
+            if told.contains(one.unit.unit.as_str()) {
                 self.units.push(one);
                 continue;
             }
@@ -229,13 +242,6 @@ impl Running {
             self.units.extend(unread.into_iter().map(|(one, _)| one));
             return Err(error);
         }
-        for (one, ours) in self.units.iter().filter_map(|one| Some((one, one.ours.as_ref()?))) {
-            ours.tell(|| {
-                each.remove(one.unit.unit.as_str())
-                    .map(<[u8]>::to_vec)
-                    .ok_or_else(|| "nothing was told of it".into())
-            });
-        }
         if unread.is_empty() {
             std::fs::remove_file(&self.out)?;
             std::fs::remove_file(self.out.with_extension("list"))?;
@@ -245,30 +251,18 @@ impl Running {
     }
 }
 
-/// What a reader wrote, for each unit: its last line names it.
-fn by_unit(lines: &[u8]) -> HashMap<&str, &[u8]> {
-    let (mut found, mut from, mut at) = (HashMap::new(), 0, 0);
-    for line in lines.split_inclusive(|byte| *byte == b'\n') {
-        at += line.len();
-        if let Some(unit) =
-            line.strip_prefix(b"Z\t").and_then(|rest| rest.split(|byte| *byte == b'\t').next())
-        {
-            found.insert(std::str::from_utf8(unit).unwrap_or_default(), &lines[from..at]);
-            from = at;
-        }
-    }
-    found
+/// The units a reader has told of: the last line of each names it.
+fn told(lines: &[u8]) -> HashSet<&str> {
+    let ends = lines.split(|byte| *byte == b'\n').filter_map(|line| line.strip_prefix(b"Z\t"));
+    ends.filter_map(|rest| std::str::from_utf8(rest.split(|byte| *byte == b'\t').next()?).ok()).collect()
 }
 
 fn lock(shared: &Shared) -> MutexGuard<'_, Unread> {
     shared.unread.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
-/// Nothing came of a reading, for this tree and for all that wait for it.
+/// Nothing came of a reading.
 fn give_up(shared: &Shared, units: &[Open], error: &anyhow::Error) {
-    for ours in units.iter().filter_map(|one| one.ours.as_ref()) {
-        ours.tell(|| Err(format!("{error:#}")));
-    }
     failed(shared, &units.iter().map(|one| &one.unit).collect::<Vec<_>>(), error);
 }
 

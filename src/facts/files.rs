@@ -253,6 +253,17 @@ impl Files {
         self.now.get(file).map(|stamp| stamp.sha256.as_str())
     }
 
+    /// The same for any file, also one that this tree has not read yet; empty when it is not there.
+    pub fn state_now(&mut self, root: &Path, built: &Path, file: &str) -> String {
+        if let Some(stamp) = self.now.get(file) {
+            return stamp.sha256.clone();
+        }
+        let is_made = built != root && self.made.is(built, file);
+        let read = std::fs::read(root.join(file));
+        read.or_else(|error| if is_made { std::fs::read(built.join(file)) } else { Err(error) })
+            .map_or_else(|_| String::new(), store::state)
+    }
+
     /// The units that have to be read anew. One unit of each changed file goes first: the file itself when it is one, or
     /// else the one that reads the fewest files. No answer waits for those that were never read, or by another reader:
     /// there can be thousands of them. Only one whose file came in just now goes first too.

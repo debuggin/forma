@@ -192,3 +192,45 @@ fn a_file_can_be_saved_while_it_is_read() {
     assert!(saved > 10, "the reader was done after {saved} saves");
     assert!(ended.code().is_some_and(|code| (0..=1).contains(&code)), "the reader ended with {ended}");
 }
+
+/// What a build has made is only in the tree that was built. Another one is told of it in the same words, and what it has
+/// itself goes before.
+#[test]
+#[ignore = "needs the C++ reader, named by FORMA_CPP"]
+fn what_a_build_has_made_is_read_from_the_tree_that_was_built() {
+    let folder = tempfile::tempdir().unwrap();
+    let source = "#include \"made/m.h\"\nint all() { return made(); }\n";
+    for tree in ["built", "other"] {
+        std::fs::create_dir_all(folder.path().join(tree).join("made")).unwrap();
+        std::fs::write(folder.path().join(tree).join("a.cpp"), source).unwrap();
+    }
+    let made = |tree: &str| folder.path().join(tree).join("made/m.h");
+    std::fs::write(made("built"), "inline int made() { return 1; }\n").unwrap();
+    std::fs::write(folder.path().join("kept"), "a.cpp").unwrap();
+    std::fs::write(folder.path().join("list"), "a.cpp\n").unwrap();
+    let told = |tree: &str| {
+        let run = reader(folder.path(), &folder.path().join(tree), "a.cpp", "x86_64-pc-windows-msvc");
+        let slashes = |path: &Path| path.to_string_lossy().replace('\\', "/");
+        let run = Command::new(run.get_program())
+            .args(run.get_args().take(3))
+            .args([
+                "these",
+                &slashes(&folder.path().join("list")),
+                &(slashes(&folder.path().join("built")) + "/"),
+            ])
+            .arg(folder.path().join("kept"))
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        let told = std::fs::read_to_string(folder.path().join("told.tsv")).unwrap();
+        let mut told: Vec<String> =
+            told.lines().filter(|line| !line.starts_with("T\t")).map(String::from).collect();
+        told.sort();
+        told
+    };
+    let built = told("built");
+    assert!(built.iter().any(|line| line.starts_with("E\t") && line.contains("made/m.h")), "{built:#?}");
+    assert_eq!(told("other"), built);
+    std::fs::write(made("other"), "\ninline int made() { return 2; }\n").unwrap();
+    assert_ne!(told("other"), built, "its own goes before");
+}

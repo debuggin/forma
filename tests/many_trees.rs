@@ -29,7 +29,7 @@ fn main() {
         ("readers_are_counted_for_all_trees_together", counted as fn()),
         ("one_content_is_read_once", once),
         ("readers_end_with_a_server_that_is_killed", ended),
-        ("a_tree_that_is_opened_holds_up_no_other", opened),
+        ("what_one_tree_has_read_serves_all_others_later", later),
         ("all_trees_can_be_opened_at_the_same_time", all_opened),
         ("what_a_build_changes_is_read_while_the_server_runs", built),
         ("a_question_waits_once_however_many_functions_it_shows", patient),
@@ -232,28 +232,44 @@ fn once() {
     assert_eq!(read, UNITS, "{UNITS} units in {TREES} trees with the same content were read {read} times");
 }
 
-/// Another program holds the store of one tree, so that opening this tree takes long.
-fn opened() {
+/// What one tree has read serves another that comes to the same content later, one that is made later, and itself when it
+/// goes back.
+fn later() {
     let world = World::new();
-    world.all_read(&world.trees());
     let trees = world.trees();
-    let held =
-        world.folder.join("stores").read_dir().unwrap().flatten().map(|one| one.path().join("facts.db"));
-    let held =
-        held.into_iter().find(|store| store.to_string_lossy().contains("tree1") && store.exists()).unwrap();
-    let holder = rusqlite::Connection::open(held).unwrap();
-    // The thread that kept it until now ends on its own.
-    until(|| holder.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE").is_ok());
-    std::thread::scope(|scope| {
-        let slow = scope.spawn(|| trees.of(&world.tree(1).join("a.h")).map(|_| ()));
-        std::thread::sleep(Duration::from_millis(500));
-        assert!(!slow.is_finished(), "the store that is held was opened: {:?}", slow.join());
-        let start = Instant::now();
-        assert!(trees.of(&world.tree(2).join("a.h")).unwrap().is_some());
-        let (took, over) = (start.elapsed(), slow.is_finished());
-        assert!(!over, "another tree was opened only after this one, in {took:.1?}");
-        holder.execute_batch("COMMIT").unwrap();
+    let facts = world.all_read(&trees);
+    let was = std::fs::read_to_string(world.tree(0).join("a.h")).unwrap();
+    let read_was = world.read(&was);
+    let text = "int base() { // another branch\n}\n";
+    let change = |tree: usize, text: &str| {
+        let file = world.tree(tree).join("a.h");
+        std::fs::write(&file, text).unwrap();
+        until(|| {
+            facts[tree].answer(&file, 1, 2, trees.until()).is_some_and(|told| !told.contains("not read yet"))
+        });
+    };
+    change(1, text);
+    assert_eq!(world.read(text), UNITS);
+    change(2, text);
+    change(1, &was);
+    change(1, text);
+    assert_eq!((world.read(text), world.read(&was)), (UNITS, read_was), "it was read again");
+    drop(facts);
+    drop(trees);
+    // Also after the server has started anew, in a tree nobody has asked about before.
+    let new = world.folder.join("new");
+    let mut git = Command::new("git");
+    git.arg("-C").arg(world.tree(0)).args(["-c", "core.autocrlf=false"]);
+    git.args(["worktree", "add", "-q", "--detach", "../new"]);
+    assert!(git.status().unwrap().success());
+    std::fs::write(new.join("a.h"), text).unwrap();
+    let trees = world.trees();
+    let facts = trees.of(&new).unwrap().unwrap();
+    until(|| {
+        let told = facts.answer(&new.join("a.h"), 1, 2, trees.until()).unwrap_or_default();
+        told.starts_with(&format!("called by {UNITS}:"))
     });
+    assert_eq!((world.read(text), world.read(&was)), (UNITS, read_was), "it was read again");
 }
 
 fn all_opened() {

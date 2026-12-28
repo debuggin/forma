@@ -5,7 +5,7 @@ use super::files::Stale;
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// A reader that has just begun takes about as much more memory, in bytes.
 const STILL_GROWS: u64 = 400 << 20;
@@ -22,13 +22,10 @@ pub struct Places {
 /// What is being read or waits for it, by the unit and the content of all that it reads.
 type Readings = HashMap<(String, String), Arc<Reading>>;
 
-/// What came of one unit: the lines of its reader, or why there are none.
-pub(super) type Told = Result<Vec<u8>, String>;
-
 /// One unit in one content, for every tree that has it.
 #[derive(Default)]
 pub(super) struct Reading {
-    told: OnceLock<Told>,
+    has_ended: AtomicBool,
     /// An answer waits for it, be it in another tree.
     urgent: AtomicBool,
 }
@@ -39,7 +36,8 @@ pub(super) enum Claim {
     Others(Arc<Reading>),
 }
 
-/// A reading that this tree does for all. It is told in any case, also when nothing comes of it.
+/// A reading that this tree does for all. It has ended when this is gone, and then stands in the store, if anything came
+/// of it.
 pub(super) struct Ours {
     key: (String, String),
     reading: Arc<Reading>,
@@ -90,8 +88,8 @@ impl Places {
 }
 
 impl Reading {
-    pub fn told(&self) -> Option<&Told> {
-        self.told.get()
+    pub fn has_ended(&self) -> bool {
+        self.has_ended.load(Ordering::Acquire)
     }
 }
 
@@ -99,25 +97,12 @@ impl Ours {
     pub fn is_urgent(&self) -> bool {
         self.reading.urgent.load(Ordering::Relaxed)
     }
-
-    /// Gives what came of it to all who wait. Whoever comes later reads for itself.
-    pub fn tell(&self, told: impl FnOnce() -> Told) {
-        let mut readings = lock(&self.readings);
-        readings.remove(&self.key);
-        // With nobody else holding it there is nobody to tell.
-        if Arc::strong_count(&self.reading) > 1 {
-            let _ = self.reading.told.set(told());
-        }
-    }
 }
 
 impl Drop for Ours {
     fn drop(&mut self) {
-        let mut readings = lock(&self.readings);
-        if readings.get(&self.key).is_some_and(|one| Arc::ptr_eq(one, &self.reading)) {
-            readings.remove(&self.key);
-        }
-        let _ = self.reading.told.set(Err("its reading was given up".to_string()));
+        lock(&self.readings).remove(&self.key);
+        self.reading.has_ended.store(true, Ordering::Release);
     }
 }
 

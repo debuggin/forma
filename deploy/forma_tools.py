@@ -223,6 +223,20 @@ class Tools:
         return chosen
 
     @cache
+    def cpp_need(self):
+        if self.env.get("CMAKE_TOOLCHAIN_FILE"):
+            return ""
+        if windows() and not self.sdk():
+            return WINDOWS_SDK
+        if sys.platform == "darwin" and not self.env.get("SDKROOT") and not output(["xcrun", "--show-sdk-path"], self.env):
+            return "macOS SDK: xcode-select --install"
+        if not (archive := self.archive()):
+            return LLVM
+        if sys.platform.startswith("linux"):
+            return missing_headers(self.env.get("CXX", archive / "bin/clang++"), self.env, cpp=True)
+        return ""
+
+    @cache
     def visual_studio(self):
         folder = Path(self.env.get("PROGRAMFILES(X86)", "C:/Program Files (x86)"))
         vswhere = folder / "Microsoft Visual Studio/Installer/vswhere.exe"
@@ -370,22 +384,15 @@ def prepare(env):
             if key in unavailable:
                 missing[key] = unavailable[key]
             elif not binary.is_file():
-                missing[key] = f"{binary.name}: sh deploy/build.sh"
-                if key == "cpp":
-                    if windows() and not tools.sdk():
-                        missing[key] = WINDOWS_SDK
-                    elif not (archive := tools.archive()):
-                        missing[key] = LLVM
-                    elif sys.platform.startswith("linux"):
-                        compiler = env.get("CXX", archive / "bin/clang++")
-                        missing[key] = missing_headers(compiler, env, cpp=True) or missing[key]
+                need = tools.cpp_need() if key == "cpp" else ""
+                missing[key] = need or f"{binary.name}: sh deploy/build.sh"
             elif key in ("cpp", "csharp") and isinstance(reader.get("commands"), str) and not (
                 Path(reader["commands"]) / "compile_commands.json"
             ).is_file():
                 missing[key] = ("compile_commands.json: configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
                                 if key == "cpp" else "C# commands: restore the project and run sh deploy/run.sh add again")
-            elif key == "cpp" and not env.get("CMAKE_TOOLCHAIN_FILE") and not tools.archive():
-                missing[key] = "the archive to rebuild forma-cpp. Get the " + LLVM
+            elif key == "cpp" and (need := tools.cpp_need()):
+                missing[key] = "this to rebuild forma-cpp: " + need
             elif key == "python":
                 args = reader.get("arguments", [])
                 if not isinstance(args, list) or not all(isinstance(a, str) for a in args):

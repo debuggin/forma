@@ -31,6 +31,7 @@ class Discovery(unittest.TestCase):
         self.enterContext(mock.patch.object(tools, "roots", return_value=[self.home]))
         self.enterContext(mock.patch.object(tools, "output", side_effect=self.output))
         self.enterContext(mock.patch.object(tools, "windows", return_value=False))
+        self.enterContext(mock.patch("sys.platform", "linux"))
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         self.versions = {}
 
@@ -164,9 +165,12 @@ class Discovery(unittest.TestCase):
     def test_the_missing_headers_are_named_in_the_session_too(self):
         reader = {"program": str(tools.program(self.place, "cpp"))}
         self.file(self.projects / "one.json", json.dumps({"built": str(self.root), "readers": {"cpp": reader}}))
-        with mock.patch.object(tools, "languages", return_value={"cpp"}), mock.patch("sys.platform", "linux"):
+        with mock.patch.object(tools, "languages", return_value={"cpp"}):
             with mock.patch.object(tools.Tools, "archive", return_value=self.home), mock.patch("shutil.which", return_value=None):
                 with mock.patch("subprocess.run", return_value=mock.Mock(returncode=1)):
+                    missing = json.loads(tools.prepare(self.env)["FORMA_MISSING"])
+                    self.assertIn("sudo apt install build-essential", missing["one"]["cpp"])
+                    self.file(Path(reader["program"]))
                     missing = json.loads(tools.prepare(self.env)["FORMA_MISSING"])
                     self.assertIn("sudo apt install build-essential", missing["one"]["cpp"])
 

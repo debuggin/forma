@@ -6,6 +6,7 @@ FOLDER is where the programs run from, apart from the clone, because Windows doe
 built goes into FOLDER/building, which becomes FOLDER/new once all is in it. run.sh installs it.
 """
 
+import hashlib
 import os
 import platform
 import shutil
@@ -131,6 +132,18 @@ def compilers(tools, env):
     return missing
 
 
+def stamp(folder, name):
+    """Bind this build to the version of the facts it reports. See readers/README.md."""
+    versions = dict(line.split() for line in (CLONE / "readers/versions").read_text().splitlines())
+    if name not in versions:
+        return
+    if (folder / name).is_dir():
+        folder /= name
+    parts = sorted(p for p in folder.iterdir() if p.is_file() and (p.name == name or p.name.startswith(name + ".")))
+    content = "".join(hashlib.sha256(p.read_bytes()).hexdigest() for p in parts)
+    (folder / (name + ".facts")).write_text(content + " " + versions[name], encoding="ascii")
+
+
 def main():
     folder = Path(sys.argv[1]).resolve()
     new = folder / "new"
@@ -190,6 +203,7 @@ def main():
             shutil.copytree(made, building / made.name)
         else:
             shutil.copy2(made, building / made.name)
+        stamp(building, name)
         said.append(f"{name}: built")
     if failed:
         said.append("build: nothing will be installed, for not all of it could be built")

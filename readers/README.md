@@ -70,6 +70,18 @@ or one that git ignores in the tree named by `built`. Each has its own set of fa
 - It lists every file whose contents could affect its results, including files it looked for and didn't find, and every
   source file in its unit's folder that isn't part of any build.
 
+## When to read again
+
+When a compiled reader or its compiler changes the facts it can report, give it a new, distinct
+version in `readers/versions`. Keep the version for a rebuild or an optimisation with identical
+output. The first versions are the program fingerprints from the Windows build at `5f4c165`,
+so installations with those readings can keep them. A new version can be a short name such as
+`cpp-2`.
+
+The build stamps each of those readers with its fingerprint and version. A reader replaced
+separately or built without a stamp still goes by its own bytes. This also covers the TypeScript
+reader, which ships as source. Arguments, compile commands and input states still have to match.
+
 ## Tests
 
 Each reader has made-up code in `cases` and a test that compares the reader's output with an independent account of the

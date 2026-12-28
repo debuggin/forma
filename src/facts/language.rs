@@ -244,8 +244,8 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// What tells this reader from every other: its program and its arguments. A program can have parts of its own beside
-    /// it, as reader.exe and reader.dll. None when it is not there.
+    /// The version of the facts and the arguments. For a reader without a matching build stamp, the
+    /// program itself and its parts (as reader.exe and reader.dll) are the version.
     pub(super) fn identity(&self) -> Option<String> {
         type Parts = Vec<(PathBuf, u64, Option<SystemTime>)>;
         static KNOWN: Mutex<Option<HashMap<PathBuf, (Parts, String)>>> = Mutex::new(None);
@@ -269,9 +269,18 @@ impl Reader {
         let content = match known.get(&self.program) {
             Some((then, content)) if *then == parts => content.clone(),
             _ => {
+                let stamp = self.program.with_extension("facts");
                 let mut content = String::new();
                 for (path, ..) in &parts {
-                    content += &state(std::fs::read(path).ok()?);
+                    if path != &stamp {
+                        content += &state(std::fs::read(path).ok()?);
+                    }
+                }
+                if let Ok(text) = std::fs::read_to_string(stamp)
+                    && let Some((built, version)) = text.split_once(' ')
+                    && built == content && !version.is_empty()
+                {
+                    content = version.to_string();
                 }
                 known.insert(self.program.clone(), (parts, content.clone()));
                 content
@@ -325,6 +334,33 @@ mod tests {
         "run/x.lua",
         "src/y.cpp",
     ];
+
+    #[test]
+    fn a_rebuild_keeps_its_readings_only_with_a_matching_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reader = Reader {
+            language: Language::Cpp,
+            program: dir.path().join("reader.exe"),
+            database: None,
+            arguments: vec!["one".into()],
+            environment: vec![],
+        };
+        let write = |file: &str, text: &str| std::fs::write(dir.path().join(file), text).unwrap();
+        write("reader.exe", "old");
+        let old = reader.identity().unwrap();
+        write("reader.exe", "rebuilt");
+        assert_ne!(reader.identity().unwrap(), old);
+        write("reader.facts", &format!("{} {}", state("rebuilt"), state("old")));
+        assert_eq!(reader.identity().unwrap(), old);
+        reader.arguments.clear();
+        assert_ne!(reader.identity().unwrap(), old);
+        reader.arguments.push("one".into());
+        write("reader.facts", &format!("{} cpp-2", state("rebuilt")));
+        let new = reader.identity().unwrap();
+        assert_ne!(new, old);
+        write("reader.dll", "different");
+        assert_ne!(reader.identity().unwrap(), new);
+    }
 
     #[test]
     fn typescript_and_javascript_are_read_together() {

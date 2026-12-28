@@ -145,7 +145,12 @@ class Tools:
             flag = {"go": "version", "dotnet": "--list-sdks"}.get(name, "--version")
             text = output([path, flag], env)
             if name == "dotnet":
-                text = max((s for s in text.splitlines() if " [" in s), key=version, default="")
+                # A preview runtime won't load a reader targeting the stable framework.
+                runtimes = output([path, "--list-runtimes"], env)
+                stable = re.findall(r"^Microsoft\.NETCore\.App ([\d.]+) \[", runtimes, re.M)
+                if not any(version(v) >= MINIMUM[name] for v in stable):
+                    continue
+                text = max(re.findall(r"^[\d.]+(?= \[)", text, re.M), key=version, default="")
             found = version(text)
             if found >= MINIMUM.get(name, (0,)) and found > best:
                 best, chosen = found, path

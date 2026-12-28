@@ -46,7 +46,18 @@ class Discovery(unittest.TestCase):
         return program
 
     def output(self, command, *args, **kwargs):
+        if command[1] == "--list-runtimes":
+            return self.runtime
         return self.versions.get(Path(command[0]), "")
+
+    runtime = "Microsoft.NETCore.App 11.0.1 [runtime]"
+
+    def test_dotnet_must_run_the_reader(self):
+        self.tool("dotnet", "11.0.100-rc.3.26522.148 [sdk]")
+        self.assertIsNone(tools.Tools(self.env).find("dotnet"))
+        self.tool("dotnet", "11.0.101 [sdk]")
+        self.runtime = "Microsoft.NETCore.App 10.0.14 [runtime]\nMicrosoft.NETCore.App 11.0.0-rc.3 [runtime]"
+        self.assertIsNone(tools.Tools(self.env).find("dotnet"))
 
     def test_newest_usable_unless_named(self):
         self.tool("go", "go version go1.9.2")

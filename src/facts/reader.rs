@@ -303,13 +303,15 @@ impl Readers {
                     Err(error) => give_up(shared, &one.units, &error),
                 }
             }
-            // The graph is made anew when somebody has asked for one of them, when nothing is left, and now and then between.
+            // The store is always current. Only build intermediate graphs when somebody uses them.
             let last = open.is_empty() && running.is_empty() && elsewhere.is_empty();
             let wanted = {
                 let unread = lock(shared);
-                unread.is_asked && read.iter().any(|unit| unit.first || unread.wanted.contains(&unit.unit))
+                unread.is_asked
+                    && (shown.elapsed() >= SHOWN
+                        || read.iter().any(|unit| unit.first || unread.wanted.contains(&unit.unit)))
             };
-            if read.is_empty() || !last && !wanted && shown.elapsed() < SHOWN {
+            if read.is_empty() || !last && !wanted {
                 if !last && waiting {
                     // Programs, places and what others read cannot be waited for together.
                     std::thread::sleep(Duration::from_millis(10));

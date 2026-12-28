@@ -199,7 +199,9 @@ impl Readers {
             };
             let wait = |open: &Order| turn.wait(open.len(), lock(shared).is_asked);
             wait(&open);
-            while let Some((place, count)) = open.first().and_then(|unit| self.places.take_in(&turn, unit.first)) {
+            while let Some((place, count)) =
+                open.first().and_then(|unit| self.places.take_in(&turn, unit.first))
+            {
                 // On a large tree Clang took about 80 MiB to start, five per reachable
                 // include up to 200, then two more per include. Count the compilers
                 // that Cargo and Go run too, leaving room for small sources beside them.

@@ -926,6 +926,11 @@ func (r *reader) module(unit, copied string) (string, error) {
 	}
 	r.has(filepath.Join(dir, "go.mod"))
 	r.has(filepath.Join(dir, "go.sum"))
+	// go list builds dependencies for their exported types. We never run that code
+	// or read its debug info. Leave any compiler flags from the project alone.
+	if !strings.Contains(os.Getenv("GOFLAGS"), "-gcflags") {
+		flags = append(flags, "-gcflags=all=-N -l -dwarf=false")
+	}
 	mode := packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedTypes |
 		packages.NeedTypesSizes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedModule
 	config := packages.Config{Mode: mode, Dir: dir, Tests: true, Fset: r.fset, BuildFlags: flags}

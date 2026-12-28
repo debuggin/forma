@@ -201,11 +201,9 @@ impl Language {
             .unwrap_or_default()
     }
 
-    /// How many open units one program reads. A C++ batch shares its files and writes equal pieces
-    /// once. Hand the place back between batches so a large folder does not keep another tree waiting.
+    /// How many of the units that belong together one program reads.
     pub(super) fn together(self, is_urgent: bool) -> usize {
         match self {
-            Self::Cpp => 16,
             Self::Go | Self::Rust | Self::Names => 1,
             Self::CSharp if is_urgent => 1,
             _ => usize::MAX,

@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::BufReader;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, MutexGuard};
@@ -52,9 +52,47 @@ struct Open {
     _ours: Option<Ours>,
 }
 
+/// Sources that include a common header can share the reader's file cache and dictionary of
+/// pieces. The spelling only decides who runs together. Clang resolves every include in its
+/// own command and reports the actual file and state, even when the spelling is the same.
+fn cpp_batches(root: &Path, open: &[Stale]) -> HashMap<String, usize> {
+    let mut headers = HashMap::new();
+    let mut batch = HashMap::new();
+    let mut parent: Vec<_> = (0..open.len()).collect();
+    let group = |mut i: usize, parent: &[usize]| {
+        while parent[i] != i {
+            i = parent[i];
+        }
+        i
+    };
+    for (i, unit) in open.iter().enumerate().filter(|(_, one)| one.language == Language::Cpp) {
+        batch.insert(unit.unit.clone(), i);
+        let Ok(source) = std::fs::read_to_string(root.join(&unit.unit)) else { continue };
+        for line in source.lines() {
+            let Some(name) = line.trim_start().strip_prefix("#include") else { continue };
+            let name = name.trim_start();
+            let end = match name.as_bytes().first() {
+                Some(b'"') => '"',
+                Some(b'<') => '>',
+                _ => continue,
+            };
+            if let Some((name, _)) = name[1..].split_once(end) {
+                let other = *headers.entry(name.to_string()).or_insert(i);
+                let (a, b) = (group(i, &parent), group(other, &parent));
+                parent[a.max(b)] = a.min(b);
+            }
+        }
+    }
+    for i in batch.values_mut() {
+        *i = group(*i, &parent);
+    }
+    batch
+}
+
 impl Readers {
     pub(super) fn serve(&self, mut store: Store, shared: &Shared, orders: &Receiver<Order>) {
         let mut open = Order::new();
+        let mut batches = HashMap::new();
         let turn = self.places.turn();
         let mut running: Vec<Running> = Vec::new();
         // What another tree reads in the same content.
@@ -91,27 +129,24 @@ impl Readers {
                 }
             }
             let known = self.known(&mut store, shared, new.iter());
+            let mut added = false;
             for (unit, is_known) in new.into_iter().zip(known) {
+                added |= !is_known && unit.language == Language::Cpp;
                 if is_known { &mut read } else { &mut open }.push(unit);
+            }
+            if added {
+                batches = cpp_batches(&shared.root, &open);
             }
             open.sort_by_key(|unit| !unit.first);
             let wait = |open: &Order| turn.wait(open.len(), lock(shared).is_asked);
             wait(&open);
             while let Some(place) = open.first().and_then(|unit| self.places.take_in(&turn, unit.first)) {
                 let (language, most) = (open[0].language, open[0].language.together(open[0].first));
-                let first = open[0].first;
-                let folder = open[0].unit.rsplit_once('/').map(|(folder, _)| folder.to_owned());
-                let beside = |one: &Stale| {
-                    one.language == language && one.first == first
-                        && one.unit.rsplit_once('/').map(|(folder, _)| folder) == folder.as_deref()
-                };
+                let batch = batches.get(&open[0].unit);
                 let mut units = Vec::new();
                 let mut at = 0;
                 while at < open.len() && units.len() < most {
-                    if language == Language::Cpp && !beside(&open[at]) {
-                        break;
-                    }
-                    if open[at].language != language {
+                    if open[at].language != language || batches.get(&open[at].unit) != batch {
                         at += 1;
                         continue;
                     }
@@ -122,12 +157,6 @@ impl Readers {
                         Some(Claim::Ours(ours)) => units.push(Open { unit, _ours: Some(ours) }),
                         None => units.push(Open { unit, _ours: None }),
                     }
-                }
-                // Start another folder before loading the same headers in another process.
-                if language == Language::Cpp {
-                    let rest = open.iter().take_while(|one| beside(one)).count();
-                    let end = open.partition_point(|one| one.first == first);
-                    open[..end].rotate_left(rest);
                 }
                 wait(&open);
                 // Another tree may have read them since they came.

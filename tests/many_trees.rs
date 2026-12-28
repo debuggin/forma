@@ -34,6 +34,7 @@ fn main() {
         ("a_tree_that_is_asked_about_goes_first", asked),
         ("trees_are_read_one_after_the_other_the_smallest_first", ordered),
         ("only_a_reader_somebody_waits_for_has_normal_priority", priority),
+        ("only_what_can_change_an_answer_is_named", behind),
         ("one_content_is_read_once", once),
         ("readers_end_with_a_server_that_is_killed", ended),
         ("what_one_tree_has_read_serves_all_others_later", later),
@@ -358,6 +359,26 @@ fn priority() {
     until(|| marks().iter().filter(|mark| *mark == "normal").count() >= raised);
 }
 
+/// Of all that waits only that is named which can make this answer wrong.
+fn behind() {
+    let (world, trees) = changed(&[(1, MANY)]);
+    // One of them calls something else by now.
+    std::fs::write(world.tree(1).join("7.cpp"), "int one() {\n base(); }\n").unwrap();
+    std::fs::write(world.tree(1).join("b.h"), "int other() {\n}\n").unwrap();
+    let ask = |file: &str| {
+        let file = world.tree(1).join(file);
+        trees.of(&file).unwrap().unwrap().answer(&file, 1, 2, Instant::now()).unwrap_or_default()
+    };
+    let told = ask("a.h");
+    assert!(told.contains("not read yet: 40 sources; what stands here can change with 7.cpp\n"), "{told}");
+    // Nothing that waits knows this one.
+    let told = ask("b.h");
+    assert!(
+        told.lines().any(|line| line.starts_with("not read yet: ") && line.ends_with(" sources")),
+        "{told}"
+    );
+}
+
 fn ordered() {
     let (world, trees) = changed(&[(1, 5), (2, 30), (3, 20), (4, 10)]);
     // While the first is read, the others come.
@@ -497,8 +518,7 @@ fn patient() {
     let took = start.elapsed();
     assert!(took < Duration::from_secs(5), "it took {took:.1?}");
     assert!(told.contains("1:int base() { // changed\n"), "the hits are those of the disk: {told}");
-    let behind =
-        format!("not read yet: {UNITS} sources whose files, commands or reader have changed (a.h)\n");
+    let behind = format!("not read yet: {UNITS} sources; what stands here can change with a.h\n");
     assert!(told.contains(&format!("{behind}without that, called by {UNITS}:")), "{told}");
 }
 

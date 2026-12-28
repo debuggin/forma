@@ -51,7 +51,8 @@ struct Stamp {
 pub(super) struct Stale {
     pub language: Language,
     pub unit: String,
-    pub because: String,
+    /// The files that are others now, or the unit itself when there is no reading of it.
+    pub changed: Vec<String>,
     /// One text for the states of all that has changed, of the files that belong to it and of its reader. While that is the
     /// same, what could not be read is not tried again.
     pub state: String,
@@ -82,17 +83,10 @@ impl Readable {
     }
 }
 
-/// Why sources are read that nothing has changed.
-const UNREAD: &str = "no reading of them yet with this reader and these commands";
-
 /// What has changed for a unit: files with their states now.
 #[derive(Default)]
 struct Changed<'a> {
     files: BTreeMap<&'a str, &'a str>,
-    /// The one of them that is named.
-    because: &'a str,
-    /// There is no reading of it by the reader and with the commands it has now.
-    is_unread: bool,
     first: bool,
     /// The files of its folder, for a unit that is a folder.
     beside: Vec<(&'a str, &'a str)>,
@@ -283,7 +277,6 @@ impl Files {
                 if let Some(stamp) = self.now.get(unit).filter(|stamp| !is_read && !stamp.held) {
                     let changed = stale.entry(unit).or_default();
                     changed.files.insert(unit, &stamp.sha256);
-                    changed.is_unread = true;
                     // Somebody has just written it, and asks about it before all that the server has not come to yet.
                     changed.first = self.new.contains(unit);
                 }
@@ -331,15 +324,6 @@ impl Files {
                 changed.first |= first.is_some_and(|first| first.path == unit.path);
             }
         }
-        for (unit, changed) in &mut stale {
-            let one = changed.files.keys().next().copied().unwrap_or_default();
-            changed.because = match changed.files.contains_key(unit) {
-                // There can be thousands of these, and each would name itself.
-                true if changed.is_unread => UNREAD,
-                true => unit,
-                false => one,
-            };
-        }
         // To what has changed come the files of the folder: one of them can be why a unit could not be read.
         for one in languages {
             if !one.units.iter().any(|unit| stale.contains_key(unit.as_str())) {
@@ -379,7 +363,7 @@ impl Files {
                 Some(Stale {
                     language,
                     unit: unit.to_string(),
-                    because: changed.because.to_string(),
+                    changed: changed.files.keys().map(|file| file.to_string()).collect(),
                     state: store::state(all_changed),
                     is_gone: changed.files.get(unit).is_some_and(|now| now.is_empty()),
                     first: changed.first,

@@ -167,7 +167,7 @@ fn without_a_reader_a_changed_file_is_named() {
     assert_eq!(answer(), "called by nothing the compiler sees\n");
     std::fs::write(tree.root().join("a.cpp"), "other").unwrap();
     assert!(
-        answer().ends_with("not read yet: 1 source whose files, commands or reader have changed (a.cpp)\n"),
+        answer().ends_with("not read yet: 1 source; what stands here can change with a.cpp\n"),
         "{}",
         answer()
     );

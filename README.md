@@ -224,7 +224,7 @@ If Forma doesn't know something, it says so on a line of its own:
 |---|---|
 | `not settled` | This code might refer to the function or type, but no compiler can tell |
 | `not seen` | This code is not part of any build, or is in lines that this build leaves out |
-| `not read yet` | A file has changed and Forma is still reading it; what follows is from before the change |
+| `not read yet` | Files have changed and Forma is still reading them; what follows is from before the change. A changed file is named only if it can change this answer: it is shown, or a name shown stands in it |
 | `not looked at` | Another program has the file locked, so Forma uses what it last knew about that file |
 | `not read as it is now` | The reader failed on this part of the code, for the reason given, such as a missing `Cargo.lock`. The rest was read normally |
 | `with errors for the compiler` | A changed file doesn't compile right now, so Forma can't tell what the change added |

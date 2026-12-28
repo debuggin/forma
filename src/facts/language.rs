@@ -171,10 +171,15 @@ impl Language {
         found.into_iter().map(String::from).collect()
     }
 
+    /// Whether each source is a unit; else a unit is a folder with its sources.
+    pub(super) fn is_read_by_file(self) -> bool {
+        self == Self::Cpp || self.needs_no_build()
+    }
+
     /// The units that have to look at a file no unit has read: those of the nearest folder above it. The readers tell of
     /// every such file, also of one the build leaves out, so it is looked at once.
     pub(super) fn homes<'a>(self, file: &str, units: &'a [String]) -> Vec<&'a str> {
-        if self == Self::Cpp || self.needs_no_build() {
+        if self.is_read_by_file() {
             return Vec::new();
         }
         let here = |at: &str| -> Vec<&'a str> {

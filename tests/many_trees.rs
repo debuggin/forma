@@ -361,22 +361,31 @@ fn priority() {
 
 /// Of all that waits only that is named which can make this answer wrong.
 fn behind() {
-    let (world, trees) = changed(&[(1, MANY)]);
-    // One of them calls something else by now.
-    std::fs::write(world.tree(1).join("7.cpp"), "int one() {\n base(); }\n").unwrap();
+    let (world, trees) = changed(&[(1, 10)]);
     std::fs::write(world.tree(1).join("b.h"), "int other() {\n}\n").unwrap();
-    let ask = |file: &str| {
-        let file = world.tree(1).join(file);
+    let ask = |tree: usize, file: &str| {
+        let file = world.tree(tree).join(file);
         trees.of(&file).unwrap().unwrap().answer(&file, 1, 2, Instant::now()).unwrap_or_default()
     };
-    let told = ask("a.h");
-    assert!(told.contains("not read yet: 40 sources; what stands here can change with 7.cpp\n"), "{told}");
-    // Nothing that waits knows this one.
-    let told = ask("b.h");
+    // They stand in the answer as callers.
+    let told = ask(1, "a.h");
+    let named = (0..10).map(|unit| format!("{unit}.cpp")).collect::<Vec<_>>().join(", ");
+    let line = format!("not read yet: 10 sources; what stands here can change with {named}\n");
+    assert!(told.starts_with(&line), "{told}");
+    // Nothing that waits has to do with this one.
+    let told = ask(1, "b.h");
     assert!(
         told.lines().any(|line| line.starts_with("not read yet: ") && line.ends_with(" sources")),
         "{told}"
     );
+    // What was never read has not changed.
+    let world = World::of(MANY);
+    std::fs::write(world.folder.join("slow"), "").unwrap();
+    let trees = world.trees();
+    let file = world.tree(0).join("a.h");
+    let told = trees.of(&file).unwrap().unwrap().answer(&file, 1, 2, Instant::now()).unwrap_or_default();
+    assert!(told.starts_with("not read yet: 40 sources, 40 of them for the first time\n"), "{told}");
+    std::fs::remove_file(world.folder.join("slow")).unwrap();
 }
 
 fn ordered() {

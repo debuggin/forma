@@ -76,6 +76,22 @@ impl About {
     }
 }
 
+/// What of a tree is not read as it is now, in the languages a question is about.
+#[derive(Default)]
+struct Behind {
+    /// Files another program holds.
+    held: Vec<String>,
+    open: Vec<files::Stale>,
+    /// Those that could not be read, by the reason: most often many have one.
+    failed: BTreeMap<String, Vec<files::Stale>>,
+}
+
+impl Behind {
+    fn is_empty(&self) -> bool {
+        self.held.is_empty() && self.open.is_empty() && self.failed.is_empty()
+    }
+}
+
 /// A function as it is written in a file.
 pub struct Written<'a> {
     pub file: &'a Path,
@@ -177,11 +193,19 @@ impl Facts {
     /// when no compiler has told of either there, but for why it could not. After that what is tied to it by name.
     pub fn answer(&self, file: &Path, first: usize, last: usize, since: Instant) -> Option<String> {
         let file = Self::real(file);
-        let mut out = self.by_calls(&file, first, last, since).unwrap_or_default();
-        if let (Some(names), Some(path)) = (self.known(), self.path(&file)) {
-            out += &names.answer(&self.graph(), &path, first, last);
+        let (behind, about, by_calls) = self.by_calls(&file, first, last, since);
+        let by_name = match (self.known(), self.path(&file)) {
+            (Some(names), Some(path)) => names.answer(&self.graph(), &path, first, last),
+            _ => String::new(),
+        };
+        let mut told = by_calls.unwrap_or_default();
+        let late = self.say(&behind, &about, &(told.clone() + &by_name));
+        if let Some(late) = late {
+            let so_far = if told.is_empty() { "" } else { SO_FAR };
+            told = late + so_far + &told;
         }
-        (!out.is_empty()).then_some(out)
+        told += &by_name;
+        (!told.is_empty()).then_some(told)
     }
 
     /// Of each function written in these lines of these files who calls it, in one line;
@@ -203,7 +227,9 @@ impl Facts {
             let lines = answer::Lines { first: one.first, last: one.last, state, name };
             graph.callers_in_short(graph.function_at(file, &lines)?)
         });
-        (behind, told.collect())
+        let told: Vec<Option<String>> = told.collect();
+        let shown: String = told.iter().flatten().map(|one| format!("{one}\n")).collect();
+        (self.say(&behind, &about, &shown), told)
     }
 
     /// Who uses what is made in these lines and known by a name, as a table or a setting.
@@ -227,34 +253,38 @@ impl Facts {
         file.canonicalize().map_or_else(|_| file.to_path_buf(), |real| trees::plain(&real))
     }
 
-    fn by_calls(&self, file: &Path, first: usize, last: usize, since: Instant) -> Option<String> {
+    /// What is behind, what the question is about, and what the compiler has told.
+    fn by_calls(
+        &self,
+        file: &Path,
+        first: usize,
+        last: usize,
+        since: Instant,
+    ) -> (Behind, About, Option<String>) {
         let mut name = None;
         if let (Some(language), Ok(text)) = (holders::language(file), std::fs::read(file)) {
             let all = holders::known(language, &text);
             let here = all.iter().find(|one| one.first == first && one.last == last);
             name = here.map(|one| one.name.clone());
         }
-        let changed = self.renew(&About::one(file, self.path(file), name.as_deref()), since);
-        let language = Language::of(file)?;
+        let about = About::one(file, self.path(file), name.as_deref());
+        let behind = self.renew(&about, since);
+        let Some(language) = Language::of(file) else { return (behind, about, None) };
         if self.reader.is_some() && !self.readers.iter().any(|(known, _)| known.language == language) {
-            return Some(format!(
-                "callers and callees are not known: no reader for {} is set up\n",
-                language.name()
-            ));
+            let why =
+                format!("callers and callees are not known: no reader for {} is set up\n", language.name());
+            return (Behind::default(), about, Some(why));
         }
         let graph = self.graph();
         let state = self.path(file).and_then(|path| self.state(&path));
         let lines = answer::Lines { first, last, state, name };
         let function = graph.function_at(file, &lines).map(|function| graph.answer(function));
         let answer = function.or_else(|| graph.type_at(file, &lines).map(|id| graph.answer_type(id, last)));
-        match (answer, changed) {
-            (Some(answer), Some(changed)) => Some(changed + SO_FAR + &answer),
-            (None, None) => {
-                let why = graph.why_unknown(file, first, last)?;
-                Some(format!("callers and callees are not known: {why}\n"))
-            }
-            (answer, changed) => answer.or(changed),
-        }
+        let answer = answer.or_else(|| {
+            let why = behind.is_empty().then(|| graph.why_unknown(file, first, last)).flatten()?;
+            Some(format!("callers and callees are not known: {why}\n"))
+        });
+        (behind, about, answer)
     }
 
     /// Which functions, types and fields a diff in git's form has changed that are used where it has changed nothing. The
@@ -271,7 +301,7 @@ impl Facts {
             }
             about.files.insert(path.clone());
         }
-        let unread = self.renew(&about, Instant::now());
+        let behind = self.renew(&about, Instant::now());
         let graph = self.graph();
         let before = old(&changes.keys().collect::<Vec<_>>());
         let now = changes.keys().filter_map(|path| Some((path.clone(), self.state(path)?)));
@@ -298,7 +328,7 @@ impl Facts {
             out += &names.untouched(&graph, &changes, &graph.exports_in(&changed), old);
         }
         // What is not read yet comes first, so that no number is taken for the last word.
-        unread.map_or(out.clone(), |unread| unread + SO_FAR + &out)
+        self.say(&behind, &about, &out).map_or(out.clone(), |late| late + SO_FAR + &out)
     }
 
     /// The SHA-256 of a file as it is now.
@@ -361,18 +391,18 @@ impl Facts {
         self.shared.graph.read().unwrap_or_else(|broken| broken.into_inner()).clone()
     }
 
-    /// Has read anew what has changed, and says what of it is not read yet in the languages that are asked for. It waits
+    /// Has read anew what has changed, and gives what of it is not read yet in the languages that are asked for. It waits
     /// for nothing. A question that began at `since` looks at the files once, however often it comes here.
-    fn renew(&self, about: &About, since: Instant) -> Option<String> {
-        let (late, _) = self.look(about, since);
+    fn renew(&self, about: &About, since: Instant) -> Behind {
+        let (behind, _) = self.look(about, since);
         if let Some(names) = &self.names {
             names.ask();
         }
-        late
+        behind
     }
 
     /// The same, with the units that are read from now on, each in its state.
-    fn look(&self, about: &About, since: Instant) -> (Option<String>, Vec<(String, String)>) {
+    fn look(&self, about: &About, since: Instant) -> (Behind, Vec<(String, String)>) {
         let shared = &self.shared;
         let (stale, held, mut unread) = loop {
             let graph = self.graph();
@@ -409,14 +439,11 @@ impl Facts {
                 let mut held = files.held();
                 held.retain(|file| Language::of_unit(file).is_some_and(|of| about.languages.contains(&of)));
                 held.sort_unstable();
-                // Nobody can say of these that they don't matter.
-                let held = held.join(", ");
+                let held: Vec<String> = held.into_iter().map(String::from).collect();
                 (files.stale(&graph, &languages), held)
             };
-            let held =
-                (!held.is_empty()).then(|| format!("not looked at, for another program holds it: {held}\n"));
             if stale.is_empty() {
-                return (held, Vec::new());
+                return (Behind { held, ..Behind::default() }, Vec::new());
             }
             let unread = shared.unread.lock().unwrap_or_else(|broken| broken.into_inner());
             // A new graph comes first and then its units leave those that wait. With another graph than this one they may
@@ -440,50 +467,60 @@ impl Facts {
                 let _ = reader.send(order);
             }
         }
-        let of = stale.iter().filter(|unit| about.languages.contains(&unit.language));
-        let why = |unit: &files::Stale| unread.failed.iter().find(|one| one.unit == unit.unit);
-        let (failed, open): (Vec<&files::Stale>, Vec<&files::Stale>) = of
-            .filter(|unit| {
-                self.reader.is_none() || unread.waiting.contains(&unit.unit) || why(unit).is_some()
-            })
-            .partition(|unit| !unread.waiting.contains(&unit.unit) && why(unit).is_some());
-        // Most often many have one reason.
-        let mut reasons: BTreeMap<String, Vec<&files::Stale>> = BTreeMap::new();
-        for unit in failed {
-            reasons.entry(why(unit).expect("it failed").why.clone()).or_default().push(unit);
+        let mut behind = Behind { held, ..Behind::default() };
+        for unit in stale.into_iter().filter(|unit| about.languages.contains(&unit.language)) {
+            let why = unread.failed.iter().find(|one| one.unit == unit.unit);
+            if self.reader.is_none() || unread.waiting.contains(&unit.unit) {
+                behind.open.push(unit);
+            } else if let Some(why) = why {
+                behind.failed.entry(why.why.clone()).or_default().push(unit);
+            }
         }
-        unread.is_asked |= !open.is_empty();
-        // The files are looked into while the reading goes on.
-        drop(unread);
-        let mut out = held.unwrap_or_default();
-        if !open.is_empty() {
-            out += &format!("not read yet: {}", answer::number(open.len(), "source"));
-            let wrong = self.can_change(about, &open);
+        unread.is_asked |= !behind.open.is_empty();
+        (behind, ordered)
+    }
+
+    /// Says before an answer what of it is behind, or nothing.
+    fn say(&self, behind: &Behind, about: &About, answer: &str) -> Option<String> {
+        let mut out = String::new();
+        if !behind.held.is_empty() {
+            // Nobody can say of these that they don't matter.
+            out += &format!("not looked at, for another program holds it: {}\n", behind.held.join(", "));
+        }
+        if !behind.open.is_empty() {
+            out += &format!("not read yet: {}", answer::number(behind.open.len(), "source"));
+            let unread = behind.open.iter().filter(|unit| unit.is_unread).count();
+            out += &answer::some(unread, ", ", " of them for the first time");
+            let wrong = self.can_change(about, answer, &behind.open);
             if !wrong.is_empty() {
                 out += &format!("; what stands here can change with {}", wrong.join(", "));
             }
             out.push('\n');
         }
-        for (why, units) in reasons {
-            let wrong = self.can_change(about, &units);
+        for (why, units) in &behind.failed {
+            let wrong = self.can_change(about, answer, units);
             let is_named = |unit: &str| {
-                units.iter().any(|one| {
-                    one.unit == unit && one.changed.iter().any(|file| wrong.contains(&file.as_str()))
-                })
+                let of = |one: &&files::Stale| one.unit == unit;
+                units
+                    .iter()
+                    .filter(of)
+                    .any(|one| one.changed.iter().any(|file| wrong.contains(&file.as_str())))
             };
             let names: Vec<&str> = units.iter().map(|one| one.unit.as_str()).collect();
             out += &format!("not read as it is now: {}: {why}\n", shortly(&names, "source", is_named));
         }
-        ((!out.is_empty()).then_some(out), ordered)
+        (!out.is_empty()).then_some(out)
     }
 
-    /// Of all that has changed for these units the files that can make an answer wrong: those it shows, and those in which
-    /// a name stands that it tells of. Of a unit that is a folder it is the unit when a file in it is shown.
-    fn can_change<'a>(&self, about: &About, units: &[&'a files::Stale]) -> Vec<&'a str> {
-        let changed: BTreeSet<&str> =
-            units.iter().flat_map(|unit| unit.changed.iter().map(String::as_str)).collect();
-        let folders: BTreeSet<&str> = units
-            .iter()
+    /// Of all that has changed for these units the files that can make an answer wrong: those it is about or shows, and
+    /// those in which a name stands that it tells of. Of a unit that is a folder it is the unit when it is about a file
+    /// in it.
+    fn can_change<'a>(&self, about: &About, answer: &str, units: &'a [files::Stale]) -> Vec<&'a str> {
+        // One that was never read is no change, and there can be thousands.
+        let changed = || units.iter().filter(|unit| !unit.is_unread);
+        let files: BTreeSet<&str> =
+            changed().flat_map(|unit| unit.changed.iter().map(String::as_str)).collect();
+        let folders: BTreeSet<&str> = changed()
             .filter(|unit| unit.changed.contains(&unit.unit) && !unit.language.is_read_by_file())
             .map(|unit| unit.unit.as_str())
             .collect();
@@ -492,12 +529,21 @@ impl Facts {
             folders.contains(unit) && about.files.iter().any(|file| Path::new(file).starts_with(folder))
         };
         let can = |file: &&str| {
-            about.files.contains(*file) || holds(file) || about.stands_in(&self.shared.root.join(file))
+            about.files.contains(*file)
+                || is_shown(answer, file)
+                || holds(file)
+                || about.stands_in(&self.shared.root.join(file))
         };
-        let mut found: Vec<&str> = changed.into_par_iter().filter(can).collect();
+        let mut found: Vec<&str> = files.into_par_iter().filter(can).collect();
         found.sort_unstable();
         found
     }
+}
+
+/// Whether a file stands in an answer, where a line follows each. Another one can end with its path.
+fn is_shown(answer: &str, file: &str) -> bool {
+    let begins = |at: usize| answer[..at].chars().next_back().is_none_or(|sign| " \n,;(".contains(sign));
+    answer.match_indices(file).any(|(at, _)| begins(at) && answer[at + file.len()..].starts_with(':'))
 }
 
 /// The names of those that matter to an answer, and of the others how many there are; a single one always by its name.

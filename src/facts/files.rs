@@ -53,6 +53,8 @@ pub(super) struct Stale {
     pub unit: String,
     /// The files that are others now, or the unit itself when there is no reading of it.
     pub changed: Vec<String>,
+    /// There is no reading of it by this reader and with these commands, and nobody has just added it.
+    pub is_unread: bool,
     /// One text for the states of all that has changed, of the files that belong to it and of its reader. While that is the
     /// same, what could not be read is not tried again.
     pub state: String,
@@ -87,6 +89,7 @@ impl Readable {
 #[derive(Default)]
 struct Changed<'a> {
     files: BTreeMap<&'a str, &'a str>,
+    is_unread: bool,
     first: bool,
     /// The files of its folder, for a unit that is a folder.
     beside: Vec<(&'a str, &'a str)>,
@@ -277,6 +280,7 @@ impl Files {
                 if let Some(stamp) = self.now.get(unit).filter(|stamp| !is_read && !stamp.held) {
                     let changed = stale.entry(unit).or_default();
                     changed.files.insert(unit, &stamp.sha256);
+                    changed.is_unread = true;
                     // Somebody has just written it, and asks about it before all that the server has not come to yet.
                     changed.first = self.new.contains(unit);
                 }
@@ -364,6 +368,7 @@ impl Files {
                     language,
                     unit: unit.to_string(),
                     changed: changed.files.keys().map(|file| file.to_string()).collect(),
+                    is_unread: changed.is_unread && !changed.first,
                     state: store::state(all_changed),
                     is_gone: changed.files.get(unit).is_some_and(|now| now.is_empty()),
                     first: changed.first,

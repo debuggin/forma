@@ -173,6 +173,26 @@ fn without_a_reader_a_changed_file_is_named() {
     );
 }
 
+/// A callee, a caller or a use can stand in a file that has changed and doesn't name what was asked for.
+#[test]
+fn a_changed_file_that_the_answer_shows_is_named() {
+    let tree = Tree::new(&[("a.cpp", "base"), ("b.cpp", "user"), ("c.cpp", "other")]);
+    let told = tree.state("a.cpp") + &function("base", "a.cpp", 2, 4, "d") + "Z\ta.cpp\twhole\n";
+    let told = told + &tree.state("b.cpp") + &function("user", "b.cpp", 1, 1, "d");
+    let told = told + &edge("user", "base", "call", "b.cpp", 1) + "Z\tb.cpp\twhole\n";
+    tree.take(&(told + &tree.state("c.cpp") + "Z\tc.cpp\twhole\n"));
+    let facts = Facts::open(Store::open(&tree.store()).unwrap(), &tree.root(), None).unwrap();
+    for file in ["a.cpp", "c.cpp"] {
+        std::fs::write(tree.root().join(file), "gone").unwrap();
+    }
+    let answer = facts.answer(&tree.root().join("b.cpp"), 1, 1, Instant::now()).unwrap();
+    assert!(answer.contains("calls 1:\n a.cpp:2 space::base\n"), "{answer}");
+    assert!(
+        answer.starts_with("not read yet: 2 sources; what stands here can change with a.cpp\n"),
+        "{answer}"
+    );
+}
+
 #[test]
 fn a_question_looks_at_the_files_once() {
     let tree = Tree::new(&[("a.cpp", "one")]);

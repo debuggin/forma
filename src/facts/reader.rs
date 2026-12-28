@@ -201,23 +201,22 @@ impl Readers {
             let wait = |open: &Order| turn.wait(open.len(), lock(shared).is_asked);
             wait(&open);
             while let Some(place) = open.first().and_then(|unit| self.places.take_in(&turn, unit.first)) {
-                // Order a mixed reading by estimated MiB. A large Clang tree took about
-                // four per reachable include. Cargo and Go start whole builds of their own.
+                // On a large tree Clang took about 80 MiB to start and four per reachable
+                // include. Cargo and Go started whole builds of their own.
                 let estimate = |unit: &Stale| match unit.language {
-                    Language::Cpp => batches.get(&unit.unit).map_or(0, |&(_, n)| n * 4),
+                    Language::Cpp => batches.get(&unit.unit).map_or(0, |&(_, n)| 80 + n * 4),
                     Language::CSharp => 500,
-                    Language::Go => 1600,
-                    Language::Rust => 2000,
+                    Language::Go | Language::Rust => 2400,
                     _ => 0,
                 };
-                if !open[0].first && !batches.is_empty() {
+                if !(open[0].first && is_asked || batches.is_empty()) {
                     let used: usize = running.iter().map(|one| one.estimate).sum();
                     let room = self.places.starting_room(running.len() + 1).saturating_sub(used);
                     let next = open
                         .iter()
                         .enumerate()
                         .filter(|(_, unit)| estimate(unit) <= room)
-                        .min_by_key(|(_, unit)| std::cmp::Reverse(estimate(unit)));
+                        .min_by_key(|(_, unit)| (!unit.first, std::cmp::Reverse(estimate(unit))));
                     let next = next.or_else(|| (used == 0 && room > 0).then(|| (0, &open[0])));
                     let Some((i, _)) = next else { break };
                     open.swap(0, i);

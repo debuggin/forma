@@ -95,10 +95,12 @@ impl Places {
         self.all - self.all / 4
     }
 
-    /// Leave room for the names reader or the last readers of another tree.
+    /// Each unused place leaves both the start of a reader and its growth to the others.
+    /// Allow for the names reader or the last readers of another tree.
     pub(super) fn starting_room(&self, here: usize) -> usize {
         let others = self.taken.load(Ordering::Relaxed).saturating_sub(here);
-        (self.background() * (STILL_GROWS >> 20) as usize).saturating_sub(others * 1500)
+        let each = 80 + (STILL_GROWS >> 20) as usize;
+        (self.background() * each).saturating_sub(others * 1500)
     }
 
     /// A place, if one is free. What nobody has just changed leaves a quarter of them to the others, and some memory.

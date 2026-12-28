@@ -22,7 +22,7 @@ import forma_start
 
 
 class Settings(unittest.TestCase):
-    def test_an_absent_or_old_python_has_an_install_address(self):
+    def test_an_absent_or_old_python_has_an_install_command(self):
         script = Path(__file__).with_name("build.sh")
         for present in (False, True):
             with self.subTest(present=present):
@@ -31,9 +31,9 @@ class Settings(unittest.TestCase):
                     python.write_text("#!/bin/sh\nexit 1\n", "utf-8")
                     python.chmod(0o755)
                 run = subprocess.run(["sh", str(script), str(self.folder)], capture_output=True,
-                                     env={**os.environ, "PYTHON": python.as_posix()})
+                                     env={**os.environ, "PYTHON": python.as_posix(), "OS": "Windows_NT"})
                 self.assertNotEqual(run.returncode, 0)
-                self.assertIn(b"https://www.python.org/downloads/", run.stderr)
+                self.assertIn(b"winget install", run.stderr)
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

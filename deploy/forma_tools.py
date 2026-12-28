@@ -11,16 +11,39 @@ from functools import cache
 from pathlib import Path
 
 EXE = ".exe" if os.name == "nt" else ""
-RUST = "Rust 1.96 or newer from https://rustup.rs/"
-LLVM = "LLVM 23.1 archive from https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.7"
-WINDOWS_SDK = "MSVC and Windows SDK (Desktop development with C++) from https://visualstudio.microsoft.com/downloads/"
-NEED = {
-    "go": "Go 1.27.4 or newer from https://go.dev/dl/",
-    "dotnet": ".NET 11 SDK from https://dotnet.microsoft.com/download/dotnet/11.0",
-    "cmake": "CMake 3.28 or newer from https://cmake.org/download/",
-    "ninja": "Ninja from https://ninja-build.org/",
-    "cargo": RUST, "rustc": RUST,
-}
+WINDOWS_SDK = ('MSVC and Windows SDK: winget install Microsoft.VisualStudio.2022.BuildTools '
+               '--override "--wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"')
+
+
+def remedies(system, machine):
+    # The Windows LLVM installer lacks the static libraries. Use the full release archive.
+    llvm = "https://github.com/llvm/llvm-project/releases"
+    archive = ""
+    if system == "win32":
+        go, dotnet = "winget install GoLang.Go", "winget install Microsoft.DotNet.SDK.11"
+        rust, cmake = "winget install Rustlang.Rustup", "winget install Kitware.CMake"
+        target = "aarch64" if machine.lower() in ("arm64", "aarch64") else "x86_64"
+        archive = f"clang%2Bllvm-23.1.7-{target}-pc-windows-msvc"
+    elif system == "darwin":
+        go, dotnet, rust, cmake = "brew install go", "brew install --cask dotnet-sdk", "brew install rust", "brew install cmake"
+    else:
+        arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(machine)
+        go = f'curl -fsSL https://go.dev/dl/go1.27.5.linux-{arch}.tar.gz | tar -xzC "$HOME"' if arch else "https://go.dev/dl/"
+        dotnet = "curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 11.0"
+        rust, cmake = "curl -fsSL https://sh.rustup.rs | sh", "sudo apt install cmake"
+        if arch:
+            archive = "LLVM-23.1.7-Linux-" + ("X64" if arch == "amd64" else "ARM64")
+    get = (f'curl -fsSL {llvm}/download/llvmorg-23.1.7/{archive}.tar.xz | tar -xJC "$HOME"'
+           if archive else "brew install llvm" if system == "darwin" else f"{llvm}/tag/llvmorg-23.1.7")
+    return {
+        "llvm": f"LLVM 23.1 archive: {get}", "go": f"Go 1.27.4 or newer: {go}", "dotnet": f".NET 11 SDK: {dotnet}",
+        "cmake": f"CMake 3.28 or newer: {cmake}", "ninja": "Ninja: winget install Ninja-build.Ninja",
+        "cargo": f"Rust 1.96 or newer: {rust}", "rustc": f"Rust 1.96 or newer: {rust}",
+    }
+
+
+NEED = remedies(sys.platform, platform.machine())
+LLVM = NEED["llvm"]
 MINIMUM = {"go": (1, 27, 4), "dotnet": (11,), "cargo": (1, 96), "rustc": (1, 96), "cmake": (3, 28)}
 EXTENSIONS = {
     "cpp": "c cc cpp cxx h hh hpp inl", "rust": "rs", "csharp": "cs csproj", "go": "go",

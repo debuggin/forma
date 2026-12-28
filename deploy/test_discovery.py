@@ -59,6 +59,20 @@ class Discovery(unittest.TestCase):
         self.runtime = "Microsoft.NETCore.App 10.0.14 [runtime]\nMicrosoft.NETCore.App 11.0.0-rc.3 [runtime]"
         self.assertIsNone(tools.Tools(self.env).find("dotnet"))
 
+    def test_commands_for_the_host(self):
+        win = tools.remedies("win32", "AMD64")
+        linux = tools.remedies("linux", "x86_64")
+        mac = tools.remedies("darwin", "arm64")
+        self.assertIn("winget install", win["go"])
+        self.assertIn("Microsoft.DotNet.SDK.11", win["dotnet"])
+        self.assertIn("windows-msvc.tar.xz", win["llvm"])
+        self.assertIn("go1.27.5.linux-amd64.tar.gz", linux["go"])
+        self.assertIn("--channel 11.0", linux["dotnet"])
+        self.assertIn("LLVM-23.1.7-Linux-X64.tar.xz", linux["llvm"])
+        self.assertIn("brew install", mac["go"])
+        for command in [*win.values(), *linux.values(), *mac.values()]:
+            self.assertEqual(len(command.splitlines()), 1)
+
     def test_newest_usable_unless_named(self):
         self.tool("go", "go version go1.9.2")
         go = self.tool("go", "go version go1.27.5", "go/bin")
@@ -133,7 +147,7 @@ class Discovery(unittest.TestCase):
                     with mock.patch.object(build, "PIECES", [piece]), mock.patch("sys.argv", ["", str(folder)]):
                         with contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(said):
                             self.assertEqual(build.main(), int(needs != "none"))
-                    self.assertIn("https://", said.getvalue())
+                    self.assertIn(tools.NEED[piece[1]], said.getvalue())
                     if needs == "waiting":
                         self.assertEqual((folder / "new" / made.name).read_text(), "old")
 
@@ -164,8 +178,8 @@ class Discovery(unittest.TestCase):
             reported = json.loads(tools.prepare(self.env)["FORMA_MISSING"])
         self.assertEqual(list(reported), ["one"])
         self.assertEqual(set(reported["one"]), set(readers))
-        for value in reported["one"].values():
-            self.assertEqual(value.count("https://"), 1)
+        for key, need in (("cpp", "llvm"), ("go", "go"), ("rust", "cargo"), ("csharp", "dotnet")):
+            self.assertEqual(reported["one"][key], tools.NEED[need])
 
     def test_add_finds_the_build_and_preserves_explicit_settings(self):
         self.tool("go", "go version go1.27.4", "go/bin")

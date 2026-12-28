@@ -26,6 +26,13 @@ else
   if [ "$best" -eq 0 ]; then try_python "$(command -v py || :)"; fi
 fi
 if [ "$best" -eq 0 ]; then
-  echo "Forma needs Python 3.11 or newer. Install from https://www.python.org/downloads/" >&2
+  if [ "${OS:-}" = Windows_NT ]; then get='winget install Python.Python.3.13'
+  elif command -v brew >/dev/null; then get='brew install python'
+  elif command -v apt >/dev/null; then get='sudo apt install python3'
+  elif command -v dnf >/dev/null; then get='sudo dnf install python3'
+  elif command -v pacman >/dev/null; then get='sudo pacman -S python'
+  else get='https://www.python.org/downloads/'
+  fi
+  echo "Forma needs Python 3.11 or newer: $get" >&2
   exit 1
 fi

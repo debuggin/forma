@@ -394,38 +394,49 @@ def runtime(tools, keys):
     return env, missing
 
 
+def defaults(keys, root, place, env, path):
+    readers = {key: {"program": program(place, key).as_posix()} for key in sorted(keys)}
+    if "cpp" in readers:
+        readers["cpp"]["commands"] = database(root).as_posix()
+    if "python" in readers:
+        readers["python"]["arguments"] = ["--pyrefly", (place / ("pyrefly" + EXE)).as_posix()]
+    if "csharp" in readers:
+        readers["csharp"]["commands"] = (Path(env["FORMA_STORES"]) / path.stem / "csharp").as_posix()
+    return readers
+
+
 def add(root, place, env):
     keys = languages(root)
     folder = Path(env["FORMA_PROJECTS"])
     folder.mkdir(parents=True, exist_ok=True)
     path, project = next(((p, s) for p, s in projects(env) if Path(s["built"]) == root), (None, None))
-    if path is None:
+    new = path is None
+    if new:
         path = folder / (root.name + ".json")
         if path.exists():
             raise ValueError(f"{path} already names another project")
         project = {"built": root.as_posix()}
     readers = project.setdefault("readers", {})
+    readers.update(defaults(keys - readers.keys(), root, place, env, path))
     for key in sorted(keys):
-        reader = readers.setdefault(key, {"program": program(place, key).as_posix()})
+        reader = readers[key]
         own = reader.get("environment", {})
         tools = Tools(env | own, own=own)
         found, missing = runtime(tools, [key])
-        if key == "cpp" and "commands" not in reader:
-            reader["commands"] = database(root).as_posix()
-        if key == "python":
-            reader.setdefault("arguments", ["--pyrefly", (place / ("pyrefly" + EXE)).as_posix()])
         if key == "csharp":
-            dest = Path(reader.setdefault("commands", (Path(env["FORMA_STORES"]) / path.stem / "csharp").as_posix()))
+            dest = Path(reader.get("commands", Path(env["FORMA_STORES"]) / path.stem / "csharp"))
             binary = Path(reader["program"])
             if binary == program(place, key) and program(place / "new", key).is_file():
                 binary = program(place / "new", key)
-            if binary.is_file() and key not in missing and not (dest / "compile_commands.json").exists():
+            if binary.is_file() and key not in missing and not commands(dest):
                 subprocess.run([binary, "commands", root, dest], cwd=root, env=found,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False)
         print(f"{key}: {reader['program']}", reader.get("commands", ""))
         for name, choice in tools.chosen.items():
             print(f"{name} = {choice}")
-    path.write_text(json.dumps(project, indent=2) + "\n", "utf-8")
+    if new:
+        with path.open("x", encoding="utf-8") as file:
+            file.write(json.dumps(project, indent=2) + "\n")
     print(f"project: {path}")
 
 
@@ -455,10 +466,19 @@ def inspect_projects(env, pool):
     def check(key, values):
         return pool.submit(reader_environment, env, key, dict(values))
 
-    reports, environments, checks = {}, {}, {}
+    reports, environments, checks, extra = {}, {}, {}, {}
     for path, project in settings:
         missing = reports[path.stem] = {}
         readers = project.get("readers", {})
+        if not EXTENSIONS.keys() <= readers.keys():
+            root = Path(project["built"])
+            try:
+                more = languages(root) - readers.keys()
+                if more:
+                    extra[path.stem] = defaults(more, root, Path(__file__).parent, env, path)
+                    readers = readers | extra[path.stem]
+            except (OSError, ValueError):
+                pass  # A project that can't be opened is reported by the server.
         for key, reader in readers.items():
             if not isinstance(reader, dict) or not isinstance(reader.get("program"), str):
                 continue
@@ -471,30 +491,25 @@ def inspect_projects(env, pool):
             if not binary.is_file():
                 need = tools.cpp_need() if key == "cpp" else ""
                 missing[key] = need or f"{binary.name}: sh deploy/build.sh"
-            elif key in ("cpp", "csharp") and isinstance(reader.get("commands"), str) and not (
-                Path(reader["commands"]) / "compile_commands.json"
-            ).is_file():
-                missing[key] = ("compile_commands.json: configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
-                                if key == "cpp" else "C# commands: restore the project and run sh deploy/run.sh add again")
+            elif key in ("cpp", "csharp") and isinstance(reader.get("commands"), str):
+                folder = Path(reader["commands"])
+                if key == "cpp" and not (folder / "compile_commands.json").is_file():
+                    missing[key] = "compile_commands.json: configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+                if key == "csharp" and not commands(folder):
+                    missing[key] = "C# commands: restore the project and run sh deploy/run.sh add again"
             elif key == "python":
                 args = reader.get("arguments", [])
                 if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
                     continue
                 if "--pyrefly" not in args[:-1] or not Path(args[args.index("--pyrefly") + 1]).is_file():
                     missing[key] = "Pyrefly: sh deploy/build.sh"
-        if not EXTENSIONS.keys() <= readers.keys():
-            try:
-                for key in languages(project["built"]) - readers.keys():
-                    missing[key] = 'reader setup: sh deploy/run.sh add "<project folder>"'
-            except (OSError, ValueError):
-                pass  # A project that can't be opened is reported by the server.
     for (project, key), pending in checks.items():
         changes, unavailable = pending.result()
         if unavailable:
             reports[project][key] = unavailable
         elif changes:
             environments.setdefault(project, {})[key] = changes
-    return {"missing": {k: v for k, v in reports.items() if v}, "environment": environments}
+    return {"missing": {k: v for k, v in reports.items() if v}, "environment": environments, "extra": extra}
 
 
 if __name__ == "__main__":

@@ -58,10 +58,7 @@ fn projects(discovery: &Value) -> Result<Projects> {
     let at_once = std::thread::available_parallelism().map_or(4, usize::from);
     let places = Places::new(at_once);
     for file in files {
-        let name = file.file_stem().unwrap_or_default().to_string_lossy();
-        let missing = &discovery["missing"][name.as_ref()];
-        let environment = &discovery["environment"][name.as_ref()];
-        match open(&file, &stores, &places, missing, environment) {
+        match open(&file, &stores, &places, discovery) {
             Ok(trees) => projects.open.push(trees),
             Err(error) => {
                 let broken = format!("the project in {} could not be opened: {error:#}", file.display());
@@ -75,7 +72,11 @@ fn projects(discovery: &Value) -> Result<Projects> {
 
 /// One project: the tree that was built, folders beside it with scripts that need no build, and the readers. Its facts
 /// stand in a folder with the name of its file.
-fn open(file: &Path, stores: &Path, places: &Places, missing: &Value, environment: &Value) -> Result<Trees> {
+fn open(file: &Path, stores: &Path, places: &Places, discovery: &Value) -> Result<Trees> {
+    let name = file.file_stem().context("it has no name")?;
+    let key = name.to_string_lossy();
+    let missing = &discovery["missing"][key.as_ref()];
+    let environment = &discovery["environment"][key.as_ref()];
     let given: Map<String, Value> = serde_json::from_slice(&std::fs::read(file)?)?;
     let known = ["built", "folders", "readers"];
     if let Some(odd) = given.keys().find(|name| !known.contains(&name.as_str())) {
@@ -89,8 +90,14 @@ fn open(file: &Path, stores: &Path, places: &Places, missing: &Value, environmen
             .and_then(|all| all.iter().map(|one| one.as_str().map(PathBuf::from)).collect())
             .context("folders is no list of texts")?,
     };
-    let readers = given.get("readers").and_then(Value::as_object).context("it has no readers")?;
-    let (mut readers, names) = readers_of(readers)?;
+    let mut readers =
+        given.get("readers").and_then(Value::as_object).cloned().context("it has no readers")?;
+    if let Some(extra) = discovery["extra"][key.as_ref()].as_object() {
+        for (language, reader) in extra {
+            readers.entry(language).or_insert_with(|| reader.clone());
+        }
+    }
+    let (mut readers, names) = readers_of(&readers)?;
     // A missing database must not prevent the other readers from opening the tree.
     readers.retain(|r| !missing[r.language.key()].is_string());
     for reader in &mut readers {
@@ -101,7 +108,7 @@ fn open(file: &Path, stores: &Path, places: &Places, missing: &Value, environmen
         }
     }
     let names = names.filter(|_| !missing["names"].is_string());
-    let folder = stores.join(file.file_stem().context("it has no name")?);
+    let folder = stores.join(name);
     std::fs::create_dir_all(&folder)?;
     let mut trees = Trees::new(Base { root, folder, readers, names, places: places.clone(), folders })?;
     for language in LANGUAGES.into_iter().chain([Language::Names]) {
@@ -340,7 +347,8 @@ mod tests {
         }});
         std::fs::write(&file, config.to_string()).unwrap();
         let missing = serde_json::json!({"go": "Go from https://go.dev/dl/", "csharp": "the .NET SDK"});
-        let trees = open(&file, home.path(), &Places::new(1), &missing, &Value::Null).unwrap();
+        let discovery = serde_json::json!({"missing": {"shop": missing}});
+        let trees = open(&file, home.path(), &Places::new(1), &discovery).unwrap();
         let projects = Projects { open: vec![trees], ..Projects::default() };
         let session = projects.notice(&root, None);
         assert!(session.contains("go.dev") && session.contains(".NET"));

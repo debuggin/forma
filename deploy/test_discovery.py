@@ -302,6 +302,25 @@ class Discovery(unittest.TestCase):
         project, = self.projects.glob("*.json")
         self.assertEqual(json.loads(project.read_text("utf-8"))["readers"], {})
 
+    def test_a_new_language_in_a_known_project_leaves_its_file_alone(self):
+        reader = {"program": str(self.file(self.home / "own")), "arguments": ["a", "b"]}
+        path = self.file(self.projects / "shop.json", json.dumps({"built": str(self.root), "readers": {"lua": reader}}))
+        before = path.read_bytes()
+        with mock.patch.object(tools, "languages", return_value={"lua", "python"}):
+            report = tools.prepare(self.env)
+            self.assertNotIn("run.sh add", str(report))
+            self.assertEqual(set(report["extra"]["shop"]), {"python"})
+            tools.add(self.root, self.place, self.env)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_no_commands_before_restore(self):
+        self.tool("dotnet", "11.0.101 [sdk]")
+        reader = {"program": str(self.file(tools.program(self.place, "csharp"))), "commands": str(self.home)}
+        self.file(self.home / "compile_commands.json", "[]")
+        self.file(self.projects / "shop.json", json.dumps({"built": str(self.root), "readers": {"csharp": reader}}))
+        with mock.patch.object(tools, "languages", return_value={"csharp"}):
+            self.assertIn("restore", str(tools.prepare(self.env)["missing"]))
+
 
 if __name__ == "__main__":
     unittest.main()

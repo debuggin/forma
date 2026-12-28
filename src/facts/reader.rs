@@ -58,15 +58,17 @@ struct Open {
 /// A spelling is only a hint for scheduling. Clang resolves the real includes in each unit's own command.
 fn includes(file: &Path) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(file) else { return Vec::new() };
-    text.lines().filter_map(|line| {
-        let name = line.trim_start().strip_prefix("#include")?.trim_start();
-        let end = match name.as_bytes().first()? {
-            b'"' => '"',
-            b'<' => '>',
-            _ => return None,
-        };
-        Some(name[1..].split_once(end)?.0.to_owned())
-    }).collect()
+    text.lines()
+        .filter_map(|line| {
+            let name = line.trim_start().strip_prefix("#include")?.trim_start();
+            let end = match name.as_bytes().first()? {
+                b'"' => '"',
+                b'<' => '>',
+                _ => return None,
+            };
+            Some(name[1..].split_once(end)?.0.to_owned())
+        })
+        .collect()
 }
 
 /// Count distinct includes, including those reached through project headers. One common
@@ -183,7 +185,8 @@ impl Readers {
                         unit.first = true;
                     }
                     for one in &mut running {
-                        if one.language == Language::Cpp && !one.yielded
+                        if one.language == Language::Cpp
+                            && !one.yielded
                             && one.units.iter().skip(1).any(|u| wanted(&u.unit))
                         {
                             // Finish the current source. The rest return to the queue in take().
@@ -203,7 +206,10 @@ impl Readers {
                     // Other languages and a question can always take a free place.
                     let used: usize = running.iter().map(|one| one.includes).sum();
                     let room = (100 * self.places.background()).saturating_sub(used);
-                    let next = open.iter().enumerate().filter(|(_, unit)| used == 0 || breadth(unit) <= room)
+                    let next = open
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, unit)| used == 0 || breadth(unit) <= room)
                         .min_by_key(|(_, unit)| std::cmp::Reverse(breadth(unit)));
                     let Some((i, _)) = next else { break };
                     open.swap(0, i);

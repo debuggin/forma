@@ -40,6 +40,7 @@
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/ConvertUTF.h"
+#include "llvm/Support/InitLLVM.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/SHA256.h"
@@ -1078,6 +1079,9 @@ class GeneratedFactory : public tooling::FrontendActionFactory {
 // path from the root. Given another tree that was built, and a file with the names git keeps in the root, one in a line, whatever
 // else is not in the root is taken from there.
 int main(int count, char** words) {
+#ifdef _WIN32
+    llvm::InitLLVM init(count, words); // Take the Unicode command line as UTF-8, as LLVM's file functions expect.
+#endif
     if (count < 6) {
         llvm::errs() << "needs: folder of the compile database, root, output, then number and of, or these and a list\n";
         return 2;

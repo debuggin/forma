@@ -132,6 +132,20 @@ fn macos() {
     check("arm64-apple-macosx14.0.0");
 }
 
+#[test]
+#[ignore = "needs the C++ reader, named by FORMA_CPP"]
+fn the_database_and_the_source_can_have_unicode_paths() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("café Δ");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("fare.cpp"), "int fare() { return 4; }\nint sell() { return fare(); }\n")
+        .unwrap();
+    let run = reader(&folder, &folder, "fare.cpp", "x86_64-pc-windows-msvc").output().unwrap();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let told = std::fs::read_to_string(folder.join("told.tsv")).unwrap();
+    assert!(told.contains("Z\tfare.cpp\twhole\n"), "{told}");
+}
+
 /// Some sources are compiled into two programs, each time in another way.
 #[test]
 #[ignore = "needs the C++ reader, named by FORMA_CPP"]

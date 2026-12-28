@@ -190,22 +190,34 @@ impl Trees {
     }
 }
 
-/// Deletes what was written into the folder of a tree, and nothing that somebody else has put there.
+/// Deletes the files the server and its readers have written into the folder of a tree, each by its name, and the folder
+/// when nothing else is in it.
 fn clear(folder: &Path) {
-    for reader in LANGUAGES.map(|language| folder.join(language.key())).iter().filter(|path| path.is_dir()) {
+    for reader in LANGUAGES.map(|language| folder.join(language.key())) {
         for name in [DATABASE, KEPT] {
             let _ = std::fs::remove_file(reader.join(name));
         }
         let _ = std::fs::remove_dir(reader);
     }
-    let files = folder.read_dir().into_iter().flatten().flatten().map(|file| file.path());
-    for file in files.filter(|file| file.is_file()) {
-        if file.extension().is_some_and(|end| ["tsv", "list", "err"].iter().any(|own| end == *own)) {
-            let _ = std::fs::remove_file(file);
+    for file in folder.read_dir().into_iter().flatten().flatten() {
+        if is_ours(&file.file_name().to_string_lossy()) {
+            let _ = std::fs::remove_file(file.path());
         }
     }
-    // It stays when there is anything else in it.
     let _ = std::fs::remove_dir(folder);
+}
+
+/// Whether a file has one of the names that are given here: `12.3.tsv`, `.list` or `.err` for what a reader was asked and
+/// told, by the numbers of the server and the run, `names.list`, `names.err`, and `names.0123456789abcdef.tsv`.
+fn is_ours(file: &str) -> bool {
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let is_hash = |text: &str| text.len() == 16 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
+    match file.split('.').collect::<Vec<_>>()[..] {
+        ["names", "list" | "err"] => true,
+        ["names", hash, "tsv"] => is_hash(hash),
+        [server, run, "tsv" | "list" | "err"] => is_number(server) && is_number(run),
+        _ => false,
+    }
 }
 
 /// What the folder of a tree is called.
@@ -235,4 +247,32 @@ fn repository(root: &Path) -> Option<PathBuf> {
         own.join(common.trim())
     };
     shared.canonicalize().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_files_with_our_names_go_with_a_tree() {
+        let folder = tempfile::tempdir().unwrap();
+        let tree = folder.path().join("tree");
+        std::fs::create_dir_all(tree.join("cpp")).unwrap();
+        let ours = [
+            "cpp/compile_commands.json",
+            "cpp/kept.txt",
+            "12.3.tsv",
+            "12.3.err",
+            "names.list",
+            "names.0123456789abcdef.tsv",
+        ];
+        let others = ["notes.tsv", "names.tsv", "12.tsv", "cpp/mine.json", "a.3.list"];
+        ours.iter().chain(&others).for_each(|file| std::fs::write(tree.join(file), "").unwrap());
+        clear(&tree);
+        assert!(ours.iter().all(|file| !tree.join(file).exists()));
+        assert!(others.iter().all(|file| tree.join(file).exists()));
+        others.iter().for_each(|file| std::fs::remove_file(tree.join(file)).unwrap());
+        clear(&tree);
+        assert!(!tree.exists(), "nothing else is in it");
+    }
 }

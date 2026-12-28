@@ -29,6 +29,12 @@ pub struct Place {
     pub globs: Vec<String>,
     /// File types as ripgrep names them.
     pub types: Vec<String>,
+    /// Types to leave out.
+    pub not_types: Vec<String>,
+    /// Also files whose names begin with a dot.
+    pub hidden: bool,
+    /// Also what git ignores.
+    pub ignored: bool,
 }
 
 impl Place {
@@ -51,6 +57,25 @@ pub struct Lines {
     pub multiline: bool,
     pub before: usize,
     pub after: usize,
+    /// The lines without a hit.
+    pub invert: bool,
+    /// Of a line only what fits.
+    pub only_match: bool,
+    /// So many lines of a file at most.
+    pub most: Option<u64>,
+    pub binary: Binary,
+}
+
+/// What becomes of a file that turns out to be no text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Binary {
+    /// As ripgrep does: it is told of when the caller named it, else passed over.
+    #[default]
+    AsNamed,
+    Told,
+    PassedOver,
+    /// It is searched like a text.
+    Text,
 }
 
 /// One line of a file, without its end.
@@ -147,6 +172,11 @@ impl Finder {
         Ok(Self(What::Syntax(Box::new(pattern), lang)))
     }
 
+    /// Whether it gives only the pieces of the lines that fit.
+    pub fn is_only_match(&self) -> bool {
+        matches!(&self.0, What::Text(_, lines) if lines.only_match)
+    }
+
     /// Whether a syntax pattern itself could only be read with errors.
     pub fn has_error(&self) -> bool {
         matches!(&self.0, What::Syntax(pattern, _) if pattern.has_error())
@@ -222,6 +252,9 @@ impl Finder {
                 for name in &place.types {
                     types.select(name);
                 }
+                for name in &place.not_types {
+                    types.negate(name);
+                }
                 walk.add_custom_ignore_filename(".rgignore");
             }
             What::Syntax(_, lang) => {
@@ -231,14 +264,20 @@ impl Finder {
                 types.select("wanted");
             }
         }
-        walk.types(types.build()?);
+        walk.types(types.build()?).hidden(!place.hidden);
+        if place.ignored {
+            walk.standard_filters(false).hidden(!place.hidden);
+        }
         Ok(walk)
     }
 
     fn searcher(&self) -> Searcher {
         let mut searcher = SearcherBuilder::new();
         if let What::Text(_, lines) = &self.0 {
-            searcher.multi_line(lines.multiline).before_context(lines.before).after_context(lines.after);
+            searcher.multi_line(lines.multiline).invert_match(lines.invert).max_matches(lines.most);
+            if !lines.only_match {
+                searcher.before_context(lines.before).after_context(lines.after);
+            }
         }
         searcher.build()
     }
@@ -297,12 +336,15 @@ impl Finder {
         from: impl Read,
         taken: &mut Taken,
     ) -> io::Result<()> {
+        let What::Text(_, lines) = &self.0 else { unreachable!("a syntax pattern is not searched by lines") };
         // ripgrep leaves a file that turns out to be no text, unless it was named itself.
-        searcher.set_binary_detection(if named {
-            BinaryDetection::convert(0)
-        } else {
-            BinaryDetection::quit(0)
+        searcher.set_binary_detection(match lines.binary {
+            Binary::Text => BinaryDetection::none(),
+            Binary::Told => BinaryDetection::convert(0),
+            Binary::AsNamed if named => BinaryDetection::convert(0),
+            Binary::AsNamed | Binary::PassedOver => BinaryDetection::quit(0),
         });
+        taken.only_match = lines.only_match && !lines.invert;
         match &self.0 {
             What::Text(Text::Regex(matcher), _) => {
                 searcher.search_reader(matcher, from, Taking { matcher, taken })
@@ -374,6 +416,8 @@ fn ranges(pattern: &Pattern, lang: SupportLang, path: &Path, text: &str) -> Vec<
 struct Taken {
     /// Without it hits are only counted.
     keep: bool,
+    /// Of a line only what fits is kept.
+    only_match: bool,
     found: Found,
     /// A sign that no text has was seen.
     odd: bool,
@@ -396,7 +440,19 @@ impl<M: Matcher> Sink for Taking<'_, M> {
         let first = hit.line_number().unwrap_or(1) as usize;
         for (i, line) in hit.lines().enumerate() {
             self.taken.found.hits += 1;
-            if self.taken.keep {
+            if self.taken.keep && self.taken.only_match {
+                let lines = &mut self.taken.found.lines;
+                let mut begins = 1;
+                let piece = |found: grep_matcher::Match| {
+                    let text = text(&line[found]);
+                    if !text.is_empty() {
+                        lines.push(Line { number: first + i, text, hit: true, begins, at: 0 });
+                        begins = 0;
+                    }
+                    true
+                };
+                self.matcher.find_iter(line, piece).map_err(|error| io::Error::other(error.to_string()))?;
+            } else if self.taken.keep {
                 let at = self.matcher.find(line).ok().flatten().map_or(0, |found| found.start());
                 self.taken.found.lines.push(Line {
                     number: first + i,

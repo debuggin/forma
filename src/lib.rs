@@ -6,3 +6,4 @@ pub mod find;
 pub mod holders;
 pub mod show;
 pub mod tools;
+pub mod typed;

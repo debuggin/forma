@@ -1,14 +1,16 @@
-//! The two tools: what an agent reads about them, and how their arguments become a question. The arguments have the names
+//! The tools: what an agent reads about them, and how their arguments become a question. The arguments have the names
 //! that agents know from the search tools they already use.
 
 use crate::calls::{TREES, check};
 use crate::find::{Finder, Lines, Place};
-use crate::show::Question;
+use crate::show::{LONGEST, Question};
+use crate::typed;
 use anyhow::{Result, bail};
 use rmcp::model::{JsonObject, MetaObject, Tool, ToolAnnotations};
 use serde_json::{Map, Value, json};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
 /// What an agent is told when it connects.
 pub const INSTRUCTIONS: &str = "\
@@ -24,6 +26,12 @@ const AST_GREP: &str = "\
 Searches code for a piece of syntax, as ast-grep does: a pattern is code in which $NAME stands for any one part and $$$ \
 for any number of them, as in 'foo($A, $$$)'. Line breaks, spaces and comments make no difference. Take it for what a \
 regular expression cannot say, such as calls over several lines. The answer has the form of grep's.";
+
+const SEARCHES: &str = "\
+Answers several searches in one call: a list of grep, git grep, rg and ast-grep commands, each written as in the shell, as in \
+[\"rg -n 'open_image' src -g '*.cpp'\", \"grep -rnE 'a|b' src/libs --include=*.h | head -20\", \"ast-grep -p 'foo($A)' -l cpp src\"]. \
+Patterns and flags mean what they mean there, but grep -r leaves out what git ignores. Each has its answer under it, in \
+the form of grep's. Nothing is run: of pipes only | head -N and | cut -c1-N are read, and no variable or second command; what is not is named.";
 
 /// Said of grep when the compilers' facts are there.
 const WITH_CALLS: &str = " Such a function comes with who calls it, what it calls and how far a change of it reaches, as the \
@@ -98,6 +106,11 @@ pub fn tools() -> Vec<Tool> {
             &["pattern", "lang", "path"],
         ),
     ];
+    let args = json!({
+        "commands": list("The commands, one search in each"),
+        "path": text("The folder they are written for, its whole path; what is no whole path in them counts from it"),
+    });
+    tools.push(tool("searches", SEARCHES, args, &["commands", "path"]));
     if facts {
         let args = json!({
             "path": text("The folder you work in, as in C:/code/project or /home/me/project"),
@@ -116,6 +129,11 @@ pub fn call(name: &str, args: &Map<String, Value>, unwanted: &AtomicBool) -> Res
         bail!("There is no tool '{name}'. There are {}", names.join(", "));
     };
     let args = Args::checked(tool, args)?;
+    let since = Instant::now();
+    if name == "searches" {
+        let folder = args.whole(&args.text("path"))?;
+        return searches(&args.list("commands"), &folder, since, unwanted);
+    }
     if name == "check_change" {
         let since = args.text("since");
         return check(&args.whole(&args.text("path"))?, if since.is_empty() { "HEAD" } else { &since });
@@ -130,18 +148,26 @@ pub fn call(name: &str, args: &Map<String, Value>, unwanted: &AtomicBool) -> Res
                 multiline: args.is_set("multiline"),
                 before: args.count("-B").or(around).unwrap_or(0),
                 after: args.count("-A").or(around).unwrap_or(0),
+                ..Lines::default()
             },
         )?
     } else {
         Finder::syntax(&pattern, &args.text("lang"))?
     };
     let odd = finder.has_error();
-    let place = Place { paths: args.paths()?, globs: args.list("glob"), types: args.list("type") };
+    let place = Place {
+        paths: args.paths()?,
+        globs: args.list("glob"),
+        types: args.list("type"),
+        ..Place::default()
+    };
     let question = Question {
         finder,
         place,
         limit: args.count("head_limit").filter(|limit| *limit > 0),
         only_files: matches!(args.text("output_mode").as_str(), "files_with_matches" | "count"),
+        longest: LONGEST,
+        since,
     };
     let mut answer = question.answer(unwanted)?;
     if answer.starts_with("No hits") {
@@ -153,6 +179,46 @@ pub fn call(name: &str, args: &Map<String, Value>, unwanted: &AtomicBool) -> Res
         }
     }
     Ok(answer)
+}
+
+/// Answers each of these commands under it. Together they have the room of one answer: what is short comes whole, and the
+/// others share what is left.
+fn searches(commands: &[String], folder: &Path, since: Instant, unwanted: &AtomicBool) -> Result<String> {
+    let answer = |command: &String, longest: usize| -> Result<String> {
+        let typed = typed::read(command, folder)?;
+        let (finder, place) = (typed.finder, typed.place);
+        let question = Question {
+            finder,
+            place,
+            limit: typed.limit.filter(|limit| *limit > 0),
+            only_files: typed.only_files,
+            longest,
+            since,
+        };
+        let notes: String = typed.notes.iter().map(|note| format!("{note}\n")).collect();
+        Ok(notes + &question.answer(unwanted)?)
+    };
+    let mut answers: Vec<_> = commands.iter().map(|command| answer(command, LONGEST)).collect();
+    let mut lengths: Vec<usize> = answers.iter().flatten().map(String::len).collect();
+    lengths.sort_unstable();
+    let (mut room, mut share) = (LONGEST, LONGEST);
+    for (at, length) in lengths.iter().enumerate() {
+        share = room / (lengths.len() - at);
+        if *length > share {
+            break;
+        }
+        room -= length;
+    }
+    for (command, one) in commands.iter().zip(&mut answers) {
+        if one.as_ref().is_ok_and(|one| one.len() > share) {
+            *one = answer(command, share);
+        }
+    }
+    let told = commands.iter().zip(answers).map(|(command, one)| {
+        let one = one.unwrap_or_else(|error| format!("Not searched: {error:#}\n"));
+        format!("$ {}\n{one}", command.trim())
+    });
+    Ok(told.collect::<Vec<_>>().join("\n"))
 }
 
 /// Whole paths a call is about, whatever tool it is of.
@@ -252,7 +318,7 @@ impl Args {
 }
 
 /// A path without the steps . and .. in it, so that one file has one path.
-fn plain(path: &Path) -> PathBuf {
+pub(crate) fn plain(path: &Path) -> PathBuf {
     let mut plain = PathBuf::new();
     for part in path.components() {
         match part {

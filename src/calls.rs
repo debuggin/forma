@@ -194,7 +194,7 @@ fn command(root: &Path, words: &[&str]) -> Command {
     git
 }
 
-fn git(root: &Path, words: &[&str]) -> Result<Vec<u8>> {
+pub(crate) fn git(root: &Path, words: &[&str]) -> Result<Vec<u8>> {
     let told = command(root, words).output().context("starting git")?;
     if !told.status.success() {
         let said = String::from_utf8_lossy(&told.stderr);

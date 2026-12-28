@@ -253,3 +253,124 @@ fn the_tools_only_read_and_are_shown_at_once() {
         assert!(tool.description.as_ref().is_some_and(|text| text.len() < 600), "{}", tool.name);
     }
 }
+
+fn typed(tree: &TempDir, commands: &[&str]) -> String {
+    ask(tree, "searches", json!({ "commands": commands })).unwrap()
+}
+
+#[test]
+fn several_commands_have_the_answers_they_have_alone() {
+    let tree = tree(&[
+        ("src/a.cpp", "void f() {\n    word(1);\n}\n"),
+        ("src/b.h", "int Word = 1;\n"),
+        ("c.txt", "a word\nb\n"),
+    ]);
+    let alone = |tool: &str, args: Value| ask(&tree, tool, args).unwrap();
+    let src = tree.path().join("src");
+    let told = typed(
+        &tree,
+        &[
+            "rg -n word src -g '*.cpp'",
+            "grep -rnz x src",
+            "grep -rin 'word' src --include=*.h",
+            "sg -p 'word($A)' -l cpp src",
+        ],
+    );
+    let want = format!(
+        "$ rg -n word src -g '*.cpp'\n{}\n$ grep -rnz x src\nNot searched: the flag -z is not read here, and could change \
+         what is found\n\n$ grep -rin 'word' src --include=*.h\n{}\n$ sg -p 'word($A)' -l cpp src\n{}",
+        alone("grep", json!({ "pattern": "word", "path": src, "glob": "*.cpp" })),
+        alone("grep", json!({ "pattern": "word", "path": src, "glob": "*.h", "-i": true })),
+        alone("ast_grep", json!({ "pattern": "word($A)", "lang": "cpp", "path": src })),
+    );
+    assert_eq!(told, want);
+}
+
+#[test]
+fn one_with_many_hits_takes_no_room_from_the_others() {
+    let many = "word word word word word word word word word word\n".repeat(2000);
+    let few = "name name name name name name name name name name\n".repeat(20);
+    let tree = tree(&[("a.txt", &many), ("b.txt", &few), ("c.txt", "one\n")]);
+    let told = typed(&tree, &["rg word", "rg one", "rg name", "rg word a.txt"]);
+    let answers: Vec<&str> = told.split("$ rg ").collect();
+    assert_eq!(answers[2], "one\n1 hit in 1 file, from ROOT\nc.txt\n1:one\n\n");
+    assert_eq!(answers[3].matches(":name").count(), 20, "{}", answers[3]);
+    let shown = [answers[1], answers[4]].map(|one| one.matches(":word").count());
+    assert!(shown[0] > 200 && shown[0].abs_diff(shown[1]) < 5, "{shown:?}");
+    assert!(
+        answers[1].contains(&format!("Not shown: {} hits in 1 file\n", 2000 - shown[0])),
+        "{}",
+        answers[1]
+    );
+    assert!(told.len() < 32_000, "{}", told.len());
+}
+
+#[test]
+fn flags_mean_what_they_mean_to_their_programs() {
+    let tree = tree(&[
+        ("src/a.txt", "one two\ntwo\nthree\ntwo.five\n"),
+        ("src/b.md", "two\n"),
+        ("src/.c.txt", "two\n"),
+        ("src/old/d.txt", "two\n"),
+        ("src/e.bin", "two\0\n"),
+        ("f.log", "two\n"),
+        (".gitignore", "*.log\n"),
+    ]);
+    let hits = |command: &str| -> Vec<String> {
+        let told = typed(&tree, &[command]);
+        let is_hit =
+            |line: &&str| line.split_once(':').is_some_and(|(number, _)| number.parse::<usize>().is_ok());
+        told.lines().skip(1).filter(is_hit).map(String::from).collect()
+    };
+    assert_eq!(hits("grep -n two src/a.txt"), ["1:one two", "2:two", "4:two.five"]);
+    assert_eq!(hits("grep -nv two src/a.txt"), ["3:three"]);
+    assert_eq!(hits("grep -no 't[a-z]*' src/a.txt"), ["1:two", "2:two", "3:three", "4:two"]);
+    assert_eq!(hits("grep -nx two src/a.txt"), ["2:two"]);
+    assert_eq!(hits("grep -nF two. src/a.txt"), ["4:two.five"]);
+    assert_eq!(hits("grep -nw -e one -e five src/a.txt"), ["1:one two", "4:two.five"]);
+    assert_eq!(hits("grep -n -m1 two src/a.txt"), ["1:one two"]);
+    assert_eq!(hits("grep -n two src/a.txt | head -2 | cut -c1-80"), ["1:one two", "2:two"]);
+    assert_eq!(hits("grep -rn '^two$' src --exclude-dir=old --exclude='*.md'"), ["1:two", "2:two"]);
+    assert_eq!(
+        hits("grep -n '^two$' src/*"),
+        ["2:two", "1:two"],
+        "{}",
+        typed(&tree, &["grep -n '^two$' src/*"])
+    );
+    assert_eq!(hits("rg -n '^two$' src -T md"), ["2:two", "1:two"]);
+    assert_eq!(hits("rg -n '^two$' . -uu -g '*.{txt,log}'"), ["1:two", "1:two", "2:two", "1:two"]);
+    assert_eq!(hits("rg -nS 'TWO'").len(), 0);
+    assert_eq!(hits("rg -na 'two' src/e.bin").len(), 1);
+    assert!(typed(&tree, &["grep -rn two src"]).contains("\ne.bin\n no text, but it has a hit\n"));
+    assert!(
+        typed(&tree, &["grep -n two nowhere src/a.txt"])
+            .contains("There is no file or folder nowhere\n3 hits")
+    );
+    assert!(typed(&tree, &["grep -n two src"]).contains("Not searched: "));
+}
+
+#[test]
+fn git_grep_searches_what_git_keeps() {
+    let folder = TempDir::new().unwrap();
+    let git = |words: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        assert!(git.arg("-C").arg(folder.path()).args(words).output().unwrap().status.success());
+    };
+    git(&["init", "-q"]);
+    fs::create_dir(folder.path().join("src")).unwrap();
+    for file in ["src/a.go", "src/b.lua", "new.go"] {
+        fs::write(folder.path().join(file), "word|x\n").unwrap();
+    }
+    git(&["add", "src"]);
+    let told = typed(
+        &folder,
+        &["git grep -n 'word|x'", "git grep -nE 'word\\|' -- '*.go'", "git -C src grep -l word"],
+    );
+    let want = [
+        "$ git grep -n 'word|x'\n2 hits in 2 files, from ROOT/src\na.go\n1:word|x\n",
+        "a.go\n1:word|x\n\n$ git -C src grep -l word\n2 hits in 2 files, from ROOT/src\na.go:1\nb.lua:1\n",
+    ];
+    assert!(want.iter().all(|want| told.contains(want)) && !told.contains("new.go"), "{told}");
+    let told = typed(&folder, &["git grep -n word HEAD -- src", "git log -n 1"]);
+    assert!(told.contains("'HEAD' is no path here") && told.contains("'git log' is not read here"), "{told}");
+}

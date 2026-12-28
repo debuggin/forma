@@ -467,6 +467,7 @@ dependencies = [
  "forma-lines",
  "forma-postgres",
  "forma-shell",
+ "globset",
  "grep-matcher",
  "grep-pcre2",
  "grep-regex",

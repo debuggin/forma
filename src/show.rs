@@ -16,7 +16,7 @@ use std::time::Instant;
 
 /// So many characters are shown as lines; what is beyond is counted for each file. An agent's program cuts off or puts
 /// away an answer that is much longer.
-const LONGEST: usize = 30_000;
+pub const LONGEST: usize = 30_000;
 /// Functions come whole when there are no more of them, and no more lines in all of them together.
 const FEW: usize = 3;
 const FEW_LINES: usize = 120;
@@ -34,6 +34,10 @@ pub struct Question {
     pub limit: Option<usize>,
     /// Only the files with their counts.
     pub only_files: bool,
+    /// So many characters are shown as lines.
+    pub longest: usize,
+    /// When the call began that this is asked in.
+    pub since: Instant,
 }
 
 /// One file as it was read for the answer.
@@ -91,7 +95,7 @@ impl Question {
         let mut shown = Vec::new();
         let mut size = 0;
         let mut next = 0;
-        while next < files.len() && room > 0 && size < LONGEST {
+        while next < files.len() && room > 0 && size < self.longest {
             if unwanted.load(Ordering::Relaxed) {
                 bail!("nobody waits for the answer");
             }
@@ -112,24 +116,24 @@ impl Question {
                 }
             }
         }
-        let all = next == files.len() && self.limit.is_none();
+        let all = next == files.len() && self.limit.is_none() && !self.finder.is_only_match();
         let whole = whole(&shown, all);
         // Of a few hits it is worth to know who uses what is made there.
         let few = all && shown.iter().map(|file| file.found.hits).sum::<usize>() <= FEW;
-        let since = Instant::now();
+        let since = self.since;
         let (behind, callers) = callers_of(&shown, &whole, since);
         *out += &behind;
         // What is said of callers takes no room from the hits.
-        let mut said = behind.len();
+        let mut end = self.longest + behind.len();
         // What finds no room any more, with its hits.
         let mut rest: Vec<Counted> = Vec::new();
         for ((at, file), counted) in shown.iter().enumerate().zip(files.iter()) {
-            let left = if room == 0 || out.len() >= LONGEST + said {
+            let left = if room == 0 || out.len() >= end {
                 file.found.hits
             } else {
                 let told =
                     |holder: &Holder| callers.get(&(at, holder.first, holder.last)).map(String::as_str);
-                let left = file.write(out, &whole, &told, &mut said, &mut room, since);
+                let left = file.write(out, &whole, &told, &mut end, &mut room, since);
                 if few {
                     file.tied(out, &whole, since);
                 }
@@ -225,13 +229,13 @@ impl Shown {
     }
 
     /// Writes the file with its hits and returns how many of them found no room.
-    /// `told` says of a function who calls it, and `said` counts the room this takes.
+    /// `told` says of a function who calls it, and moves the `end` by the room this takes.
     fn write<'a>(
         &self,
         out: &mut String,
         whole: &[(usize, Holder)],
         told: &dyn Fn(&Holder) -> Option<&'a str>,
-        said: &mut usize,
+        end: &mut usize,
         room: &mut usize,
         since: Instant,
     ) -> usize {
@@ -249,7 +253,7 @@ impl Shown {
             if line.number <= done {
                 continue;
             }
-            if out.len() >= LONGEST + *said || line.begins > 0 && *room == 0 {
+            if out.len() >= *end || line.begins > 0 && *room == 0 {
                 let left = self.found.lines.iter().filter(|l| l.number >= line.number);
                 return left.map(|l| l.begins).sum();
             }
@@ -262,7 +266,7 @@ impl Shown {
                 .unwrap();
                 if let Some(callers) = holder.and_then(told) {
                     write!(out, ", {callers}").unwrap();
-                    *said += callers.len() + 2;
+                    *end += callers.len() + 2;
                 }
                 out.push('\n');
                 around = holder;
@@ -372,7 +376,14 @@ mod tests {
         }
         let finder = Finder::text("word", Lines::default()).unwrap();
         let place = Place { paths: vec![folder.path().to_path_buf()], ..Place::default() };
-        let question = Question { finder, place, limit: None, only_files: false };
+        let question = Question {
+            finder,
+            place,
+            limit: None,
+            only_files: false,
+            longest: LONGEST,
+            since: Instant::now(),
+        };
         let nobody = AtomicBool::new(false);
         let mut counts = question.finder.count(&question.place, &nobody).unwrap();
         // Between the counting and the reading an agent takes one away.

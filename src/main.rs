@@ -57,8 +57,11 @@ fn projects() -> Result<Projects> {
     files.sort();
     let at_once = std::thread::available_parallelism().map_or(4, usize::from);
     let places = Places::new(at_once);
+    let missing: Value =
+        std::env::var("FORMA_MISSING").ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     for file in files {
-        match open(&file, &stores, &places) {
+        let name = file.file_stem().unwrap_or_default().to_string_lossy();
+        match open(&file, &stores, &places, &missing[name.as_ref()]) {
             Ok(trees) => projects.open.push(trees),
             Err(error) => {
                 let broken = format!("the project in {} could not be opened: {error:#}", file.display());
@@ -72,7 +75,7 @@ fn projects() -> Result<Projects> {
 
 /// One project: the tree that was built, folders beside it with scripts that need no build, and the readers. Its facts
 /// stand in a folder with the name of its file.
-fn open(file: &Path, stores: &Path, places: &Places) -> Result<Trees> {
+fn open(file: &Path, stores: &Path, places: &Places, missing: &Value) -> Result<Trees> {
     let given: Map<String, Value> = serde_json::from_slice(&std::fs::read(file)?)?;
     let known = ["built", "folders", "readers"];
     if let Some(odd) = given.keys().find(|name| !known.contains(&name.as_str())) {
@@ -87,10 +90,19 @@ fn open(file: &Path, stores: &Path, places: &Places) -> Result<Trees> {
             .context("folders is no list of texts")?,
     };
     let readers = given.get("readers").and_then(Value::as_object).context("it has no readers")?;
-    let (readers, names) = readers_of(readers)?;
+    let (mut readers, names) = readers_of(readers)?;
+    // A missing database must not prevent the other readers from opening the tree.
+    readers.retain(|r| !missing[r.language.key()].is_string());
+    let names = names.filter(|_| !missing["names"].is_string());
     let folder = stores.join(file.file_stem().context("it has no name")?);
     std::fs::create_dir_all(&folder)?;
-    Trees::new(Base { root, folder, readers, names, places: places.clone(), folders })
+    let mut trees = Trees::new(Base { root, folder, readers, names, places: places.clone(), folders })?;
+    for language in LANGUAGES.into_iter().chain([Language::Names]) {
+        if let Some(why) = missing[language.key()].as_str() {
+            trees.missing.insert(language, format!("{} needs {why}", language.name()));
+        }
+    }
+    Ok(trees)
 }
 
 /// The readers of the languages, and the one for names with its file.
@@ -210,10 +222,14 @@ async fn answer(State(door): State<Arc<Door>>, request: Request) -> Response {
         "/update" => match to_bytes(request.into_body(), LONGEST_PATH).await {
             Ok(folder) => {
                 let folder = PathBuf::from(String::from_utf8_lossy(&folder).trim());
+                let mut notice = String::new();
                 if folder.is_absolute() {
+                    if let Some(projects) = TREES.get() {
+                        notice = projects.notice(&folder, None);
+                    }
                     update(vec![folder], None);
                 }
-                StatusCode::ACCEPTED.into_response()
+                (StatusCode::ACCEPTED, notice).into_response()
             }
             Err(_) => StatusCode::BAD_REQUEST.into_response(),
         },
@@ -274,6 +290,39 @@ async fn told_to_stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_notice_for_the_hits_that_need_it() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("café Δ");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join("a.go"), "package a\nfunc fare() {}\nfunc fares() {}\n").unwrap();
+        std::fs::write(root.join("note.txt"), "ticket\n").unwrap();
+        let file = home.path().join("shop.json");
+        let config = serde_json::json!({"built": root, "readers": {
+            "go": {"program": "no-go"}, "csharp": {"program": "no-cs", "commands": "absent"}
+        }});
+        std::fs::write(&file, config.to_string()).unwrap();
+        let missing = serde_json::json!({"go": "Go from https://go.dev/dl/", "csharp": "the .NET SDK"});
+        let trees = open(&file, home.path(), &Places::new(1), &missing).unwrap();
+        let projects = Projects { open: vec![trees], ..Projects::default() };
+        let session = projects.notice(&root, None);
+        assert!(session.contains("go.dev") && session.contains(".NET"));
+        assert!(projects.notice(home.path(), None).is_empty());
+        assert!(TREES.set(projects).is_ok());
+        let ask = |pattern: &str, mode: &str| {
+            let args = serde_json::json!({"path": [root], "pattern": pattern, "output_mode": mode});
+            call("grep", args.as_object().unwrap(), &AtomicBool::new(false)).unwrap()
+        };
+        for mode in ["content", "count"] {
+            let answer = ask("fare", mode);
+            assert!(answer.contains("2 hits") && answer.contains("a.go"), "{answer}");
+            assert_eq!(answer.matches("go.dev").count(), 1, "{answer}");
+            assert!(!answer.contains(".NET") && !answer.contains("no reader"), "{answer}");
+        }
+        let text = ask("ticket", "content");
+        assert!(text.ends_with("note.txt\n1:ticket\n") && !text.contains("needs"), "{text}");
+    }
 
     #[test]
     fn a_project_names_its_readers() {

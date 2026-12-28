@@ -3,9 +3,9 @@
 
 use super::commands::{DATABASE, KEPT};
 use super::store::{self, Store};
-use super::{Facts, LANGUAGES, Places, Reader, Readers};
+use super::{Facts, LANGUAGES, Language, Places, Reader, Readers};
 use anyhow::{Context, Result};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -54,6 +54,24 @@ pub struct Projects {
 }
 
 impl Projects {
+    /// At session start the whole project matters. In a search only the languages with hits do.
+    pub fn notice(&self, path: &Path, language: Option<Language>) -> String {
+        let applies = |key: &Language| language.is_none_or(|lang| lang == *key || *key == Language::Names);
+        if !self.open.iter().any(|trees| trees.missing.keys().any(applies)) {
+            return String::new();
+        }
+        let Some(trees) = self.open.iter().find(|trees| trees.tree(path).is_some()) else {
+            return String::new();
+        };
+        trees
+            .missing
+            .iter()
+            .filter(|(key, _)| applies(key))
+            .map(|(_, line)| line.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     /// The facts on the tree or named folder a file is in. None when it is in no project.
     pub fn of(&self, file: &Path) -> Result<Option<Arc<Facts>>> {
         self.open.iter().find_map(|trees| trees.of(file).transpose()).transpose()
@@ -77,6 +95,7 @@ impl Projects {
 
 pub struct Trees {
     base: Base,
+    pub missing: BTreeMap<Language, String>,
     /// The tree that was built comes first.
     homes: Vec<Home>,
     places: Places,
@@ -104,7 +123,7 @@ impl Trees {
             store::remove(&folder.path().join(ONCE))?;
         }
         let places = base.places.apart();
-        let trees = Self { base, homes, places, open: Mutex::default() };
+        let trees = Self { base, homes, places, open: Mutex::default(), missing: BTreeMap::new() };
         trees.tidy();
         Ok(trees)
     }

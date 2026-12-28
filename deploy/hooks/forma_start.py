@@ -93,7 +93,8 @@ def tell_folder(url, token):
         return  # The folder is gone.
     asked = urllib.request.Request(url.removesuffix("/mcp") + "/update", here, {"Authorization": f"Bearer {token}"})
     try:
-        urllib.request.urlopen(asked, timeout=0.3).close()
+        with urllib.request.urlopen(asked, timeout=0.3) as response:
+            return response.read().decode("utf-8")
     except TimeoutError:
         return  # It has been told, and is busy.
     except urllib.error.HTTPError as refused:
@@ -285,16 +286,22 @@ def main():
                 elif not answers(url):
                     start(program, folder, env, url, until)
         if word == "session":
-            tell_folder(url, env["FORMA_TOKEN"])
+            line = tell_folder(url, env["FORMA_TOKEN"])
+            if line:
+                say(line)
     except (OSError, ValueError, LookupError) as e:
         if word == "session":
             line = f"The code search forma is not there: {e}. Tell the user, and search without it."
-            steps = {"injectSteps": [{"systemMessage": {"systemMessage": line}}]}
-            print(json.dumps(steps) if sys.argv[4:] == ["antigravity"] else line)
+            say(line)
             return 0
         print(f"run: {e}", file=sys.stderr)
         return 1
     return 0
+
+
+def say(line):
+    steps = {"injectSteps": [{"systemMessage": {"systemMessage": line}}]}
+    print(json.dumps(steps) if sys.argv[4:] == ["antigravity"] else line)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
 //! Makes the answer: the hits as lines, each under its file and its function. A function that has them all, or few
 //! that have, comes whole.
 
-use crate::calls::{callers, calls, tied};
-use crate::facts::Written;
+use crate::calls::{TREES, callers, calls, tied};
+use crate::facts::{Language, Written};
 use crate::find::{Counted, Counts, Finder, Found, Place};
 use crate::holders::{Holder, at, known, language};
 use anyhow::{Result, bail};
@@ -72,6 +72,18 @@ impl Question {
             write!(out, "{} in {files}, from {}", number(hits, "hit"), slashes(&root))?;
         }
         out.push('\n');
+        if let Some(projects) = TREES.get() {
+            let mut told = std::collections::BTreeSet::new();
+            for file in &counts.files {
+                if let Some(language) = Language::of(&file.path) {
+                    let notice = projects.notice(&file.path, Some(language));
+                    told.extend(notice.lines().map(str::to_owned));
+                }
+            }
+            for notice in told {
+                writeln!(out, "{notice}")?;
+            }
+        }
         if hits > 0 && self.only_files {
             list(&mut out, &counts.files, &root);
         }

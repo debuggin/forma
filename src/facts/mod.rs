@@ -271,9 +271,8 @@ impl Facts {
         let behind = self.renew(&about, since);
         let Some(language) = Language::of(file) else { return (behind, about, None) };
         if self.reader.is_some() && !self.readers.iter().any(|(known, _)| known.language == language) {
-            let why =
-                format!("callers and callees are not known: no reader for {} is set up\n", language.name());
-            return (Behind::default(), about, Some(why));
+            // The search reports the missing tool once, even for hits outside a function.
+            return (Behind::default(), about, None);
         }
         let graph = self.graph();
         let state = self.path(file).and_then(|path| self.state(&path));

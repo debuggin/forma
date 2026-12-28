@@ -64,6 +64,16 @@ class Settings(unittest.TestCase):
 
 
 class Hook(unittest.TestCase):
+    def test_session_shows_the_reply_once_even_for_antigravity(self):
+        line = "Go needs Go from https://go.dev/dl/"
+        with mock.patch.object(forma_start, "settings", return_value={"FORMA_LISTEN": "localhost", "FORMA_TOKEN": ""}):
+            with mock.patch.object(forma_start, "answers", return_value=True), mock.patch.object(
+                forma_start, "tell_folder", return_value=line
+            ):
+                self.assertEqual(self.said(), line + "\n")
+                step = json.loads(self.said("antigravity"))["injectSteps"]
+                self.assertEqual(step, [{"systemMessage": {"systemMessage": line}}])
+
     def test_the_only_agent_gets_the_interpreter_that_worked(self):
         server = agents.Server.__new__(agents.Server)
         server.name, server.url, server.token, server.reading, server.earlier = "forma", "", "", "", []

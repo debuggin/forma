@@ -194,11 +194,15 @@ fn syntax_is_found_over_lines_and_in_headers() {
 fn a_piece_of_syntax_over_several_lines_counts_once() {
     let text = "call(1,\n     2,\n     3);\n".repeat(3);
     let tree = tree(&[("a.lua", &text)]);
-    let ask = |limit: usize| typed(&tree, &[&format!("ast-grep -p 'call($$$)' -l lua | head -{limit}")]);
-    let answer = ask(1);
-    let want = "$ ast-grep -p 'call($$$)' -l lua | head -1\n3 hits in 1 file, from ROOT\na.lua\n1:call(1,\n2:     2,\n3:     3);\nNot shown: 2 hits in 1 file\na.lua:2\n";
-    assert_eq!(answer, want);
-    assert!(!ask(3).contains("Not shown"));
+    let search = "ast-grep -p 'call($$$)' -l lua";
+    let answer = typed(&tree, &[search]);
+    assert!(answer.starts_with(&format!("$ {search}\n3 hits in 1 file, from ROOT\na.lua\n")), "{answer}");
+    assert!(answer.ends_with("7:call(1,\n8:     2,\n9:     3);\n"), "{answer}");
+
+    // A pipe counts the lines of those matches.
+    let head = |n: usize| typed(&tree, &[&format!("{search} | head -{n}")]);
+    assert_eq!(head(1), format!("$ {search} | head -1\n1 line, from ROOT\na.lua\n1:call(1,\n"));
+    assert!(head(3).ends_with("1:call(1,\n2:     2,\n3:     3);\n"));
 }
 
 #[test]

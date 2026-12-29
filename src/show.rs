@@ -137,6 +137,8 @@ struct Detail {
     first: usize,
     last: usize,
     brief: String,
+    /// The brief says who calls a function.
+    is_told: bool,
     body: Option<String>,
 }
 
@@ -248,6 +250,7 @@ impl Answer {
                 let group = &lines[first..next];
                 let mut body = None;
                 let mut brief = String::new();
+                let mut is_told = false;
                 let mut hint = String::new();
                 if let Some(h) = holder {
                     writeln!(self.text, " in {} {}-{}", h.name, h.first, h.last).unwrap();
@@ -261,7 +264,9 @@ impl Answer {
                     if hit && expand && separate {
                         body = full(&source, h, group);
                     }
-                    if let Some(summary) = callers.get(&(index, h.first, h.last)) {
+                    let summary = callers.get(&(index, h.first, h.last));
+                    is_told = summary.is_some();
+                    if let Some(summary) = summary {
                         brief += summary;
                     }
                     let complete = group
@@ -311,6 +316,7 @@ impl Answer {
                         first: h.first,
                         last: h.last,
                         brief,
+                        is_told,
                         body,
                     });
                 }
@@ -374,7 +380,16 @@ impl Answer {
 /// One budget across the list. Short answers leave their share for longer ones.
 /// Finish fitting all requested lines before including any extra source.
 pub(crate) fn render(mut answers: Vec<Answer>, since: Instant) -> String {
-    let mut room = LONGEST;
+    let without = |count: usize| {
+        format!(
+            "Not shown, for the answer is full: who calls {count} of the functions. Ask for fewer files or lines.\n"
+        )
+    };
+    // Silence would say that nobody calls them. The room for the note is needed only when not all fits.
+    let briefs = |answer: &Answer| answer.details.iter().map(|detail| detail.brief.len()).sum::<usize>();
+    let all: usize = answers.iter().map(|answer| answer.len() + briefs(answer)).sum();
+    let told = answers.iter().flat_map(|answer| &answer.details).filter(|detail| detail.is_told).count();
+    let mut room = if all > LONGEST && told > 0 { LONGEST - without(told).len() } else { LONGEST };
     let mut order: Vec<_> = (0..answers.len()).collect();
     order.sort_by_key(|&i| answers[i].len());
     for (at, &index) in order.iter().enumerate() {
@@ -385,15 +400,19 @@ pub(crate) fn render(mut answers: Vec<Answer>, since: Instant) -> String {
     // Never lose a requested place to an annotation, even in a large batch.
     for answer in &mut answers {
         answer.details.retain(|d| d.range.end <= answer.text.len());
-        for detail in &mut answer.details {
-            if detail.brief.len() <= room {
-                room -= detail.brief.len();
-            } else {
-                detail.brief.clear();
-            }
+    }
+    // The short ones first, so that as many as possible are there.
+    let mut briefs: Vec<_> = answers.iter_mut().flat_map(|answer| &mut answer.details).collect();
+    briefs.sort_by_key(|detail| detail.brief.len());
+    for detail in briefs {
+        if detail.brief.len() <= room {
+            room -= detail.brief.len();
+        } else {
+            detail.brief.clear();
         }
     }
     let mut out = String::new();
+    let mut untold = 0;
     for answer in answers {
         out += &answer.start;
         let mut last = 0;
@@ -413,10 +432,14 @@ pub(crate) fn render(mut answers: Vec<Answer>, since: Instant) -> String {
                     continue;
                 }
             }
+            untold += usize::from(detail.is_told && detail.brief.is_empty());
             out += &detail.brief;
         }
         out += &answer.text[last..];
         out += &answer.end;
+    }
+    if untold > 0 {
+        out += &without(untold);
     }
     // Even the command names, warnings or file list alone can exceed the client's room.
     if out.len() > LONGEST {
@@ -529,6 +552,36 @@ fn slashes(path: &Path) -> String {
 mod tests {
     use super::*;
     use crate::find::Lines;
+
+    #[test]
+    fn callers_that_do_not_fit_are_counted() {
+        let detail = |at: usize, brief: usize| Detail {
+            range: at..at + 5,
+            file: 0,
+            first: 1,
+            last: 1,
+            brief: "x".repeat(brief) + "\n",
+            is_told: true,
+            body: None,
+        };
+        let answer = |briefs: [usize; 3]| {
+            let details = (0..3).map(|at| detail(at * 5, briefs[at])).collect();
+            let answer = Answer { text: "1:ab\n2:cd\n3:ef\n".into(), details, ..Answer::default() };
+            answer.render(Instant::now())
+        };
+        let all = answer([5, 10, 15]);
+        assert!(all.len() == 15 + 33 && !all.contains("Not shown"), "{all}");
+        // The long ones make room for the short one, wherever it stands.
+        let some = answer([LONGEST, 20_000, 10]);
+        assert!(some.len() <= LONGEST && some.contains("2:cd\n") && some.contains("xxxxxxxxxx\n3:ef\n"));
+        assert!(
+            some.ends_with(
+                "Not shown, for the answer is full: who calls 1 of the functions. Ask for fewer files or lines.\n"
+            ),
+            "{}",
+            &some[some.len() - 200..]
+        );
+    }
 
     #[test]
     fn a_file_that_goes_while_the_answer_is_made_is_named_and_the_others_come() {

@@ -127,7 +127,8 @@ fn a_changed_file_counts_as_it_is_now() {
     let (behind, told) = ask();
     let changed = "indexing has not completed: 1 source left; sell.cpp can change this answer\n";
     assert_eq!(behind.unwrap(), changed);
-    let text = "called by nothing a compiler has read\nname also at, by the text alone: called at sell.cpp:4\n";
+    let text =
+        "called by nothing a compiler has read\nname also at, by the text alone: called at sell.cpp:4\n";
     assert_eq!(told[0].as_ref().unwrap(), text);
     // The call is gone. That it was there says which file matters.
     tree.put("sell.cpp", "int sell();\n");

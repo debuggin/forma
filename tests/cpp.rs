@@ -188,7 +188,8 @@ int plain() try {
         let mut run = reader(folder.path(), folder.path(), "a.cpp", target);
         let database = folder.path().join("compile_commands.json");
         let command = std::fs::read_to_string(&database).unwrap();
-        std::fs::write(&database, command.replace("-fno-exceptions", "-fcxx-exceptions -fexceptions")).unwrap();
+        std::fs::write(&database, command.replace("-fno-exceptions", "-fcxx-exceptions -fexceptions"))
+            .unwrap();
         let run = run.output().unwrap();
         assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
         let told = std::fs::read_to_string(folder.path().join("told.tsv")).unwrap();

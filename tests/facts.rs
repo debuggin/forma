@@ -69,10 +69,7 @@ fn javascript_tells_a_passed_function_from_a_call_on_the_same_line() {
     let takes = "called by nothing for certain\nstored, passed or exported, not called, by 1";
     assert_eq!(short, format!("{takes}: line 2-2 a.send @2\n"));
     let answer = asked(&graph, "offer");
-    assert!(
-        answer.starts_with(&format!("{takes}:\n a.js:2-2 a.send @2\n")),
-        "{answer}"
-    );
+    assert!(answer.starts_with(&format!("{takes}:\n a.js:2-2 a.send @2\n")), "{answer}");
     let answer = asked(&graph, "send");
     assert!(
         answer.contains("references 1 without a call:\n a.js:1-1 a.offer\n")

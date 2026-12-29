@@ -83,9 +83,10 @@ impl Behind {
     /// What of it is of these languages.
     fn of(&self, languages: &BTreeSet<Language>) -> Self {
         let here = |unit: &&files::Stale| languages.contains(&unit.language);
-        let held = self.held.iter().filter(|file| {
-            Language::of_unit(file).is_some_and(|language| languages.contains(&language))
-        });
+        let held = self
+            .held
+            .iter()
+            .filter(|file| Language::of_unit(file).is_some_and(|language| languages.contains(&language)));
         let failed = self.failed.iter().map(|(why, units)| (why, units.iter().filter(here).cloned()));
         let failed = failed.map(|(why, units)| (why.clone(), units.collect::<Vec<_>>()));
         Self {
@@ -148,7 +149,8 @@ enum Found {
 
 /// What is written in these lines of a file, by its own text.
 pub fn written(file: &Path, first: usize, last: usize) -> Written {
-    let mut found = Written { file: file.to_path_buf(), first, last, name: String::new(), is_function: false };
+    let mut found =
+        Written { file: file.to_path_buf(), first, last, name: String::new(), is_function: false };
     if let (Some(language), Ok(text)) = (holders::language(file), std::fs::read(file)) {
         let all = holders::known(language, &text);
         if let Some(one) = all.iter().find(|one| one.first == first && one.last == last && one.code) {

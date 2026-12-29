@@ -511,7 +511,9 @@ impl Graph {
         match units.max() {
             None => Status::Unread,
             Some(false) => Status::Errors,
-            Some(true) => Status::Read(file.and_then(|file| self.skipped.get(file)).cloned().unwrap_or_default()),
+            Some(true) => {
+                Status::Read(file.and_then(|file| self.skipped.get(file)).cloned().unwrap_or_default())
+            }
         }
     }
 

@@ -2,8 +2,8 @@
 //! compiles, in files that have changed since, in lines a build leaves out, and in languages without a reader. A name there
 //! may be the function that is asked about or another one, so that is all an answer says of it.
 
-use super::graph::Graph;
 use super::files::Seen;
+use super::graph::Graph;
 use super::language::Language;
 use super::states::Told;
 use crate::holders::{self, How, Lang, Use};
@@ -181,7 +181,8 @@ impl Now {
                 if everywhere.is_none() && !is_script {
                     continue;
                 }
-                let text = |code, left_out, is_script| Text { code, file: file.to_string(), left_out, is_script };
+                let text =
+                    |code, left_out, is_script| Text { code, file: file.to_string(), left_out, is_script };
                 if is_script {
                     texts.push(text(PYTHON, None, true));
                 }
@@ -200,7 +201,9 @@ impl Now {
         }
         // Of these nothing else is known, so that nobody has listed them.
         if codes.keys().any(|code| matches!(code, Code::Other(_))) {
-            texts.extend(walk(&graph.root, |code| matches!(code, Code::Other(_)) && codes.contains_key(&code)));
+            texts.extend(walk(&graph.root, |code| {
+                matches!(code, Code::Other(_)) && codes.contains_key(&code)
+            }));
         }
         now.seen = Some(seen);
         now.find(&texts, [&graph.root, built], names);
@@ -223,10 +226,8 @@ impl Now {
         }
         let finders: HashMap<Code, Finder> =
             wanted.into_iter().map(|(code, names)| (code, finder(code, names))).collect();
-        let found: Vec<(bool, Vec<(&Name, Place)>)> = texts
-            .par_iter()
-            .filter_map(|text| Some(places(text, roots, finders.get(&text.code)?)))
-            .collect();
+        let found: Vec<(bool, Vec<(&Name, Place)>)> =
+            texts.par_iter().filter_map(|text| Some(places(text, roots, finders.get(&text.code)?))).collect();
         for (text, (is_code, found)) in texts.iter().zip(found) {
             if is_code && text.left_out.as_ref().is_none_or(|lines| !lines.is_empty()) {
                 self.unread.insert(text.code);
@@ -358,10 +359,14 @@ fn places<'a>(
         }
         _ => {
             let is_comment = |at: &Range<usize>| {
-                let begin = bytes[..at.start].iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end + 1);
+                let begin =
+                    bytes[..at.start].iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end + 1);
                 bytes[begin..at.start].windows(sign.len()).any(|part| part == sign)
             };
-            found.iter().map(|(at, ..)| (!is_comment(at)).then_some(Use { how: How::Named, scope: None })).collect()
+            found
+                .iter()
+                .map(|(at, ..)| (!is_comment(at)).then_some(Use { how: How::Named, scope: None }))
+                .collect()
         }
     };
     let place = |((_, line, name), how): ((_, u32, _), Option<Use>)| {

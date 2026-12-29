@@ -83,8 +83,7 @@ impl Without {
                 why.or_else(|| (!projects.broken.is_empty()).then(|| projects.broken.join("; ")))
             }
         };
-        let is_coming =
-            Language::of(file).is_some() && root.is_some() && (is_kept || SETUP.get().is_some());
+        let is_coming = Language::of(file).is_some() && root.is_some() && (is_kept || SETUP.get().is_some());
         Some(Self { failed, is_coming, root })
     }
 

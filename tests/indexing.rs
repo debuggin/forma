@@ -41,8 +41,7 @@ fn tree(folder: &Path, name: &str, build: &str) -> (PathBuf, PathBuf, Trees) {
 
 /// What is said in short of `work`, that ends with this line.
 fn callers(file: &Path, last: usize) -> (String, Vec<Option<String>>) {
-    let work =
-        Written { file: file.to_path_buf(), first: 1, last, name: "work".into(), is_function: true };
+    let work = Written { file: file.to_path_buf(), first: 1, last, name: "work".into(), is_function: true };
     Connections::new(vec![work], Instant::now()).callers()
 }
 

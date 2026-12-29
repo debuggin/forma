@@ -238,7 +238,8 @@ impl Graph {
         let uses = self.uses_now(id, now);
         let of = |way: Way| uses.iter().copied().filter(move |one| one.way == way);
         // Of most languages it is told only that a type is named, also where something of it is built.
-        if of(Way::Builds).next().is_some() || self.language(it.file).is_some_and(Language::tells_who_builds) {
+        if of(Way::Builds).next().is_some() || self.language(it.file).is_some_and(Language::tells_who_builds)
+        {
             self.used(&mut out, "built", nowhere, of(Way::Builds));
         }
         self.used(&mut out, "named", nowhere, of(Way::Names));
@@ -367,7 +368,8 @@ impl Graph {
             }
             // In a batch file it goes there and does not come back.
             let is_goto = self.language_of(function) == Some(Language::Batch);
-            let of = if edge.kind == Kind::Names && !is_goto { &mut users.takers } else { &mut users.callers };
+            let of =
+                if edge.kind == Kind::Names && !is_goto { &mut users.takers } else { &mut users.callers };
             let source = &self.functions[edge.source as usize];
             let file = self.files[edge.file as usize].as_str();
             let user = of.entry((is_test(file), file, source.first, edge.source)).or_default();
@@ -772,7 +774,13 @@ pub(super) fn sort(language: Option<Language>, name: &str, is_text: bool) -> (So
         (Some(Language::Cpp), Some(_)) => Sort::Other,
         (Some(_), Some(_)) if is_text => Sort::Method,
         // The compiler puts the package before it.
-        (Some(Language::Go), _) => if begins.len() > 2 { Sort::Method } else { Sort::Function },
+        (Some(Language::Go), _) => {
+            if begins.len() > 2 {
+                Sort::Method
+            } else {
+                Sort::Function
+            }
+        }
         _ => Sort::Other,
     };
     (sort, scope)

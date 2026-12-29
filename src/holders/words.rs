@@ -131,9 +131,10 @@ fn is_prototype(around: &[(Node, Option<&str>)]) -> bool {
 
 /// The name of the innermost type around a place.
 fn type_around(around: &[(Node, Option<&str>)], text: &[u8]) -> Option<String> {
-    let of = around.iter().rev().find(|(node, _)| {
-        ["class_specifier", "struct_specifier", "union_specifier"].contains(&node.kind())
-    });
+    let of = around
+        .iter()
+        .rev()
+        .find(|(node, _)| ["class_specifier", "struct_specifier", "union_specifier"].contains(&node.kind()));
     let name = of?.0.child_by_field_name("name")?;
     Some(super::read(name, text))
 }
@@ -145,7 +146,10 @@ fn is_declared(around: &[(Node, Option<&str>)]) -> bool {
             return false;
         }
         let kind = around[at - 1].0.kind();
-        if ["declar", "defin", "_item", "signature", "_spec", "parameter"].iter().any(|one| kind.contains(one)) {
+        if ["declar", "defin", "_item", "signature", "_spec", "parameter"]
+            .iter()
+            .any(|one| kind.contains(one))
+        {
             return true;
         }
     }
@@ -157,7 +161,9 @@ fn used(around: &[(Node, Option<&str>)], text: &[u8], place: &Range<usize>) -> H
     let (leaf, field) = around[around.len() - 1];
     let before = text[..place.start].trim_ascii_end();
     let ends = |sign: &str| before.ends_with(sign.as_bytes());
-    let of = ends(".") && !ends("..") || ends("->") || ends(":") && !ends("::") && leaf.language().name() == Some("lua");
+    let of = ends(".") && !ends("..")
+        || ends("->")
+        || ends(":") && !ends("::") && leaf.language().name() == Some("lua");
     let mut after = text[place.end..].trim_ascii_start();
     if let Some(types) = after.strip_prefix(b"::<").or_else(|| after.strip_prefix(b"<")) {
         // What it is called with can stand between the name and the bracket.
@@ -210,21 +216,53 @@ mod tests {
             ("a.cpp", "int fare(int);\n", one(Declared)),
             ("a.cpp", "int Ship::fare(int n) { return n; }\n", vec![own]),
             ("a.cpp", "struct S { int fare; void go(int fare); };\n", vec![own, own]),
-            ("a.cpp", "int x() { return fare(1) + s.fare(2) + p->fare; }\n", vec![Some(Called), Some(CalledOf), Some(Of)]),
+            (
+                "a.cpp",
+                "int x() { return fare(1) + s.fare(2) + p->fare; }\n",
+                vec![Some(Called), Some(CalledOf), Some(Of)],
+            ),
             ("a.cpp", "int x() { return harbour::fare<int>(1); }\n", one(Called)),
             ("a.cpp", "bool x() { return fare < 3 && (y > 2); }\n", one(Named)),
             ("a.cpp", "auto x = &fare; // fare\nconst char* y = \"fare\";\n", vec![Some(Named), None, None]),
             ("a.cpp", "#include \"fare.h\"\n#define PAY fare(1)\n", vec![None, Some(Called)]),
-            ("a.go", "package a\nfunc fare() {}\nfunc x() { b.fare(); y := fare }\n", vec![own, Some(CalledOf), Some(Named)]),
-            ("a.cs", "class A { int fare => 1; int X() => this.fare; int Y() => fare(2); }\n", vec![own, Some(Of), Some(Called)]),
-            ("a.py", "def fare(): return fare()\nx = f\"fare {fare()}\"\n", vec![own, Some(Called), None, Some(Called)]),
-            ("a.lua", "function M:fare() end\nM:fare() fare{} x = a .. fare\n", vec![own, Some(CalledOf), Some(Called), Some(Named)]),
-            ("a.ts", "const fare = (n: number) => n\nsend(...fare, `fare ${fare(1)}`)\n", vec![own, Some(Named), None, Some(Called)]),
-            ("a.rs", "fn fare() {}\nfn x() { fare::<u32>(); vec![s.fare()]; }\n", vec![own, Some(Called), Some(CalledOf)]),
+            (
+                "a.go",
+                "package a\nfunc fare() {}\nfunc x() { b.fare(); y := fare }\n",
+                vec![own, Some(CalledOf), Some(Named)],
+            ),
+            (
+                "a.cs",
+                "class A { int fare => 1; int X() => this.fare; int Y() => fare(2); }\n",
+                vec![own, Some(Of), Some(Called)],
+            ),
+            (
+                "a.py",
+                "def fare(): return fare()\nx = f\"fare {fare()}\"\n",
+                vec![own, Some(Called), None, Some(Called)],
+            ),
+            (
+                "a.lua",
+                "function M:fare() end\nM:fare() fare{} x = a .. fare\n",
+                vec![own, Some(CalledOf), Some(Called), Some(Named)],
+            ),
+            (
+                "a.ts",
+                "const fare = (n: number) => n\nsend(...fare, `fare ${fare(1)}`)\n",
+                vec![own, Some(Named), None, Some(Called)],
+            ),
+            (
+                "a.rs",
+                "fn fare() {}\nfn x() { fare::<u32>(); vec![s.fare()]; }\n",
+                vec![own, Some(Called), Some(CalledOf)],
+            ),
             ("a.sh", "fare() { :; }\nfare 1 # fare\necho \"fare\"\n", vec![own, Some(Called), None, None]),
             ("a.ps1", "function fare { }\nfare 1\n", vec![own, Some(Called)]),
             ("a.cmake", "function(fare a)\nendfunction()\nfare(1)\n", vec![own, Some(Called)]),
-            ("a.svelte", "<script>\nconst fare = () => 1\nfare()\n</script>\n<p>{fare()}</p>\n<style>.fare { }</style>\n", vec![own, Some(Called), Some(Called), None]),
+            (
+                "a.svelte",
+                "<script>\nconst fare = () => 1\nfare()\n</script>\n<p>{fare()}</p>\n<style>.fare { }</style>\n",
+                vec![own, Some(Called), Some(Called), None],
+            ),
         ] {
             assert_eq!(read(file, text), how, "{file}: {text}");
         }
@@ -236,7 +274,8 @@ mod tests {
             found("a.cpp", text).into_iter().map(|one| one.and_then(|one| one.scope)).collect()
         };
         let ship = || Some("Ship".to_string());
-        let text = "struct Ship { int fare(); };\nint x = harbour::Ship::fare() + fare();\nauto y = &Ship::fare;\n";
+        let text =
+            "struct Ship { int fare(); };\nint x = harbour::Ship::fare() + fare();\nauto y = &Ship::fare;\n";
         assert_eq!(scopes(text), [ship(), ship(), None, ship()]);
     }
 }

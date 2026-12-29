@@ -179,17 +179,19 @@ impl Graph {
         while let Some(row) = rows.next()? {
             put(&mut files, row.get::<_, u32>(0)?, row.get(1)?, String::new());
         }
-        let held = store.held()?;
-        // The store has the pieces of other trees as well.
-        let mut is_held: Vec<bool> = Vec::new();
-        for reading in held.iter().flat_map(|one| std::iter::once(&one.reading).chain(&one.kept)) {
-            let most = reading.pieces.last().map_or(0, |last| *last as usize + 1);
-            is_held.resize(is_held.len().max(most), false);
-            reading.pieces.iter().for_each(|piece| is_held[*piece as usize] = true);
-        }
-        let is_held = |piece: u32| is_held.get(piece as usize).copied().unwrap_or_default();
+        let tree = store.tree()?;
+        let held = store.held(tree)?;
+        // The store has what other trees hold as well, most often much more. Of that nothing is read.
+        let readings = || held.iter().flat_map(|one| std::iter::once(&one.reading).chain(&one.kept));
+        let of = |ids: &mut dyn Iterator<Item = u32>| {
+            let mut wanted = Vec::new();
+            ids.for_each(|id| want(&mut wanted, id));
+            wanted
+        };
+        choose(conn, "wanted_pieces", &of(&mut readings().flat_map(|one| &one.pieces).copied()))?;
+        choose(conn, "wanted_states", &of(&mut readings().flat_map(|one| &one.states).copied()))?;
         let mut state_of: Vec<(u32, String)> = Vec::new();
-        let mut find = conn.prepare("SELECT id, file, sha256 FROM states")?;
+        let mut find = conn.prepare(&chosen("id, file, sha256", "states", "wanted_states", "id"))?;
         let mut rows = find.query([])?;
         while let Some(row) = rows.next()? {
             put(&mut state_of, row.get::<_, u32>(0)?, (row.get(1)?, row.get(2)?), (NONE, String::new()));
@@ -213,7 +215,7 @@ impl Graph {
             }
         }
         let mut file_of: Vec<u32> = Vec::new();
-        let mut find = conn.prepare("SELECT id, file FROM pieces")?;
+        let mut find = conn.prepare(&chosen("id, file", "pieces", "wanted_pieces", "id"))?;
         let mut rows = find.query([])?;
         while let Some(row) = rows.next()? {
             put(&mut file_of, row.get::<_, u32>(0)?, row.get::<_, Option<u32>>(1)?.unwrap_or(NONE), NONE);
@@ -225,12 +227,10 @@ impl Graph {
         let mut states = States::load(&held, &files, &reads, state, &file_of, [root, built]);
         // The functions a unit without errors tells of in the newest state of their file, each with the file.
         let mut whole: HashSet<(u32, u32)> = HashSet::new();
-        let mut keys: Vec<String> = Vec::new();
-        let mut find = conn.prepare("SELECT id, key FROM functions")?;
-        let mut rows = find.query([])?;
-        while let Some(row) = rows.next()? {
-            put(&mut keys, row.get::<_, u32>(0)?, row.get(1)?, String::new());
-        }
+        // Which functions and things all this names. Their keys are read when that is known.
+        let mut named_here: Vec<bool> = Vec::new();
+        let most: usize =
+            conn.query_row("SELECT coalesce(max(id) + 1, 0) FROM functions", [], |row| row.get(0))?;
         let none = Function {
             name: String::new(),
             file: NONE,
@@ -239,16 +239,15 @@ impl Graph {
             flags: String::new(),
             told: Told::default(),
         };
-        let mut functions = vec![none; keys.len()];
+        let mut functions = vec![none; most];
         let mut named: HashSet<(u32, Lines)> = HashSet::new();
-        let mut find =
-            conn.prepare("SELECT function, file, first, last, flags, name, piece FROM definitions")?;
+        let of_pieces =
+            |columns: &str, table: &str| conn.prepare(&chosen(columns, table, "wanted_pieces", "piece"));
+        let mut find = of_pieces("function, file, first, last, flags, name, piece", "definitions")?;
         let mut rows = find.query([])?;
         while let Some(row) = rows.next()? {
             let (id, piece) = (row.get::<_, usize>(0)?, row.get(6)?);
-            if !is_held(piece) {
-                continue;
-            }
+            want(&mut named_here, id as u32);
             let at = &mut functions[id];
             let (flags, told) = (row.get_ref(4)?.as_str()?, states.told(piece));
             if states.is_whole(piece) {
@@ -275,11 +274,12 @@ impl Graph {
         let mut was_written: Vec<(u32, Lines)> = Vec::new();
         let mut find = conn
             .prepare("SELECT function, file, first, last, flags, name, sha256 FROM gone WHERE tree = ?1")?;
-        let mut rows = find.query([store.tree()])?;
+        let mut rows = find.query([tree])?;
         while let Some(row) = rows.next()? {
             let (function, file): (u32, u32) = (row.get(0)?, row.get(1)?);
             let (first, last) = (row.get(2)?, row.get(3)?);
             let told = Told { state: states.number(file, row.get_ref(6)?.as_str()?), kept: true };
+            want(&mut named_here, function);
             let at = &mut functions[function as usize];
             // It is written elsewhere now, or its text has come back.
             if at.flags.contains('d') && at.told.state == 0 || told.state == 0 {
@@ -289,6 +289,37 @@ impl Graph {
                 *at = Function { name: row.get(5)?, file, first, last, flags: row.get(4)?, told };
             }
             was_written.push((file, Lines { function, first, last, told }));
+        }
+        // The calls and uses come as they are written; which functions are one is known only with their keys.
+        let mut to = Vec::new();
+        let mut find = of_pieces("source, target, kind, file, line, piece", "edges")?;
+        let mut rows = find.query([])?;
+        while let Some(row) = rows.next()? {
+            let (source, target, kind) = (row.get(0)?, row.get(1)?, Kind::of(row.get_ref(2)?.as_str()?));
+            let (file, line, told) = (row.get(3)?, row.get(4)?, states.told(row.get(5)?));
+            want(&mut named_here, source);
+            want(&mut named_here, target);
+            to.push((Edge { source, target, file, line, kind, told }, told));
+        }
+        let mut lost = Vec::new();
+        let mut find =
+            conn.prepare("SELECT source, target, kind, file, line, sha256 FROM lost WHERE tree = ?1")?;
+        let mut rows = find.query([tree])?;
+        while let Some(row) = rows.next()? {
+            let (source, target, kind) = (row.get(0)?, row.get(1)?, Kind::of(row.get_ref(2)?.as_str()?));
+            let (file, line) = (row.get(3)?, row.get(4)?);
+            let told = Told { state: states.number(file, row.get_ref(5)?.as_str()?), kept: true };
+            want(&mut named_here, source);
+            want(&mut named_here, target);
+            lost.push((Edge { source, target, file, line, kind, told }, told));
+        }
+        let (mut things, mut uses) = things(conn, &states, &mut named_here)?;
+        choose(conn, "wanted_functions", &named_here)?;
+        let mut keys: Vec<String> = vec![String::new(); most];
+        let mut find = conn.prepare(&chosen("id, key", "functions", "wanted_functions", "id"))?;
+        let mut rows = find.query([])?;
+        while let Some(row) = rows.next()? {
+            keys[row.get::<_, usize>(0)?] = row.get(1)?;
         }
         let (one, perhaps) = same(&keys, &functions);
         let is = |id: u32| one[id as usize];
@@ -308,25 +339,8 @@ impl Graph {
             }
         }
 
-        let mut to = Vec::new();
-        let mut find = conn.prepare("SELECT source, target, kind, file, line, piece FROM edges")?;
-        let mut rows = find.query([])?;
-        while let Some(row) = rows.next()? {
-            let piece = row.get(5)?;
-            if !is_held(piece) {
-                continue;
-            }
-            let kind = Kind::of(row.get_ref(2)?.as_str()?);
-            let told = states.told(piece);
-            let edge = Edge {
-                source: is(row.get(0)?),
-                target: is(row.get(1)?),
-                file: row.get(3)?,
-                line: row.get(4)?,
-                kind,
-                told,
-            };
-            to.push((edge, told));
+        for (edge, _) in to.iter_mut().chain(&mut lost) {
+            (edge.source, edge.target) = (is(edge.source), is(edge.target));
         }
         newest(
             &mut to,
@@ -342,20 +356,10 @@ impl Graph {
                 (edge.source, edge.file, edge.line, functions[edge.target as usize].name.as_str())
             })
             .collect();
-        let mut lost = Vec::new();
-        let mut find =
-            conn.prepare("SELECT source, target, kind, file, line, sha256 FROM lost WHERE tree = ?1")?;
-        let mut rows = find.query([store.tree()])?;
-        while let Some(row) = rows.next()? {
-            let (source, target): (u32, u32) = (is(row.get(0)?), is(row.get(1)?));
-            let (file, line) = (row.get(3)?, row.get(4)?);
-            let name = functions[target as usize].name.as_str();
-            if !name.is_empty() && !called.contains(&(source, file, line, name)) {
-                let told = Told { state: states.number(file, row.get_ref(5)?.as_str()?), kept: true };
-                let kind = Kind::of(row.get_ref(2)?.as_str()?);
-                lost.push((Edge { source, target, file, line, kind, told }, told));
-            }
-        }
+        lost.retain(|(edge, _)| {
+            let name = functions[edge.target as usize].name.as_str();
+            !name.is_empty() && !called.contains(&(edge.source, edge.file, edge.line, name))
+        });
         to.extend(lost);
         let mut from: Vec<Edge> = to.into_iter().map(|(edge, _)| edge).collect();
         from.sort_unstable();
@@ -367,13 +371,10 @@ impl Graph {
         let mut open = Vec::new();
         let settled: HashSet<(u32, u32, u32)> =
             from.iter().map(|edge| (edge.source, edge.file, edge.line)).collect();
-        let mut find = conn.prepare("SELECT source, file, line, pointer, what, piece FROM unsettled")?;
+        let mut find = of_pieces("source, file, line, pointer, what, piece", "unsettled")?;
         let mut rows = find.query([])?;
         while let Some(row) = rows.next()? {
             let piece = row.get(5)?;
-            if !is_held(piece) {
-                continue;
-            }
             let call = Open {
                 source: is(row.get(0)?),
                 file: row.get(1)?,
@@ -401,23 +402,23 @@ impl Graph {
         open.dedup();
 
         let (mut bases, mut overriders) = (HashMap::new(), HashMap::new());
-        let mut find = conn.prepare("SELECT function, base, piece FROM overrides")?;
+        let mut find = of_pieces("function, base", "overrides")?;
         let mut rows = find.query([])?;
         let mut seen = HashSet::new();
         while let Some(row) = rows.next()? {
             let (function, base): (u32, u32) = (row.get(0)?, row.get(1)?);
-            if is_held(row.get(2)?) && seen.insert((function, base)) {
+            if seen.insert((function, base)) {
                 add(&mut bases, is(function), is(base));
                 add(&mut overriders, is(base), is(function));
             }
         }
         let (mut types, mut of_type) = (HashMap::new(), HashMap::new());
-        let mut find = conn.prepare("SELECT function, type, piece FROM addresses")?;
+        let mut find = of_pieces("function, type", "addresses")?;
         let mut rows = find.query([])?;
         let mut seen = HashSet::new();
         while let Some(row) = rows.next()? {
             let (function, kind): (u32, String) = (row.get(0)?, row.get(1)?);
-            if is_held(row.get(2)?) && seen.insert((function, kind.clone())) {
+            if seen.insert((function, kind.clone())) {
                 add(&mut types, is(function), kind.clone());
                 add(&mut of_type, kind, is(function));
             }
@@ -430,11 +431,11 @@ impl Graph {
         }
         // A line is left out when every unit that reads its file leaves it out.
         let mut left_out: HashMap<u32, Vec<(u32, u32, u32)>> = HashMap::new();
-        let mut find = conn.prepare("SELECT piece, file, first, last FROM skipped")?;
+        let mut find = of_pieces("piece, file, first, last", "skipped")?;
         let mut rows = find.query([])?;
         while let Some(row) = rows.next()? {
             let piece = row.get(0)?;
-            if is_held(piece) && states.told(piece).state == 0 {
+            if states.told(piece).state == 0 {
                 add(&mut left_out, piece, (row.get(1)?, row.get(2)?, row.get(3)?));
             }
         }
@@ -455,7 +456,8 @@ impl Graph {
             }
         }
         skipped.values_mut().for_each(|lines| lines.sort_unstable());
-        let (things, uses) = things(conn, &keys, &one, &states, &whole, &is_held)?;
+        join_things(&mut things, &mut uses, &keys, &one, &states, &whole);
+        let uses: Vec<Use> = uses.into_iter().map(|(one, _)| one).collect();
         // By the file they are first declared in; that of a function of C++ can be a header.
         let home = |id: usize| match keys[id].rsplit_once("@@").and_then(|(_, place)| place.rsplit_once(':'))
         {
@@ -651,30 +653,51 @@ impl Graph {
     }
 }
 
-/// All types, fields and values with their uses. One that is only named in a file is the one that is written elsewhere.
-fn things(
-    conn: &rusqlite::Connection,
-    keys: &[String],
-    one: &[u32],
-    states: &States,
-    told_whole: &HashSet<(u32, u32)>,
-    is_held: &dyn Fn(u32) -> bool,
-) -> Result<(HashMap<u32, Thing>, Vec<Use>)> {
+/// All types, fields and values, and their uses as they are written.
+type Things = (HashMap<u32, Thing>, Vec<(Use, Told)>);
+
+fn things(conn: &rusqlite::Connection, states: &States, named: &mut Vec<bool>) -> Result<Things> {
     let mut things: HashMap<u32, Thing> = HashMap::new();
-    let mut find = conn.prepare("SELECT thing, name, file, line, kind, whole, piece FROM things")?;
+    let columns = "thing, name, file, line, kind, whole, piece";
+    let mut find = conn.prepare(&chosen(columns, "things", "wanted_pieces", "piece"))?;
     let mut rows = find.query([])?;
     while let Some(row) = rows.next()? {
-        let (id, piece) = (row.get(0)?, row.get(6)?);
-        if !is_held(piece) {
-            continue;
-        }
-        let told = states.told(piece);
+        let (id, told) = (row.get(0)?, states.told(row.get(6)?));
+        want(named, id);
         if things.get(&id).is_none_or(|known| told < known.told) {
             let is_type = row.get_ref(4)?.as_str()? == "type";
             let (name, file, line, whole) = (row.get(1)?, row.get(2)?, row.get(3)?, row.get(5)?);
             things.insert(id, Thing { name, file, line, is_type, whole, told });
         }
     }
+    let mut uses = Vec::new();
+    let columns = "thing, source, kind, file, line, piece";
+    let mut find = conn.prepare(&chosen(columns, "uses", "wanted_pieces", "piece"))?;
+    let mut rows = find.query([])?;
+    while let Some(row) = rows.next()? {
+        let way = match row.get_ref(2)?.as_str()? {
+            "builds" => Way::Builds,
+            "writes" => Way::Writes,
+            "reads" => Way::Reads,
+            _ => Way::Names,
+        };
+        let (thing, source, told) = (row.get(0)?, row.get(1)?, states.told(row.get(5)?));
+        want(named, thing);
+        want(named, source);
+        uses.push((Use { thing, way, source, file: row.get(3)?, line: row.get(4)?, told }, told));
+    }
+    Ok((things, uses))
+}
+
+/// One that is only named in a file is the one that is written elsewhere.
+fn join_things(
+    things: &mut HashMap<u32, Thing>,
+    uses: &mut Vec<(Use, Told)>,
+    keys: &[String],
+    one: &[u32],
+    states: &States,
+    told_whole: &HashSet<(u32, u32)>,
+) {
     let bare = |id: u32| keys[id as usize].split("@@").next().unwrap_or_default();
     let mut written: HashMap<&str, Vec<u32>> = HashMap::new();
     for (id, _) in things.iter().filter(|(_, thing)| thing.whole && thing.told.state == 0) {
@@ -690,37 +713,56 @@ fn things(
             found.next().filter(|_| found.next().is_none()).map(|is| (*id, *is))
         })
         .collect();
-    let mut uses = Vec::new();
-    let mut find = conn.prepare("SELECT thing, source, kind, file, line, piece FROM uses")?;
-    let mut rows = find.query([])?;
-    while let Some(row) = rows.next()? {
-        let (thing, piece) = (row.get(0)?, row.get(5)?);
-        if !is_held(piece) {
-            continue;
-        }
-        let way = match row.get_ref(2)?.as_str()? {
-            "builds" => Way::Builds,
-            "writes" => Way::Writes,
-            "reads" => Way::Reads,
-            _ => Way::Names,
-        };
-        let source = one[row.get::<_, usize>(1)?];
-        let thing = named.get(&thing).copied().unwrap_or(thing);
-        let told = states.told(piece);
-        uses.push((Use { thing, way, source, file: row.get(3)?, line: row.get(4)?, told }, told));
+    for (one_use, _) in uses.iter_mut() {
+        one_use.source = one[one_use.source as usize];
+        one_use.thing = named.get(&one_use.thing).copied().unwrap_or(one_use.thing);
     }
     newest(
-        &mut uses,
+        uses,
         told_whole,
         states,
         |one| (one.source, one.file),
         |one| (one.source, one.thing, one.file, one.way),
     );
-    let mut uses: Vec<Use> = uses.into_iter().map(|(one, _)| one).collect();
     uses.par_sort_unstable();
-    uses.dedup_by_key(|one| Use { told: Told::default(), ..*one });
+    uses.dedup_by_key(|(one, _)| Use { told: Told::default(), ..*one });
     things.retain(|id, _| !named.contains_key(id));
-    Ok((things, uses))
+}
+
+fn want(wanted: &mut Vec<bool>, id: u32) {
+    let id = id as usize;
+    if wanted.len() <= id {
+        wanted.resize(id + 1 + id / 8, false);
+    }
+    wanted[id] = true;
+}
+
+/// Puts the numbers that are wanted into a table of this connection alone, as runs that lie together. Such a table is
+/// written although others write into the store.
+fn choose(conn: &rusqlite::Connection, name: &str, wanted: &[bool]) -> Result<()> {
+    conn.execute_batch(&format!(
+        "CREATE TEMP TABLE IF NOT EXISTS {name}(first INTEGER PRIMARY KEY, last INTEGER NOT NULL) STRICT;
+         DELETE FROM temp.{name};"
+    ))?;
+    let mut put = conn.prepare(&format!("INSERT INTO temp.{name} VALUES (?1, ?2)"))?;
+    let mut at = 0;
+    for run in wanted.chunk_by(|a, b| a == b) {
+        if run[0] {
+            put.execute([at, at + run.len() - 1])?;
+        }
+        at += run.len();
+    }
+    Ok(())
+}
+
+/// The question for the rows of a table that belong to what was chosen. The runs come first and each finds its rows by the
+/// index, in rising order.
+fn chosen(columns: &str, table: &str, name: &str, by: &str) -> String {
+    let columns: Vec<String> = columns.split(", ").map(|column| format!("t.{column}")).collect();
+    format!(
+        "SELECT {} FROM temp.{name} w CROSS JOIN {table} t WHERE t.{by} BETWEEN w.first AND w.last",
+        columns.join(", ")
+    )
 }
 
 fn put<T: Clone>(all: &mut Vec<T>, id: u32, value: T, empty: T) {
@@ -781,4 +823,31 @@ fn same(keys: &[String], functions: &[Function]) -> (Vec<u32>, HashMap<u32, Vec<
         }
     }
     (one, perhaps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A store has the rows of many trees. Each table is asked by an index for those of one, and none is gone through.
+    #[test]
+    fn the_rows_of_other_trees_are_not_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(&folder.path().join("facts.db")).unwrap();
+        let mut asked: Vec<(&str, &str, &str)> =
+            vec![("states", "wanted_states", "id"), ("functions", "wanted_functions", "id")];
+        asked.push(("pieces", "wanted_pieces", "id"));
+        asked.extend(super::super::store::FACTS.map(|table| (table, "wanted_pieces", "piece")));
+        for (table, name, by) in asked {
+            choose(&store.conn, name, &[true, false, true, true]).unwrap();
+            let question = format!("EXPLAIN QUERY PLAN {}", chosen(by, table, name, by));
+            let mut plan = store.conn.prepare(&question).unwrap();
+            let plan: Vec<String> = plan.query_map([], |row| row.get(3)).unwrap().flatten().collect();
+            assert!(plan[0].starts_with("SCAN w"), "{table}: {plan:?}");
+            assert!(plan[1].starts_with("SEARCH t USING"), "{table}: {plan:?}");
+        }
+        let mut runs = store.conn.prepare("SELECT first, last FROM temp.wanted_pieces").unwrap();
+        let runs = runs.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        assert_eq!(runs.flatten().collect::<Vec<(u32, u32)>>(), [(0, 0), (2, 3)]);
+    }
 }

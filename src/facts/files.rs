@@ -16,13 +16,19 @@ use std::time::SystemTime;
 /// All files of the languages that are read, by their path from the root.
 #[derive(Default)]
 pub(super) struct Files {
-    now: HashMap<String, Stamp>,
+    pub seen: Seen,
     /// The folders git doesn't ignore, each with what is in it. To list them is ten times faster than to walk the tree by
     /// git's rules, so that is done only when a file or folder is there that was not there before.
     folders: Vec<(PathBuf, Inside)>,
     made: Made,
+}
+
+/// What the last look has seen. Whoever has it goes by it while others look again.
+#[derive(Clone, Default)]
+pub(super) struct Seen {
+    now: Arc<HashMap<String, Stamp>>,
     /// Files that came in since the first look.
-    new: HashSet<String>,
+    new: Arc<HashSet<String>>,
 }
 
 /// What is in a folder: folders, and files that count, each with whether git takes it in.
@@ -33,7 +39,7 @@ struct Inside {
 }
 
 /// A file with its size and time.
-type Seen = (String, u64, Option<SystemTime>);
+type Found = (String, u64, Option<SystemTime>);
 
 #[derive(Clone, PartialEq, Eq)]
 struct Stamp {
@@ -120,9 +126,9 @@ impl Files {
                 found.push((path.to_string(), meta.len(), meta.modified().ok()));
             }
         }
-        let look = |(path, size, changed): Seen| {
+        let look = |(path, size, changed): Found| {
             let ignored = !there.contains(&path);
-            let before = self.now.get(&path);
+            let before = self.seen.now.get(&path);
             let same = before.filter(|one| !one.held && one.size == size && one.changed == changed);
             if let Some(stamp) = same {
                 let stamp = Stamp { ignored, ..stamp.clone() };
@@ -146,44 +152,22 @@ impl Files {
             Some((path, Stamp { size, changed, sha256, ignored, held }))
         };
         let now: HashMap<String, Stamp> = found.into_par_iter().filter_map(look).collect();
-        if !self.now.is_empty() {
-            let new = now.iter().filter(|(path, stamp)| !stamp.ignored && !self.now.contains_key(*path));
-            self.new.extend(new.map(|(path, _)| path.clone()));
-        }
-        self.now = now;
-    }
-
-    /// The files that another program holds, so that nobody can say how they are now.
-    pub fn held(&self) -> Vec<&str> {
-        let held = self.now.iter().filter(|(_, stamp)| stamp.held);
-        held.map(|(path, _)| path.as_str()).collect()
-    }
-
-    /// The states of a unit's files as one number each, added up, so that their order makes no difference: the numbers of
-    /// the files are others in every store.
-    fn contents<'a>(&self, graph: &'a Graph, wanted: impl Fn(&str) -> bool) -> HashMap<&'a str, u128> {
-        let mut sums: Vec<Option<u128>> =
-            graph.units.iter().map(|unit| wanted(&unit.path).then_some(0)).collect();
-        for (file, reads) in &graph.reads {
-            let Some(path) = graph.files.get(*file as usize) else { continue };
-            let state = self.now.get(path).map_or("", |stamp| stamp.sha256.as_str());
-            let one = Sha256::digest(format!("{path}\n{state}"));
-            let one = u128::from_le_bytes(std::array::from_fn(|at| one[at]));
-            for unit in reads.iter().flat_map(|(_, units)| units) {
-                if let Some(sum) = &mut sums[*unit as usize] {
-                    *sum = sum.wrapping_add(one);
-                }
+        if !self.seen.now.is_empty() {
+            let new = now.iter().filter(|(path, stamp)| !stamp.ignored && !self.seen.now.contains_key(*path));
+            let new: Vec<String> = new.map(|(path, _)| path.clone()).collect();
+            if !new.is_empty() {
+                Arc::make_mut(&mut self.seen.new).extend(new);
             }
         }
-        graph.units.iter().zip(sums).filter_map(|(unit, sum)| Some((unit.path.as_str(), sum?))).collect()
+        self.seen.now = Arc::new(now);
     }
 
     /// The files in the known folders. None when there is anything new.
-    fn list(&self, root: &Path) -> Option<Vec<Seen>> {
+    fn list(&self, root: &Path) -> Option<Vec<Found>> {
         if self.folders.is_empty() {
             return None;
         }
-        let of_one = |(folder, inside): &(PathBuf, Inside)| -> Option<Vec<Seen>> {
+        let of_one = |(folder, inside): &(PathBuf, Inside)| -> Option<Vec<Found>> {
             let mut found = Vec::new();
             // A folder that is gone has no files any more.
             for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -196,12 +180,12 @@ impl Files {
             }
             Some(found)
         };
-        let found: Option<Vec<Vec<Seen>>> = self.folders.par_iter().map(of_one).collect();
+        let found: Option<Vec<Vec<Found>>> = self.folders.par_iter().map(of_one).collect();
         Some(found?.concat())
     }
 
     /// The files git doesn't ignore.
-    fn walk(&mut self, root: &Path) -> Vec<Seen> {
+    fn walk(&mut self, root: &Path) -> Vec<Found> {
         self.made = Made::default();
         let (files, folders) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
         ignore::WalkBuilder::new(root).hidden(false).threads(8).build_parallel().run(|| {
@@ -243,6 +227,33 @@ impl Files {
         }
         files
     }
+}
+
+impl Seen {
+    /// The files that another program holds, so that nobody can say how they are now.
+    pub fn held(&self) -> Vec<&str> {
+        let held = self.now.iter().filter(|(_, stamp)| stamp.held);
+        held.map(|(path, _)| path.as_str()).collect()
+    }
+
+    /// The states of a unit's files as one number each, added up, so that their order makes no difference: the numbers of
+    /// the files are others in every store.
+    fn contents<'a>(&self, graph: &'a Graph, wanted: impl Fn(&str) -> bool) -> HashMap<&'a str, u128> {
+        let mut sums: Vec<Option<u128>> =
+            graph.units.iter().map(|unit| wanted(&unit.path).then_some(0)).collect();
+        for (file, reads) in &graph.reads {
+            let Some(path) = graph.files.get(*file as usize) else { continue };
+            let state = self.now.get(path).map_or("", |stamp| stamp.sha256.as_str());
+            let one = Sha256::digest(format!("{path}\n{state}"));
+            let one = u128::from_le_bytes(std::array::from_fn(|at| one[at]));
+            for unit in reads.iter().flat_map(|(_, units)| units) {
+                if let Some(sum) = &mut sums[*unit as usize] {
+                    *sum = sum.wrapping_add(one);
+                }
+            }
+        }
+        graph.units.iter().zip(sums).filter_map(|(unit, sum)| Some((unit.path.as_str(), sum?))).collect()
+    }
 
     /// The paths of the files there are now, without those that git ignores: what a build has made is read with the unit
     /// that needs it, and is none of its own.
@@ -256,11 +267,11 @@ impl Files {
     }
 
     /// The same for any file, also one that this tree has not read yet; empty when it is not there.
-    pub fn state_now(&mut self, root: &Path, built: &Path, file: &str) -> String {
+    pub fn state_now(&self, made: &mut Made, root: &Path, built: &Path, file: &str) -> String {
         if let Some(stamp) = self.now.get(file) {
             return stamp.sha256.clone();
         }
-        let is_made = built != root && self.made.is(built, file);
+        let is_made = built != root && made.is(built, file);
         let read = std::fs::read(root.join(file));
         read.or_else(|error| if is_made { std::fs::read(built.join(file)) } else { Err(error) })
             .map_or_else(|_| String::new(), store::state)
@@ -382,7 +393,7 @@ impl Files {
     }
 }
 
-fn seen<E>(path: &Path, root: &Path, meta: Result<std::fs::Metadata, E>) -> Option<Seen> {
+fn seen<E>(path: &Path, root: &Path, meta: Result<std::fs::Metadata, E>) -> Option<Found> {
     let (path, meta) = (below(path, root)?, meta.ok()?);
     Some((path, meta.len(), meta.modified().ok()))
 }
@@ -410,13 +421,14 @@ mod tests {
         let mut files = Files::default();
         let mut names = || {
             let found = files.list(root).unwrap_or_else(|| files.walk(root));
-            files.now = found
+            files.seen.now = found
                 .iter()
                 .map(|(path, size, changed)| {
                     let (size, changed, sha256) = (*size, *changed, String::new());
                     (path.clone(), Stamp { size, changed, sha256, ignored: false, held: false })
                 })
-                .collect();
+                .collect::<HashMap<_, _>>()
+                .into();
             let mut names: Vec<(String, u64)> =
                 found.into_iter().map(|(path, size, _)| (path, size)).collect();
             names.sort();
@@ -451,13 +463,13 @@ mod tests {
             held: false,
         };
         let mut files = Files::default();
-        files.now.insert("a.h".into(), stamp("new"));
+        Arc::make_mut(&mut files.seen.now).insert("a.h".into(), stamp("new"));
         for name in ["a.cpp", "b.cpp", "c.cpp"] {
-            files.now.insert(name.into(), stamp("same"));
+            Arc::make_mut(&mut files.seen.now).insert(name.into(), stamp("same"));
             store.take(unit(name, "old").as_bytes()).unwrap();
         }
         let mut first = || {
-            let stale = files.stale(&Graph::load(&store, folder.path(), folder.path()).unwrap(), &[]);
+            let stale = files.seen.stale(&Graph::load(&store, folder.path(), folder.path()).unwrap(), &[]);
             let answer = (stale.len(), stale.iter().filter(|unit| unit.first).count());
             store.take(unit(["c.cpp", "b.cpp", "a.cpp"][3 - stale.len()], "new").as_bytes()).unwrap();
             answer
@@ -481,8 +493,8 @@ mod tests {
         let read = Graph::load(&store, folder.path(), folder.path()).unwrap();
         let mut files = Files::default();
         files.look(folder.path(), folder.path(), &read, &HashMap::new());
-        assert!(files.now.contains_key("made/go.mod"));
-        assert_eq!(Language::Go.units(files.names()), ["go.mod"]);
+        assert!(files.seen.now.contains_key("made/go.mod"));
+        assert_eq!(Language::Go.units(files.seen.names()), ["go.mod"]);
     }
 
     #[test]
@@ -513,9 +525,9 @@ mod tests {
         files.look(root, root, &graph, &HashMap::new());
         std::fs::write(root.join("new.lua"), "").unwrap();
         files.look(root, root, &graph, &HashMap::new());
-        let units = Language::Lua.units(files.names());
+        let units = Language::Lua.units(files.seen.names());
         let one = Readable { language: Language::Lua, units, reader: Some("one".into()), commands: None };
-        let stale = files.stale(&graph, &[one]);
+        let stale = files.seen.stale(&graph, &[one]);
         let first: Vec<(&str, bool)> = stale.iter().map(|one| (one.unit.as_str(), one.first)).collect();
         assert_eq!(first, [("new.lua", true), ("old.lua", false)]);
     }

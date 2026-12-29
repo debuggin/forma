@@ -1,13 +1,14 @@
 //! Each working tree of a repository has facts of its own, in one store with all others. A new one begins with those of the
 //! base tree. What is another there is taken from any tree that has read the same, and only the rest is read.
 
-use super::commands::{DATABASE, KEPT};
+use super::commands::{DATABASE, KEPT, Seen, seen};
 use super::store::{self, Store};
 use super::{Facts, LANGUAGES, Language, Places, Reader, Readers};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard};
+use std::time::Instant;
 
 /// The tree that was built, by whose compile databases all others are read, and the folder the facts are kept in.
 pub struct Base {
@@ -54,23 +55,36 @@ pub struct Projects {
     pub broken: Vec<String>,
 }
 
+/// What there is in a moment on the tree a file is in.
+pub enum Known {
+    Loaded(Arc<Facts>),
+    Loading,
+    /// Why it could not be loaded.
+    Failed(String),
+    /// The file is in no tree that facts are kept of.
+    NoTree,
+}
+
 impl Projects {
-    pub fn open(&self) -> RwLockReadGuard<'_, Vec<Trees>> {
-        self.open.read().unwrap_or_else(|broken| broken.into_inner())
+    /// Those that are open now. Nobody holds the list while he works with them, so that another project can always come in.
+    pub fn open(&self) -> Vec<Trees> {
+        self.open.read().unwrap_or_else(|broken| broken.into_inner()).clone()
     }
 
     /// Keep each open tree and its one writer, including what it is reading now.
     pub fn put(&self, trees: Trees) {
         let mut open = self.open.write().unwrap_or_else(|broken| broken.into_inner());
-        let Some(old) = open.iter_mut().find(|one| one.base.folder == trees.base.folder) else {
+        let Some(old) = open.iter().find(|one| one.base.folder == trees.base.folder) else {
             open.push(trees);
             return;
         };
-        old.missing = trees.missing;
+        let new = trees.languages().clone();
+        let mut old = old.languages.write().unwrap_or_else(|broken| broken.into_inner());
+        old.missing = new.missing;
         // Only append: each tree takes the rest the next time it is asked for.
-        for reader in trees.base.readers {
-            if !old.base.readers.iter().any(|one| one.language == reader.language) {
-                old.base.readers.push(reader);
+        for reader in new.readers {
+            if !old.readers.iter().any(|one| one.language == reader.language) {
+                old.readers.push(reader);
             }
         }
     }
@@ -78,9 +92,9 @@ impl Projects {
     /// Which languages have already been set up, including those waiting for tools.
     pub fn languages(&self, path: &Path) -> Option<BTreeSet<Language>> {
         let open = self.open();
-        let trees = open.iter().find(|trees| trees.tree(path).is_some())?;
-        let readers = trees.base.readers.iter().map(|reader| reader.language);
-        Some(readers.chain(trees.missing.keys().copied()).filter(|key| *key != Language::Names).collect())
+        let known = open.iter().find(|trees| trees.tree(path).is_some())?.languages();
+        let readers = known.readers.iter().map(|reader| reader.language);
+        Some(readers.chain(known.missing.keys().copied()).filter(|key| *key != Language::Names).collect())
     }
 
     /// A repository below a named folder doesn't get a project of its own. A worktree can lie elsewhere.
@@ -97,13 +111,14 @@ impl Projects {
     pub fn notice(&self, path: &Path, language: Option<Language>) -> String {
         let applies = |key: &Language| language.is_none_or(|lang| lang == *key || *key == Language::Names);
         let open = self.open();
-        if !open.iter().any(|trees| trees.missing.keys().any(applies)) {
+        if !open.iter().any(|trees| trees.languages().missing.keys().any(applies)) {
             return String::new();
         }
         let Some(trees) = open.iter().find(|trees| trees.tree(path).is_some()) else {
             return String::new();
         };
-        trees
+        let known = trees.languages();
+        known
             .missing
             .iter()
             .filter(|(key, _)| applies(key))
@@ -127,32 +142,92 @@ impl Projects {
         self.open().iter().find_map(|trees| trees.tree(file)).map(|(_, root, _)| root)
     }
 
-    /// Why the facts on this tree could not be loaded the last time, when they are not there since.
-    pub fn failed(&self, file: &Path) -> Option<String> {
-        let (_, _, tree) = self.open().iter().find_map(|trees| trees.tree(file))?;
-        lock(&tree.failed).clone()
+    /// What there is on a file's tree now. When nobody loads it yet, that begins here, and a question waits for it no longer
+    /// than until then.
+    pub fn known(&self, file: &Path, until: Instant) -> Known {
+        self.open().iter().find_map(|trees| trees.known(file, until)).unwrap_or(Known::NoTree)
     }
 
-    /// The facts as `of` gives them, but it waits for nothing: nothing within when they are not loaded yet.
-    pub fn loaded(&self, file: &Path) -> Option<Option<Arc<Facts>>> {
-        self.open().iter().find_map(|trees| trees.loaded(file))
+    /// Whether some reader lacks what it needs.
+    pub fn lacks(&self) -> bool {
+        self.open().iter().any(|trees| !trees.languages().missing.is_empty())
     }
 }
 
-pub struct Trees {
+/// One project. Whoever has it shares it with all others.
+#[derive(Clone)]
+pub struct Trees(Arc<Project>);
+
+impl std::ops::Deref for Trees {
+    type Target = Project;
+
+    fn deref(&self) -> &Project {
+        &self.0
+    }
+}
+
+pub struct Project {
+    /// Its readers stand in `languages`.
     base: Base,
-    pub missing: BTreeMap<Language, String>,
+    languages: RwLock<Languages>,
     /// The tree that was built comes first.
     homes: Vec<Home>,
     places: Places,
     open: Mutex<HashMap<PathBuf, Arc<Tree>>>,
 }
 
-/// The facts on one tree, once somebody has asked for them. Whoever opens them holds up only those that ask for the same.
+/// The languages that are read, and what others lack. More can come while the server runs.
+#[derive(Clone, Default)]
+struct Languages {
+    readers: Vec<Reader>,
+    missing: BTreeMap<Language, String>,
+}
+
+/// The facts on one tree, once somebody has asked for them. Nobody holds the lock while he loads them.
 #[derive(Default)]
 struct Tree {
-    facts: Mutex<Option<Arc<Facts>>>,
-    failed: Mutex<Option<String>>,
+    state: Mutex<State>,
+    /// Told whenever a loading has ended.
+    ended: Condvar,
+}
+
+#[derive(Default)]
+struct State {
+    facts: Option<Arc<Facts>>,
+    is_loading: bool,
+    failed: Option<Failed>,
+}
+
+/// Why a loading failed, and how all it depends on was when it began. While that is the same it is not tried again.
+#[derive(Clone)]
+struct Failed {
+    on: Vec<Option<Seen>>,
+    why: String,
+}
+
+/// What somebody who wants the facts finds.
+enum Step {
+    Known(Known),
+    /// Nobody loads them: he is to do it.
+    Ours,
+}
+
+/// A loading ends also when it breaks off.
+struct Loading<'a> {
+    tree: &'a Tree,
+    done: Result<Arc<Facts>, Failed>,
+}
+
+impl Drop for Loading<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(&self.tree.state);
+        state.is_loading = false;
+        match &self.done {
+            Ok(facts) => (state.facts, state.failed) = (Some(facts.clone()), None),
+            Err(failed) => state.failed = Some(failed.clone()),
+        }
+        self.tree.ended.notify_all();
+    }
 }
 
 impl Trees {
@@ -173,49 +248,120 @@ impl Trees {
             store::remove(&folder.path().join(ONCE))?;
         }
         let places = base.places.apart();
-        let trees = Self { base, homes, places, open: Mutex::default(), missing: BTreeMap::new() };
+        let readers = std::mem::take(&mut base.readers);
+        let languages = RwLock::new(Languages { readers, missing: BTreeMap::new() });
+        let trees = Self(Arc::new(Project { base, languages, homes, places, open: Mutex::default() }));
         trees.tidy();
         Ok(trees)
     }
 
+    /// The same without loading them here; another thread does that.
+    fn known(&self, file: &Path, until: Instant) -> Option<Known> {
+        let (home, root, tree) = self.tree(file)?;
+        let step = self.step(home, &root, &tree);
+        // What has failed is so until another try has come to its end.
+        let failed = lock(&tree.state).failed.as_ref().map(|failed| Known::Failed(failed.why.clone()));
+        if matches!(step, Step::Ours) {
+            let (trees, root, tree) = (self.clone(), root.clone(), tree.clone());
+            let at = self.homes.iter().position(|one| one.root == home.root);
+            std::thread::spawn(move || trees.load(&trees.homes[at.unwrap_or_default()], &root, &tree));
+        } else if let Step::Known(known @ (Known::Loaded(_) | Known::Failed(_))) = step {
+            return Some(known);
+        }
+        if failed.is_some() {
+            return failed;
+        }
+        tree.wait(Some(until));
+        let state = lock(&tree.state);
+        Some(match (&state.facts, &state.failed) {
+            _ if state.is_loading => Known::Loading,
+            (_, Some(failed)) => Known::Failed(failed.why.clone()),
+            (Some(facts), _) => Known::Loaded(facts.clone()),
+            _ => Known::Loading,
+        })
+    }
+}
+
+impl Project {
     /// The facts on the tree or named folder a file is in. None when it is in none of them.
     pub fn of(&self, file: &Path) -> Result<Option<Arc<Facts>>> {
         let Some((home, root, tree)) = self.tree(file) else { return Ok(None) };
-        let mut facts = lock(&tree.facts);
-        let done = self.load(home, &root, &mut facts);
-        *lock(&tree.failed) = done.as_ref().err().map(|error| format!("{error:#}"));
-        done.map(|()| facts.clone())
-    }
-
-    /// Opens what isn't open yet, and gives it the readers that have come since.
-    fn load(&self, home: &Home, root: &Path, facts: &mut Option<Arc<Facts>>) -> Result<()> {
-        if let Some(known) = facts.as_ref() {
-            let have = known.shared.readers().len();
-            if have < self.readers(home).count() {
-                let more = self.readers(home).skip(have).cloned();
-                known.shared.add_readers(more, &home.root, &self.folder(root))?;
+        loop {
+            match self.step(home, &root, &tree) {
+                Step::Known(Known::Loaded(facts)) => return Ok(Some(facts)),
+                Step::Known(Known::Failed(why)) => bail!(why),
+                Step::Known(_) => tree.wait(None),
+                Step::Ours => self.load(home, &root, &tree),
             }
-        } else {
-            *facts = Some(Arc::new(self.begin(home, root)?));
         }
-        Ok(())
     }
 
-    /// The same without waiting: nothing within when they are not loaded yet.
-    fn loaded(&self, file: &Path) -> Option<Option<Arc<Facts>>> {
-        let (home, _, tree) = self.tree(file)?;
-        // Whoever holds it is loading them.
-        let facts = tree.facts.try_lock().ok().and_then(|facts| facts.clone());
-        Some(facts.filter(|known| known.shared.readers().len() == self.readers(home).count()))
+    fn step(&self, home: &Home, root: &Path, tree: &Tree) -> Step {
+        let all = self.readers(home).len();
+        let is_whole = |facts: &&Arc<Facts>| facts.shared.readers().len() == all;
+        let failed = lock(&tree.state).failed.clone();
+        // The disk is asked before the lock is taken.
+        let is_same = failed.as_ref().is_some_and(|failed| failed.on == self.depends(home, root));
+        let mut state = lock(&tree.state);
+        if let Some(facts) = state.facts.as_ref().filter(is_whole) {
+            return Step::Known(Known::Loaded(facts.clone()));
+        }
+        if state.is_loading {
+            return Step::Known(Known::Loading);
+        }
+        if let Some(failed) = failed.filter(|_| is_same) {
+            return Step::Known(Known::Failed(failed.why));
+        }
+        state.is_loading = true;
+        Step::Ours
+    }
+
+    /// Opens what isn't open yet, and gives it the readers that have come since. Only for whom `step` has told to.
+    fn load(&self, home: &Home, root: &Path, tree: &Tree) {
+        let on = self.depends(home, root);
+        let broken = Failed { on, why: "loading what is known of this tree broke off".to_string() };
+        let mut loading = Loading { tree, done: Err(broken.clone()) };
+        let known = lock(&tree.state).facts.clone();
+        let done = match known {
+            Some(known) => {
+                let more = self.readers(home).into_iter().skip(known.shared.readers().len());
+                known.shared.add_readers(more, &home.root, &self.folder(root)).map(|()| known)
+            }
+            None => self.begin(home, root).map(Arc::new),
+        };
+        loading.done = done.map_err(|error| Failed { why: format!("{error:#}"), ..broken });
+    }
+
+    /// The size and time of all files a loading depends on: the store with what was written last, and for each reader the
+    /// commands it goes by.
+    fn depends(&self, home: &Home, root: &Path) -> Vec<Option<Seen>> {
+        let log = PathBuf::from(format!("{}-wal", home.store.display()));
+        let mut files = vec![home.store.clone(), log];
+        for from in self.readers(home).into_iter().filter_map(|reader| reader.database) {
+            files.extend(from.strip_prefix(&home.root).ok().map(|rest| root.join(rest).join(DATABASE)));
+            files.push(from.join(DATABASE));
+        }
+        files.iter().map(|file| seen(file).ok()).collect()
     }
 
     fn folder(&self, root: &Path) -> PathBuf {
         self.base.folder.join(if root == self.base.root { "base".to_string() } else { name(root) })
     }
 
-    fn readers(&self, home: &Home) -> impl Iterator<Item = &Reader> {
+    fn languages(&self) -> RwLockReadGuard<'_, Languages> {
+        self.languages.read().unwrap_or_else(|broken| broken.into_inner())
+    }
+
+    /// Says what a language needs that has no reader for that reason.
+    pub fn needs(&self, language: Language, what: String) {
+        let mut languages = self.languages.write().unwrap_or_else(|broken| broken.into_inner());
+        languages.missing.insert(language, what);
+    }
+
+    fn readers(&self, home: &Home) -> Vec<Reader> {
         let built = home.root == self.base.root;
-        self.base.readers.iter().filter(move |reader| built || reader.language.needs_no_build())
+        let languages = self.languages();
+        languages.readers.iter().filter(|one| built || one.language.needs_no_build()).cloned().collect()
     }
 
     /// The tree a file is in, and the folder of the settings it belongs to.
@@ -237,10 +383,12 @@ impl Trees {
         let is_there = |root: &PathBuf| {
             root.exists() && (self.homes.iter().any(|home| home.root == *root) || root.join(".git").exists())
         };
+        let mut gone: Vec<PathBuf> = lock(&self.open).keys().cloned().collect();
+        gone.retain(|root| !is_there(root));
         let tree = {
             let mut open = lock(&self.open);
             // A tree that is gone takes its facts with it.
-            open.retain(|root, _| is_there(root));
+            gone.iter().for_each(|root| drop(open.remove(root)));
             open.entry(root.clone()).or_default().clone()
         };
         Some((home, root, tree))
@@ -255,15 +403,14 @@ impl Trees {
         let store = if is_base {
             Store::open(&home.store)?
         } else {
-            let mut store = Store::of_tree(&home.store, &root.to_string_lossy())?;
-            if store.is_empty()? {
-                store.begin_with("")?;
+            let store = Store::of_tree(&home.store, &root.to_string_lossy(), Some(""))?;
+            if store.is_new()? {
                 // Somebody works on another branch now; one that is done may be gone.
                 self.tidy();
             }
             store
         };
-        let readers = self.readers(home).cloned().collect();
+        let readers = self.readers(home);
         let (built, places) = (home.root.clone(), self.places.clone());
         let names = self.base.names.clone().filter(|_| is_built);
         let before = (!is_base).then(|| self.base.folder.join("base"));
@@ -319,6 +466,22 @@ fn is_ours(file: &str) -> bool {
     }
 }
 
+impl Tree {
+    /// Waits until nobody loads, or no longer than `until`.
+    fn wait(&self, until: Option<Instant>) {
+        let mut state = lock(&self.state);
+        while state.is_loading {
+            state = match until.map(|until| until.saturating_duration_since(Instant::now())) {
+                None => self.ended.wait(state).unwrap_or_else(|broken| broken.into_inner()),
+                Some(left) if left.is_zero() => return,
+                Some(left) => {
+                    self.ended.wait_timeout(state, left).unwrap_or_else(|broken| broken.into_inner()).0
+                }
+            };
+        }
+    }
+}
+
 /// What the folder of a tree is called.
 fn name(root: &Path) -> String {
     root.to_string_lossy().replace(|c: char| !c.is_alphanumeric(), "_")
@@ -358,6 +521,97 @@ fn repository(root: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
+
+    /// A project whose reader goes by the commands in `build`.
+    fn project(folder: &Path, name: &str) -> Trees {
+        let root = folder.join(name);
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let reader = Reader {
+            language: Language::Cpp,
+            program: "none".into(),
+            database: Some(folder.join("build")),
+            arguments: Vec::new(),
+            environment: Vec::new(),
+        };
+        let (places, folder) = (Places::new(1), folder.join(format!("{name}-stores")));
+        let (readers, folders) = (vec![reader], Vec::new());
+        Trees::new(Base { root, folder, readers, names: None, places, folders }).unwrap()
+    }
+
+    fn build(folder: &Path) {
+        std::fs::create_dir(folder.join("build")).unwrap();
+        std::fs::write(folder.join("build").join(DATABASE), "[]").unwrap();
+    }
+
+    #[test]
+    fn one_loads_and_what_failed_is_tried_again_only_when_something_has_changed() {
+        let folder = tempfile::tempdir().unwrap();
+        let trees = project(folder.path(), "one");
+        let (home, root, tree) = trees.tree(&folder.path().join("one")).unwrap();
+        let step = || trees.step(home, &root, &tree);
+        assert!(matches!(step(), Step::Ours));
+        assert!(matches!(step(), Step::Known(Known::Loading)), "another one asks meanwhile");
+        trees.load(home, &root, &tree);
+        assert!(matches!(step(), Step::Known(Known::Failed(why)) if why.contains(DATABASE)));
+        assert!(matches!(step(), Step::Known(Known::Failed(_))), "nothing has changed");
+        build(folder.path());
+        assert!(matches!(step(), Step::Ours));
+        trees.load(home, &root, &tree);
+        assert!(matches!(step(), Step::Known(Known::Loaded(_))));
+    }
+
+    #[test]
+    fn a_loading_holds_up_no_other_project() {
+        let folder = tempfile::tempdir().unwrap();
+        build(folder.path());
+        let projects = Projects::default();
+        projects.put(project(folder.path(), "slow"));
+        projects.put(project(folder.path(), "quick"));
+        let [slow, quick] = ["slow", "quick"].map(|name| folder.path().join(name));
+        assert!(projects.of(&quick).unwrap().is_some());
+        // As if another were just making the tables of its store: whoever loads from it waits for that.
+        let conn = Connection::open(folder.path().join("slow-stores").join(STORE)).unwrap();
+        conn.execute_batch("PRAGMA user_version = 0; BEGIN IMMEDIATE").unwrap();
+        std::thread::scope(|scope| {
+            let loads = scope.spawn(|| projects.of(&slow).unwrap().is_some());
+            while !matches!(projects.known(&slow, Instant::now()), Known::Loading) {}
+            // One that comes in has to write itself into the list.
+            projects.put(project(folder.path(), "new"));
+            assert!(matches!(projects.known(&quick, Instant::now()), Known::Loaded(_)));
+            assert!(projects.languages(&folder.path().join("new")).is_some());
+            assert!(!loads.is_finished());
+            conn.execute_batch(&format!("PRAGMA user_version = {}; COMMIT", store::VERSION)).unwrap();
+            assert!(loads.join().unwrap());
+        });
+    }
+
+    #[test]
+    fn who_loads_does_not_wait_for_who_writes() {
+        let folder = tempfile::tempdir().unwrap();
+        build(folder.path());
+        let trees = project(folder.path(), "one");
+        let file = folder.path().join("one-stores").join(STORE);
+        Store::open(&file).unwrap().take("Z\ta.cpp\twhole\n".as_bytes()).unwrap();
+        let conn = Connection::open(&file).unwrap();
+        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(trees.of(&folder.path().join("one")).unwrap().is_some());
+        // Another server that starts.
+        project(folder.path(), "one");
+        // A tree that has written nothing yet goes by what the first one holds.
+        let mut other = Store::of_tree(&file, "other", Some("")).unwrap();
+        let units = |store: &Store| store.held(store.tree().unwrap()).unwrap().len();
+        assert_eq!((other.is_new().unwrap(), units(&other)), (true, 1));
+        conn.execute_batch("COMMIT").unwrap();
+        other.settle().unwrap();
+        assert_eq!((other.is_new().unwrap(), units(&other)), (false, 1));
+        other.forget("a.cpp").unwrap();
+        assert_eq!(
+            (units(&other), units(&Store::open(&file).unwrap())),
+            (0, 1),
+            "from then on it has its own"
+        );
+    }
 
     #[test]
     fn only_files_with_our_names_go_with_a_tree() {

@@ -62,40 +62,50 @@ fn loading_is_told_from_what_failed() {
     let broken = "the project in lost.json could not be opened: it has no built".to_string();
     let open = vec![good_trees, bad_trees].into();
     assert!(TREES.set(Projects { open, broken: vec![broken.clone()], ..Projects::default() }).is_ok());
-    // Whoever loads a tree writes its name into the store first, and waits while another writes.
+    // Whoever loads a tree from a store without tables waits while another makes them.
     let hold = |store: &Path| {
         let conn = Connection::open(store).unwrap();
-        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
-        conn
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+        conn.execute_batch("PRAGMA user_version = 0; BEGIN IMMEDIATE").unwrap();
+        (conn, format!("PRAGMA user_version = {version}; COMMIT"))
     };
+    let let_go = |(conn, ends): (Connection, String)| conn.execute_batch(&ends).unwrap();
 
     let held = hold(&good_store);
     assert_eq!(told(&good), said("has not completed"));
     let args = json!({ "pattern": "return", "path": good });
     let answer = call("grep", args.as_object().unwrap(), &AtomicBool::new(false)).unwrap();
     assert!(answer.contains("\nindexing callers has not completed\n"), "{answer}");
-    drop(held);
+    let args = json!({ "path": good });
+    let answer = call("check_change", args.as_object().unwrap(), &AtomicBool::new(false)).unwrap();
+    assert_eq!(answer, "indexing has not completed\n");
+    let_go(held);
     let end = Instant::now() + Duration::from_secs(20);
     while told(&good)[0] != "called by nothing the compiler sees\n" {
         assert!(Instant::now() < end, "{:?}", told(&good));
         std::thread::sleep(Duration::from_millis(20));
     }
 
-    // Before anybody has come to an end with it, that it will fail is not known.
-    let held = hold(&bad_store);
-    assert_eq!(told(&bad), said("has not completed"));
-    drop(held);
     let why = TREES.get().unwrap().of(&bad).err().map(|error| format!("{error:#}")).unwrap();
     assert!(why.starts_with("reading ") && why.contains("compile_commands.json"), "{why}");
     let failed = said(&format!("failed: {why}"));
     assert_eq!(told(&bad), failed);
-    // It is tried again, and that lasts longer than a question waits.
-    let held = hold(&bad_store);
-    assert_eq!(told(&bad), failed);
-    drop(held);
     let args = json!({ "path": bad });
     let error = call("check_change", args.as_object().unwrap(), &AtomicBool::new(false)).unwrap_err();
     assert_eq!(error.to_string(), format!("indexing failed: {why}"));
+
+    // It is tried again when what it depends on has changed. While that goes on, the last try is what is known.
+    let held = hold(&bad_store);
+    let build = folder.path().join("no-build");
+    std::fs::create_dir(&build).unwrap();
+    std::fs::write(build.join("compile_commands.json"), "[]").unwrap();
+    assert_eq!(told(&bad), failed);
+    let_go(held);
+    let end = Instant::now() + Duration::from_secs(20);
+    while told(&bad)[0] != "called by nothing the compiler sees\n" {
+        assert!(Instant::now() < end, "{:?}", told(&bad));
+        std::thread::sleep(Duration::from_millis(20));
+    }
 
     let elsewhere = folder.path().join("b.cpp");
     std::fs::write(&elsewhere, TEXT).unwrap();

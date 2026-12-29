@@ -8,7 +8,7 @@
 use super::answer::Lines;
 use super::answer::{is_test, named, number, places, some};
 use super::diff::Change;
-use super::files::Files;
+use super::files::Seen;
 use super::graph::Graph;
 use super::language::Reader;
 use super::places::{self, Places};
@@ -220,7 +220,7 @@ impl Names {
     }
 
     /// The files that are other now than when they were read, are gone, or are new.
-    fn changed(&self, files: &Files) -> BTreeMap<String, String> {
+    fn changed(&self, files: &Seen) -> BTreeMap<String, String> {
         let state = |file: &str| files.state(file).unwrap_or_default().to_string();
         let other = self.read.iter().map(|(file, then)| (file, state(file), then));
         let mut changed: BTreeMap<String, String> =
@@ -336,7 +336,7 @@ impl Watch {
     }
 
     /// Has the names read again when files have changed. No answer waits for it.
-    pub fn renew(&self, files: &Files) {
+    pub fn renew(&self, files: &Seen) {
         let mut state = lock(&self.state);
         let changed = state.names.changed(files);
         state.changed = Arc::new(changed);

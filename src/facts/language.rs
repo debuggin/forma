@@ -265,10 +265,11 @@ impl Reader {
         if !parts.iter().any(|(path, ..)| path.file_name() == self.program.file_name()) {
             return None;
         }
-        let mut known = KNOWN.lock().unwrap_or_else(|broken| broken.into_inner());
-        let known = known.get_or_insert_default();
-        let content = match known.get(&self.program) {
-            Some((then, content)) if *then == parts => content.clone(),
+        // Others ask for other readers while this one is read.
+        let known = || KNOWN.lock().unwrap_or_else(|broken| broken.into_inner());
+        let last = known().get_or_insert_default().get(&self.program).cloned();
+        let content = match last {
+            Some((then, content)) if then == parts => content,
             _ => {
                 let stamp = self.program.with_extension("facts");
                 let mut content = String::new();
@@ -296,7 +297,7 @@ impl Reader {
                 {
                     content = version.to_string();
                 }
-                known.insert(self.program.clone(), (parts, content.clone()));
+                known().get_or_insert_default().insert(self.program.clone(), (parts, content.clone()));
                 content
             }
         };

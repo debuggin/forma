@@ -124,10 +124,10 @@ fn open(
     let names = names.filter(|_| !missing["names"].is_string());
     let folder = stores.join(name);
     std::fs::create_dir_all(&folder)?;
-    let mut trees = Trees::new(Base { root, folder, readers, names, places: places.clone(), folders })?;
+    let trees = Trees::new(Base { root, folder, readers, names, places: places.clone(), folders })?;
     for language in LANGUAGES.into_iter().chain([Language::Names]) {
         if let Some(why) = missing[language.key()].as_str() {
-            trees.missing.insert(language, format!("{} needs {why}", language.name()));
+            trees.needs(language, format!("{} needs {why}", language.name()));
         }
     }
     Ok(Some(trees))

@@ -3,6 +3,7 @@
 use super::files::Stale;
 use super::graph::Graph;
 use super::language::{Language, Reader};
+use super::made::Made;
 use super::places::{self, Claim, Ours, Place, Places, Reading};
 use super::store::Store;
 use super::{Failed, Shared, Unread};
@@ -80,7 +81,7 @@ fn cpp_batches(shared: &Shared, open: &[Stale]) -> HashMap<String, (usize, usize
         return HashMap::new();
     }
     let mut headers: HashMap<String, Vec<String>> = HashMap::new();
-    for file in shared.files.lock().unwrap_or_else(|broken| broken.into_inner()).names() {
+    for file in shared.seen().names() {
         if Language::of(Path::new(file)) == Some(Language::Cpp) {
             headers.entry(file.rsplit('/').next().unwrap_or(file).to_string()).or_default().push(file.into());
         }
@@ -137,6 +138,9 @@ impl Readers {
         let mut read: Vec<Stale> = Vec::new();
         let mut shown = Instant::now();
         let mut checked = shown;
+        if let Err(error) = store.settle() {
+            tracing::error!("{} has not its own place in the store: {error:#}", shared.root.display());
+        }
         loop {
             let mut new = Order::new();
             if open.is_empty() && running.is_empty() && elsewhere.is_empty() {
@@ -355,8 +359,9 @@ impl Readers {
         if asked.is_empty() {
             return Vec::new();
         }
-        let mut files = shared.files.lock().unwrap_or_else(|broken| broken.into_inner());
-        let known = store.take_known(&asked, |file| files.state_now(&shared.root, &self.built, file));
+        let (files, mut made) = (shared.seen(), Made::default());
+        let state = |file: &str| files.state_now(&mut made, &shared.root, &self.built, file);
+        let known = store.take_known(&asked, state);
         known.unwrap_or_else(|error| {
             tracing::error!("what is known was not found: {error:#}");
             vec![false; asked.len()]

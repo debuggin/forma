@@ -24,12 +24,12 @@ pub use graph::Graph;
 pub use language::{LANGUAGES, Language, Reader};
 pub use places::{Places, start as start_reader};
 pub use reader::Readers;
-pub use trees::{Base, Projects, Trees, working_tree};
+pub use trees::{Base, Known, Projects, Trees, working_tree};
 
 use crate::holders;
 use anyhow::Result;
 use commands::Commands;
-use files::Files;
+use files::{Files, Seen};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -115,7 +115,9 @@ type Configured = (Reader, Option<Mutex<Commands>>);
 struct Shared {
     root: PathBuf,
     readers: RwLock<Vec<Configured>>,
+    /// Only one looks at the files at a time. Whoever wants to know what was seen last reads `seen` and waits for no disk.
     files: Mutex<Files>,
+    seen: RwLock<Seen>,
     graph: RwLock<Arc<Graph>>,
     unread: Mutex<Unread>,
     /// When the files were last looked at, by the beginning of it, and for which graph: another one can name more files.
@@ -129,24 +131,33 @@ impl Shared {
         self.readers.read().unwrap_or_else(|broken| broken.into_inner())
     }
 
-    /// Prepare the new languages before taking the lock. The same thread keeps reading this tree.
+    /// The new languages are prepared before the lock is taken. The same thread keeps reading this tree.
     fn add_readers(&self, readers: impl Iterator<Item = Reader>, built: &Path, folder: &Path) -> Result<()> {
-        let mut more = Vec::new();
-        for mut reader in readers {
-            let commands = if let Some(from) = &reader.database {
-                let copy = folder.join(reader.language.key());
-                let all = reader.language == Language::Cpp;
-                let commands = Commands::new(from, built, &self.root, copy.clone(), all)?;
-                reader.database = Some(copy);
-                Some(Mutex::new(commands))
-            } else {
-                None
-            };
-            more.push((reader, commands));
-        }
+        let more = configured(readers, &self.root, built, folder)?;
         self.readers.write().unwrap_or_else(|broken| broken.into_inner()).extend(more);
         Ok(())
     }
+
+    fn seen(&self) -> Seen {
+        self.seen.read().unwrap_or_else(|broken| broken.into_inner()).clone()
+    }
+}
+
+/// Reads the commands of the build for the readers that go by them.
+fn configured(
+    readers: impl Iterator<Item = Reader>,
+    root: &Path,
+    built: &Path,
+    folder: &Path,
+) -> Result<Vec<Configured>> {
+    let one = |mut reader: Reader| {
+        let Some(from) = &reader.database else { return Ok((reader, None)) };
+        let copy = folder.join(reader.language.key());
+        let commands = Commands::new(from, built, root, copy.clone(), reader.language == Language::Cpp)?;
+        reader.database = Some(copy);
+        Ok((reader, Some(Mutex::new(commands))))
+    };
+    readers.map(one).collect()
 }
 
 #[derive(Default)]
@@ -181,18 +192,21 @@ impl Facts {
     pub fn open(store: Store, root: &Path, mut readers: Option<Readers>) -> Result<Self> {
         let root = &Self::real(root);
         let built = readers.as_ref().map_or(root.clone(), |readers| Self::real(&readers.built));
+        // Without the commands of the build nothing else is worth reading.
+        let known = match &mut readers {
+            Some(readers) => configured(readers.all.drain(..), root, &built, &readers.folder)?,
+            None => Vec::new(),
+        };
         let shared = Arc::new(Shared {
             root: root.to_path_buf(),
-            readers: RwLock::default(),
+            readers: RwLock::new(known),
             files: Mutex::default(),
+            seen: RwLock::default(),
             graph: RwLock::new(Arc::new(Graph::load(&store, root, &built)?)),
             unread: Mutex::default(),
             looked: Mutex::default(),
             read: Condvar::new(),
         });
-        if let Some(readers) = &mut readers {
-            shared.add_readers(readers.all.drain(..), &built, &readers.folder)?;
-        }
         let names = readers.as_ref().and_then(|readers| {
             let (before, places) = (readers.before.as_deref(), readers.places.clone());
             Some(names::Watch::new(readers.names.clone()?, (root, &built), &readers.folder, before, places))
@@ -353,8 +367,7 @@ impl Facts {
 
     /// The SHA-256 of a file as it is now.
     fn state(&self, path: &str) -> Option<String> {
-        let files = self.shared.files.lock().unwrap_or_else(|broken| broken.into_inner());
-        files.state(path).filter(|state| !state.is_empty()).map(String::from)
+        self.shared.seen().state(path).filter(|state| !state.is_empty()).map(String::from)
     }
 
     /// For each line of a file the name of the innermost function it stands in.
@@ -427,18 +440,21 @@ impl Facts {
         let (stale, held, mut unread) = loop {
             let graph = self.graph();
             let (stale, held) = {
-                let mut files = shared.files.lock().unwrap_or_else(|broken| broken.into_inner());
-                let mut looked = shared.looked.lock().unwrap_or_else(|broken| broken.into_inner());
-                if looked.as_ref().is_none_or(|(at, of)| *at < since || of.as_ptr() != Arc::as_ptr(&graph)) {
+                let mut looking = shared.files.lock().unwrap_or_else(|broken| broken.into_inner());
+                let looked = || shared.looked.lock().unwrap_or_else(|broken| broken.into_inner());
+                let last = looked().clone();
+                if last.is_none_or(|(at, of)| at < since || of.as_ptr() != Arc::as_ptr(&graph)) {
                     let last = self.names.as_ref().map(names::Watch::last).unwrap_or_default();
                     let start = Instant::now();
-                    files.look(&shared.root, &self.built, &graph, last.files());
-                    *looked = Some((start, Arc::downgrade(&graph)));
+                    looking.look(&shared.root, &self.built, &graph, last.files());
+                    *shared.seen.write().unwrap_or_else(|broken| broken.into_inner()) = looking.seen.clone();
+                    *looked() = Some((start, Arc::downgrade(&graph)));
                     if let Some(names) = &self.names {
-                        names.renew(&files);
+                        names.renew(&looking.seen);
                     }
                 }
-                drop(looked);
+                let files = looking.seen.clone();
+                drop(looking);
                 let readable = |(reader, commands): &Configured| {
                     let (language, reader) = (reader.language, reader.identity());
                     let commands = commands.as_ref().map(|commands| {

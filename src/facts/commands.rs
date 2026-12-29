@@ -22,7 +22,12 @@ pub(super) const KEPT: &str = "kept.txt";
 type States = BTreeMap<String, String>;
 
 /// The size and time of a database.
-type Seen = (u64, Option<SystemTime>);
+pub(super) type Seen = (u64, Option<SystemTime>);
+
+pub(super) fn seen(file: &Path) -> std::io::Result<Seen> {
+    let meta = std::fs::metadata(file)?;
+    Ok((meta.len(), meta.modified().ok()))
+}
 
 pub(super) struct Commands {
     /// The database of the build, by its folder, that of the tree itself in the same place, and the tree that was built.
@@ -61,12 +66,11 @@ impl Commands {
     }
 
     fn read(&mut self) -> Result<()> {
-        let look = |folder: &PathBuf| std::fs::metadata(folder.join(DATABASE));
-        let seen = |meta: std::fs::Metadata| (meta.len(), meta.modified().ok());
-        let own = self.own.as_ref().and_then(|own| look(own).ok()).map(seen);
+        let look = |folder: &PathBuf| seen(&folder.join(DATABASE));
+        let own = self.own.as_ref().and_then(|own| look(own).ok());
         let from =
             look(&self.from).with_context(|| format!("reading {}", self.from.join(DATABASE).display()));
-        let seen = Some([own, from.map(seen).map(Some)?]);
+        let seen = Some([own, from.map(Some)?]);
         if seen == self.seen {
             return Ok(());
         }

@@ -171,7 +171,7 @@ impl Answer {
             write!(out, "{} in {files}, from {}", number(hits, "hit"), slashes(&root)).unwrap();
         }
         out.push('\n');
-        if let Some(projects) = TREES.get().filter(|p| p.open().iter().any(|t| !t.missing.is_empty())) {
+        if let Some(projects) = TREES.get().filter(|projects| projects.lacks()) {
             let mut told = std::collections::BTreeSet::new();
             for file in &counts.files {
                 if let Some(language) = Language::of(&file.path) {

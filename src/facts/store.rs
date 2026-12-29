@@ -22,7 +22,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Raised when the tables change. The facts can be read anew at any time, so an older store is made afresh.
-const VERSION: i64 = 6;
+pub(super) const VERSION: i64 = 6;
 
 /// A reading that no tree holds is kept this long.
 const KEPT: Duration = Duration::from_secs(2 * 24 * 3600);
@@ -70,7 +70,7 @@ CREATE TABLE uses(piece INTEGER NOT NULL, source INTEGER NOT NULL, thing INTEGER
     file INTEGER NOT NULL, line INTEGER NOT NULL) STRICT;
 CREATE INDEX uses_of_piece ON uses(piece);
 ";
-const FACTS: [&str; 8] =
+pub(super) const FACTS: [&str; 8] =
     ["definitions", "edges", "unsettled", "overrides", "addresses", "skipped", "things", "uses"];
 
 /// The state of a file as the readers write it: the SHA-256 of its bytes in small letters.
@@ -88,8 +88,9 @@ pub(super) fn hex(digest: &[u8]) -> String {
 
 pub struct Store {
     pub(super) conn: Connection,
-    /// The tree this one speaks for.
-    tree: i64,
+    /// The tree this one speaks for, by its path, and the one whose readings hold for it until it has its own.
+    path: String,
+    before: Option<String>,
     /// How many readings of this tree hold each piece. Counted when it is first asked for.
     counts: Option<Counts>,
 }
@@ -142,11 +143,12 @@ fn place<'a>(fields: &[&'a str]) -> Option<(&'a str, &'a str)> {
 impl Store {
     /// The store for a repository with one tree.
     pub fn open(path: &Path) -> Result<Self> {
-        Self::of_tree(path, "")
+        Self::of_tree(path, "", None)
     }
 
-    /// The part of a store that is on one tree.
-    pub fn of_tree(path: &Path, tree: &str) -> Result<Self> {
+    /// The part of a store that is on one tree, and `before` another one to begin with. That only reads, so nobody who opens
+    /// it waits for somebody who writes; only the tables of a new store are made here.
+    pub(super) fn of_tree(path: &Path, tree: &str, before: Option<&str>) -> Result<Self> {
         Self::remove_if(path, |version| version != 0 && version != VERSION)?;
         let mut conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         conn.busy_timeout(PATIENCE)?;
@@ -155,15 +157,17 @@ impl Store {
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA cache_size=-65536; PRAGMA temp_store=MEMORY;
              PRAGMA journal_size_limit=67108864;",
         )?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version == 0 {
-            tx.execute_batch(&format!("{TABLES} PRAGMA user_version = {VERSION};"))?;
+        let version =
+            |conn: &Connection| conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0));
+        if version(&conn)? == 0 {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Another may have made them meanwhile.
+            if version(&tx)? == 0 {
+                tx.execute_batch(&format!("{TABLES} PRAGMA user_version = {VERSION};"))?;
+            }
+            tx.commit()?;
         }
-        tx.execute("INSERT OR IGNORE INTO trees(path) VALUES (?1)", [tree])?;
-        let tree = tx.query_row("SELECT id FROM trees WHERE path = ?1", [tree], |row| row.get(0))?;
-        tx.commit()?;
-        Ok(Self { conn, tree, counts: None })
+        Ok(Self { conn, path: tree.to_string(), before: before.map(String::from), counts: None })
     }
 
     /// Deletes a store whose tables have such a version.
@@ -181,15 +185,36 @@ impl Store {
         Ok(())
     }
 
-    /// Whether nothing is known of this tree yet.
-    pub(super) fn is_empty(&self) -> Result<bool> {
-        Ok(!self.conn.prepare("SELECT 1 FROM holds WHERE tree = ?1")?.exists([self.tree])?)
+    /// The number of a tree that has written.
+    fn known(conn: &Connection, path: &str) -> Result<Option<i64>> {
+        let mut find = conn.prepare_cached("SELECT id FROM trees WHERE path = ?1")?;
+        Ok(find.query_row([path], |row| row.get(0)).optional()?)
     }
 
-    /// Begins with what is known of another tree.
-    pub(super) fn begin_with(&mut self, other: &str) -> Result<()> {
-        self.counts = None;
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    /// Whether this tree itself has written nothing yet.
+    pub(super) fn is_new(&self) -> Result<bool> {
+        Ok(Self::known(&self.conn, &self.path)?.is_none())
+    }
+
+    /// The tree whose readings hold for this one now, if there are any.
+    pub(super) fn tree(&self) -> Result<Option<i64>> {
+        let own = Self::known(&self.conn, &self.path)?;
+        let before = || self.before.as_ref().and_then(|path| Self::known(&self.conn, path).transpose());
+        own.map(Ok).or_else(before).transpose()
+    }
+
+    /// Writes down that this tree holds what it has begun with, so that nobody lets go of it.
+    pub(super) fn settle(&mut self) -> Result<()> {
+        if self.is_new()? && self.tree()?.is_some() { self.change(|_, _, _| Ok(())) } else { Ok(()) }
+    }
+
+    /// The number of this tree for whoever writes. With its first number come the readings it begins with.
+    fn own(&self, tx: &Transaction) -> Result<i64> {
+        if let Some(known) = Self::known(tx, &self.path)? {
+            return Ok(known);
+        }
+        let tree = tx.prepare_cached("INSERT INTO trees(path) VALUES (?1)")?.insert([&self.path])?;
+        let Some(before) = &self.before else { return Ok(tree) };
         for (table, columns) in [
             ("holds", "unit, reading, kept"),
             ("gone", "function, file, first, last, flags, name, sha256"),
@@ -197,13 +222,13 @@ impl Store {
         ] {
             tx.execute(
                 &format!(
-                    "INSERT OR IGNORE INTO {table}(tree, {columns}) SELECT ?1, {columns} FROM {table}
+                    "INSERT INTO {table}(tree, {columns}) SELECT ?1, {columns} FROM {table}
                      WHERE tree = (SELECT id FROM trees WHERE path = ?2)"
                 ),
-                params![self.tree, other],
+                params![tree, before],
             )?;
         }
-        Ok(tx.commit()?)
+        Ok(tree)
     }
 
     /// Takes in what a reader wrote: each unit's facts take the place of those it told before. Returns how many units.
@@ -269,10 +294,11 @@ impl Store {
         units: &[(&str, &str)],
         mut state: impl FnMut(&str) -> String,
     ) -> Result<Vec<bool>> {
-        self.change(|tx, tree, counts| {
+        let mut taken = Vec::new();
+        {
+            let tx = self.conn.transaction()?;
             let mut now: HashMap<String, String> = HashMap::new();
             let mut is_now: HashMap<u32, bool> = HashMap::new();
-            let mut taken = Vec::new();
             for (unit, reader) in units {
                 // Of two with the same files the later one counts.
                 let known: Vec<(i64, Vec<u8>)> = tx
@@ -309,13 +335,16 @@ impl Store {
                         break;
                     }
                 }
-                if let Some(reading) = found {
-                    hold(tx, tree, counts, reading)?;
-                }
-                taken.push(found.is_some());
+                taken.push(found);
             }
-            Ok(taken)
-        })
+        }
+        // While it was looked for nobody was kept from writing. Only what has come out of it is written.
+        if taken.iter().any(Option::is_some) {
+            self.change(|tx, tree, counts| {
+                taken.iter().flatten().try_for_each(|reading| hold(tx, tree, counts, *reading))
+            })?;
+        }
+        Ok(taken.iter().map(Option::is_some).collect())
     }
 
     /// A source that is gone takes with it what only it told.
@@ -345,9 +374,11 @@ impl Store {
 
     /// Does all of it or nothing.
     fn change<T>(&mut self, does: impl FnOnce(&Transaction, i64, &mut Counts) -> Result<T>) -> Result<T> {
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let counts = self.counts.take();
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let own = self.own(&tx)?;
         // They hold again only when all of it was done.
-        let mut counts = match self.counts.take() {
+        let mut counts = match counts {
             Some(counts) => counts,
             None => {
                 let mut counts = Counts::new();
@@ -355,7 +386,7 @@ impl Store {
                     "SELECT r.pieces FROM holds h JOIN readings r ON r.id = h.reading WHERE h.tree = ?1
                      UNION ALL SELECT r.pieces FROM holds h JOIN readings r ON r.id = h.kept WHERE h.tree = ?1",
                 )?;
-                let mut rows = find.query([self.tree])?;
+                let mut rows = find.query([own])?;
                 while let Some(row) = rows.next()? {
                     for piece in numbers(row.get_ref(0)?.as_blob()?) {
                         *of(&mut counts, piece) += 1;
@@ -364,20 +395,20 @@ impl Store {
                 counts
             }
         };
-        let done = does(&tx, self.tree, &mut counts)?;
+        let done = does(&tx, own, &mut counts)?;
         tx.commit()?;
         self.counts = Some(counts);
         Ok(done)
     }
 
-    /// All that this tree holds, by the number of the unit.
-    pub(super) fn held(&self) -> Result<Vec<Held>> {
+    /// All that a tree holds, by the number of the unit.
+    pub(super) fn held(&self, tree: Option<i64>) -> Result<Vec<Held>> {
         let mut find = self.conn.prepare(
             "SELECT u.path, r.unit, r.reader, r.whole, r.states, r.pieces, k.unit, k.reader, k.whole, k.states, k.pieces
              FROM holds h JOIN units u ON u.id = h.unit JOIN readings r ON r.id = h.reading
              LEFT JOIN readings k ON k.id = h.kept WHERE h.tree = ?1 ORDER BY h.unit",
         )?;
-        let mut rows = find.query([self.tree])?;
+        let mut rows = find.query([tree])?;
         let mut all = Vec::new();
         while let Some(row) = rows.next()? {
             let kept = row.get::<_, Option<u32>>(6)?.map(|_| Reading::of(row, 6)).transpose()?;
@@ -386,21 +417,25 @@ impl Store {
         Ok(all)
     }
 
-    pub(super) fn tree(&self) -> i64 {
-        self.tree
-    }
-
     /// Lets go of the trees that are not there any more, and of what no tree has held for long. Returns those trees.
     pub(super) fn tidy(path: &Path, is_there: impl Fn(&str) -> bool) -> Result<Vec<String>> {
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(PATIENCE)?;
         conn.execute_batch("PRAGMA synchronous=OFF; PRAGMA cache_size=-65536; PRAGMA temp_store=MEMORY;")?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let trees: Vec<(i64, String)> = tx
+        let trees: Vec<(i64, String)> = conn
             .prepare("SELECT id, path FROM trees WHERE path <> ''")?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
         let gone: Vec<(i64, String)> = trees.into_iter().filter(|(_, path)| !is_there(path)).collect();
+        let old = "let_go < ?1 AND id NOT IN (SELECT reading FROM holds)
+                   AND id NOT IN (SELECT kept FROM holds WHERE kept IS NOT NULL)";
+        let until = now() - KEPT.as_secs() as i64;
+        if gone.is_empty()
+            && !conn.prepare(&format!("SELECT 1 FROM readings WHERE {old}"))?.exists([until])?
+        {
+            return Ok(Vec::new());
+        }
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         for (tree, _) in &gone {
             tx.execute(
                 "UPDATE readings SET let_go = ?2 WHERE id IN (SELECT reading FROM holds WHERE tree = ?1
@@ -412,11 +447,7 @@ impl Store {
             }
             tx.execute("DELETE FROM trees WHERE id = ?1", [tree])?;
         }
-        let left = tx.execute(
-            "DELETE FROM readings WHERE let_go < ?1 AND id NOT IN (SELECT reading FROM holds)
-             AND id NOT IN (SELECT kept FROM holds WHERE kept IS NOT NULL)",
-            [now() - KEPT.as_secs() as i64],
-        )?;
+        let left = tx.execute(&format!("DELETE FROM readings WHERE {old}"), [until])?;
         if left > 0 {
             sweep(&tx)?;
         }

@@ -133,6 +133,9 @@ file yourself before an agent starts a session there or searches it. This is all
 { "built": "/home/me/unknown", "disabled": true }
 ```
 
+If the server is already running, restart it with `sh run.sh anew`. Otherwise it keeps saying in this repository that indexing
+has not completed, although it reads nothing there.
+
 Projects know nothing of each other. The path in a query decides which project answers, and the answer contains nothing
 from the others. Only the number of readers that run at once is shared, so that several projects together don't use more
 of the machine than one: at most one per processor, and fewer when less than an eighth of the memory would stay free.

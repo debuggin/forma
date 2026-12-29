@@ -289,7 +289,7 @@ pub(super) struct Known {
     names: Arc<Names>,
     past: Arc<Mutex<Past>>,
     changed: Arc<BTreeMap<String, String>>,
-    /// Why there is no newer reading, if one was tried.
+    /// Why what has changed could not be read, when that was tried.
     failed: Option<String>,
 }
 
@@ -371,7 +371,9 @@ impl Watch {
 
     pub fn known(&self) -> Known {
         let state = lock(&self.state);
-        let failed = state.failed.as_ref().map(|(_, why)| why.clone());
+        // Since it failed on something else another reading has begun.
+        let failed =
+            state.failed.as_ref().filter(|(on, _)| *on == *state.changed).map(|(_, why)| why.clone());
         let (names, past, changed) = (state.names.clone(), state.past.clone(), state.changed.clone());
         Known { names, past, changed, failed }
     }
@@ -441,7 +443,7 @@ impl Known {
         // Its lines are those of the last reading only while the file is the same.
         if self.changed.contains_key(file) {
             if names.in_file.contains_key(file) || names.read.is_empty() {
-                writeln!(out, "by name: not known until {file} has been read again{}", self.why()).unwrap();
+                out += &self.behind(file);
             }
             return out;
         }
@@ -490,7 +492,7 @@ impl Known {
         let mut here = self.names.entries_in(file).filter(|entry| entry.way == Way::Offers);
         if self.changed.contains_key(file) {
             if self.names.read.is_empty() || here.next().is_some() {
-                writeln!(out, "by name: not known until {file} has been read again{}", self.why()).unwrap();
+                out += &self.behind(file);
             }
             return out;
         }
@@ -652,12 +654,18 @@ impl Known {
         let changed: BTreeSet<String> =
             told.iter().filter(|file| self.changed.contains_key(*file)).cloned().collect();
         if !changed.is_empty() {
-            writeln!(out, " (by name as it was before {} changed{})", named(&changed), self.why()).unwrap();
+            let failed = self.failed.as_ref().map(|why| format!("; indexing failed: {why}"));
+            let failed = failed.unwrap_or_default();
+            writeln!(out, " (by name as it was before {} changed{failed})", named(&changed)).unwrap();
         }
     }
 
-    fn why(&self) -> String {
-        self.failed.as_ref().map(|why| format!("; that failed: {why}")).unwrap_or_default()
+    /// Says that these files are not read as they are now, and whether that has failed.
+    fn behind(&self, files: &str) -> String {
+        match &self.failed {
+            Some(why) => format!("indexing uses by name in {files} failed: {why}\n"),
+            None => format!("indexing uses by name in {files} has not completed\n"),
+        }
     }
 
     /// What a change has touched that others depend on by name, where it has touched nothing. `old` gives files as they were
@@ -768,7 +776,7 @@ impl Known {
         }
         self.gone(&mut out, changes, &past, &is_touched);
         if !unknown.is_empty() {
-            writeln!(out, "by name: not known until read again: {}{}", named(&unknown), self.why()).unwrap();
+            out += &self.behind(&named(&unknown));
         }
         out
     }

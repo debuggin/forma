@@ -76,7 +76,7 @@ fn asked(facts: &Facts, file: &Path) -> String {
     let mut last = String::new();
     for _ in 0..40 {
         last = facts.answer(file, 1, 2, Instant::now()).unwrap_or_default();
-        if !last.contains("not read yet") {
+        if !last.contains("indexing has not completed") {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));

@@ -127,6 +127,12 @@ impl Projects {
         self.open().iter().find_map(|trees| trees.tree(file)).map(|(_, root, _)| root)
     }
 
+    /// Why the facts on this tree could not be loaded the last time, when they are not there since.
+    pub fn failed(&self, file: &Path) -> Option<String> {
+        let (_, _, tree) = self.open().iter().find_map(|trees| trees.tree(file))?;
+        lock(&tree.failed).clone()
+    }
+
     /// The facts as `of` gives them, but it waits for nothing: nothing within when they are not loaded yet.
     pub fn loaded(&self, file: &Path) -> Option<Option<Arc<Facts>>> {
         self.open().iter().find_map(|trees| trees.loaded(file))
@@ -143,7 +149,11 @@ pub struct Trees {
 }
 
 /// The facts on one tree, once somebody has asked for them. Whoever opens them holds up only those that ask for the same.
-type Tree = Mutex<Option<Arc<Facts>>>;
+#[derive(Default)]
+struct Tree {
+    facts: Mutex<Option<Arc<Facts>>>,
+    failed: Mutex<Option<String>>,
+}
 
 impl Trees {
     pub fn new(mut base: Base) -> Result<Self> {
@@ -171,24 +181,31 @@ impl Trees {
     /// The facts on the tree or named folder a file is in. None when it is in none of them.
     pub fn of(&self, file: &Path) -> Result<Option<Arc<Facts>>> {
         let Some((home, root, tree)) = self.tree(file) else { return Ok(None) };
-        let mut facts = lock(&tree);
+        let mut facts = lock(&tree.facts);
+        let done = self.load(home, &root, &mut facts);
+        *lock(&tree.failed) = done.as_ref().err().map(|error| format!("{error:#}"));
+        done.map(|()| facts.clone())
+    }
+
+    /// Opens what isn't open yet, and gives it the readers that have come since.
+    fn load(&self, home: &Home, root: &Path, facts: &mut Option<Arc<Facts>>) -> Result<()> {
         if let Some(known) = facts.as_ref() {
             let have = known.shared.readers().len();
             if have < self.readers(home).count() {
                 let more = self.readers(home).skip(have).cloned();
-                known.shared.add_readers(more, &home.root, &self.folder(&root))?;
+                known.shared.add_readers(more, &home.root, &self.folder(root))?;
             }
         } else {
-            *facts = Some(Arc::new(self.begin(home, &root)?));
+            *facts = Some(Arc::new(self.begin(home, root)?));
         }
-        Ok(facts.clone())
+        Ok(())
     }
 
     /// The same without waiting: nothing within when they are not loaded yet.
     fn loaded(&self, file: &Path) -> Option<Option<Arc<Facts>>> {
         let (home, _, tree) = self.tree(file)?;
         // Whoever holds it is loading them.
-        let facts = tree.try_lock().ok().and_then(|facts| facts.clone());
+        let facts = tree.facts.try_lock().ok().and_then(|facts| facts.clone());
         Some(facts.filter(|known| known.shared.readers().len() == self.readers(home).count()))
     }
 

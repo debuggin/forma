@@ -302,7 +302,7 @@ impl Facts {
         let answer = function.or_else(|| graph.type_at(file, &lines).map(|id| graph.answer_type(id, last)));
         let answer = answer.or_else(|| {
             let why = behind.is_empty().then(|| graph.why_unknown(file, first, last)).flatten()?;
-            Some(format!("callers and callees are not known: {why}\n"))
+            Some(format!("{why}\n"))
         });
         (behind, about, answer)
     }
@@ -513,12 +513,13 @@ impl Facts {
             out += &format!("not looked at, for another program holds it: {}\n", behind.held.join(", "));
         }
         if !behind.open.is_empty() {
-            out += &format!("not read yet: {}", answer::number(behind.open.len(), "source"));
+            let left = answer::number(behind.open.len(), "source");
+            out += &format!("indexing has not completed: {left} left");
             let unread = behind.open.iter().filter(|unit| unit.is_unread).count();
-            out += &answer::some(unread, ", ", " of them for the first time");
+            out += &answer::some(unread, ", ", " of them new");
             let wrong = self.can_change(about, answer, &behind.open);
             if !wrong.is_empty() {
-                out += &format!("; what stands here can change with {}", wrong.join(", "));
+                out += &format!("; {} can change this answer", wrong.join(", "));
             }
             out.push('\n');
         }
@@ -532,7 +533,7 @@ impl Facts {
                     .any(|one| one.changed.iter().any(|file| wrong.contains(&file.as_str())))
             };
             let names: Vec<&str> = units.iter().map(|one| one.unit.as_str()).collect();
-            out += &format!("not read as it is now: {}: {why}\n", shortly(&names, "source", is_named));
+            out += &format!("indexing {} failed: {why}\n", shortly(&names, "source", is_named));
         }
         (!out.is_empty()).then_some(out)
     }

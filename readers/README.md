@@ -2,8 +2,8 @@
 
 A reader is a program that extracts facts from the code of one language. It uses that language's own compiler where
 there is one, finds out who calls whom, and writes the result in the line format described in [FORMAT.md](FORMAT.md).
-When a query comes in, the server runs the readers on whatever has changed, and answers without waiting for them. If a language has no reader, answers say
-that its callers are not known, and the other languages work as usual.
+When a query comes in, the server runs the readers on whatever has changed, and answers without waiting for them. If a reader is missing, answers say what
+to install for it, and the other languages work as usual.
 
 | Folder | Language | One unit is | Source of its facts | Needed to build it | Needed to run it |
 |---|---|---|---|---|---|

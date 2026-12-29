@@ -90,14 +90,14 @@ fn a_change_names_the_caller_it_did_not_touch() {
     // The facts are of the edited file, so before the edit it is one that has changed; the reader that would read it is not there.
     let mut before = ask(json!({ "path": root })).unwrap();
     for _ in 0..100 {
-        if before.starts_with("not read as it is now") {
+        if before.starts_with("indexing a.cpp failed") {
             break;
         }
-        assert!(before.starts_with("not read yet: 1 source"), "{before}");
+        assert!(before.starts_with("indexing has not completed: 1 source left"), "{before}");
         std::thread::sleep(std::time::Duration::from_millis(50));
         before = ask(json!({ "path": root })).unwrap();
     }
-    assert!(before.starts_with("not read as it is now: a.cpp: starting none: "), "{before}");
+    assert!(before.starts_with("indexing a.cpp failed: starting none: "), "{before}");
     assert!(before.contains("\nwithout that, changed: 0 functions, types and fields; 0 of them"), "{before}");
     std::fs::write(root.join("a.cpp"), edited).unwrap();
     assert_eq!(

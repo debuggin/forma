@@ -227,7 +227,7 @@ impl World {
                         until(|| {
                             facts
                                 .answer(&file, 1, 2, Instant::now())
-                                .is_some_and(|told| !told.contains("not read yet"))
+                                .is_some_and(|told| !told.contains("indexing has not completed"))
                         });
                     })
                 })
@@ -316,7 +316,7 @@ fn interrupt() {
         until(|| !world.order().is_empty());
         std::fs::write(&file, "#include \"a.h\"\n// changed").unwrap();
         let told = facts.answer(&file, 1, 2, Instant::now()).unwrap();
-        assert!(told.contains("not read yet"), "{told}");
+        assert!(told.contains("indexing has not completed"), "{told}");
         until(|| facts.answer(&file, 1, 2, Instant::now()).is_some_and(|text| text.contains("base")));
         assert!(world.order().len() < UNITS, "waited for the whole batch");
     });
@@ -402,7 +402,7 @@ fn asked() {
     let file = world.tree(2).join("a.h");
     let facts = trees.of(&file).unwrap().unwrap();
     let told = facts.answer(&file, 1, 2, Instant::now()).unwrap();
-    assert!(told.contains("not read yet: 40 sources"), "{told}");
+    assert!(told.contains("indexing has not completed: 40 sources left"), "{told}");
     let asked = world.order().len();
     first.join().unwrap();
     facts.update();
@@ -428,7 +428,7 @@ fn priority() {
     let before = marks().len();
     let file = world.tree(1).join("a.h");
     let told = trees.of(&file).unwrap().unwrap().answer(&file, 1, 2, Instant::now()).unwrap();
-    assert!(told.contains("not read yet"), "{told}");
+    assert!(told.contains("indexing has not completed"), "{told}");
     // Of a reader that runs already only Windows lets the server raise it, and not what it has started itself.
     let raised = if cfg!(windows) { before / 2 } else { 0 };
     until(|| marks().iter().filter(|mark| *mark == "normal").count() >= raised);
@@ -445,12 +445,13 @@ fn behind() {
     // They stand in the answer as callers.
     let told = ask(1, "a.h");
     let named = (0..10).map(|unit| format!("{unit}.cpp")).collect::<Vec<_>>().join(", ");
-    let line = format!("not read yet: 10 sources; what stands here can change with {named}\n");
+    let line = format!("indexing has not completed: 10 sources left; {named} can change this answer\n");
     assert!(told.starts_with(&line), "{told}");
     // Nothing that waits has to do with this one.
     let told = ask(1, "b.h");
     assert!(
-        told.lines().any(|line| line.starts_with("not read yet: ") && line.ends_with(" sources")),
+        told.lines()
+            .any(|line| line.starts_with("indexing has not completed: ") && line.ends_with(" sources left")),
         "{told}"
     );
     // What was never read has not changed.
@@ -459,7 +460,7 @@ fn behind() {
     let trees = world.trees();
     let file = world.tree(0).join("a.h");
     let told = trees.of(&file).unwrap().unwrap().answer(&file, 1, 2, Instant::now()).unwrap_or_default();
-    assert!(told.starts_with("not read yet: 40 sources, 40 of them for the first time\n"), "{told}");
+    assert!(told.starts_with("indexing has not completed: 40 sources left, 40 of them new\n"), "{told}");
     std::fs::remove_file(world.folder.join("slow")).unwrap();
 }
 
@@ -493,7 +494,9 @@ fn later() {
         let file = world.tree(tree).join("a.h");
         std::fs::write(&file, text).unwrap();
         until(|| {
-            facts[tree].answer(&file, 1, 2, Instant::now()).is_some_and(|told| !told.contains("not read yet"))
+            facts[tree]
+                .answer(&file, 1, 2, Instant::now())
+                .is_some_and(|told| !told.contains("indexing has not completed"))
         });
     };
     change(1, text);
@@ -602,7 +605,7 @@ fn patient() {
     let took = start.elapsed();
     assert!(took < Duration::from_secs(5), "it took {took:.1?}");
     assert!(told.contains("1:int base() { // changed\n"), "the hits are those of the disk: {told}");
-    let behind = format!("not read yet: {UNITS} sources; what stands here can change with a.h\n");
+    let behind = format!("indexing has not completed: {UNITS} sources left; a.h can change this answer\n");
     assert!(told.contains(&format!("{behind}without that, called by {UNITS}:")), "{told}");
 }
 

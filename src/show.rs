@@ -452,8 +452,7 @@ fn callers_of(files: &[Shown], since: Instant) -> (String, Callers) {
                 continue;
             };
             if opening && Language::of(&file.file).is_some() {
-                let notice = "Callers in configured projects will be shown as soon as the projects open.\n";
-                return (notice.into(), Callers::new());
+                return ("indexing callers has not completed\n".into(), Callers::new());
             }
             let key = (i, holder.first, holder.last);
             if keys.last() == Some(&key) {

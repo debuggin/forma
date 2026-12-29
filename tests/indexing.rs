@@ -1,0 +1,104 @@
+//! What an answer says while the facts on a tree are being loaded, and when they cannot be.
+
+use forma::calls::{TREES, callers, calls, tied};
+use forma::facts::{
+    Base, Language, Places, Projects, Reader, Trees, Written,
+    store::{Store, state},
+};
+use forma::tools::call;
+use rusqlite::Connection;
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+const TEXT: &str = "int work() {\n    return 1;\n}\n";
+
+/// A tree with one source, which its store knows as it is, and a reader that goes by the commands of this build.
+fn tree(folder: &Path, name: &str, build: &str) -> (PathBuf, PathBuf, Trees) {
+    let root = folder.join(name);
+    let stores = folder.join(format!("{name}-stores"));
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir(&stores).unwrap();
+    let file = root.join("a.cpp");
+    std::fs::write(&file, TEXT).unwrap();
+    let store = stores.join("base.db");
+    let told =
+        format!("H\ta.cpp\t{}\nF\tcpp|work\ta.cpp\t1\t3\td\twork\tint ()\nZ\ta.cpp\twhole\n", state(TEXT));
+    Store::open(&store).unwrap().take(told.as_bytes()).unwrap();
+    let readers = vec![Reader {
+        language: Language::Cpp,
+        program: "none".into(),
+        database: Some(folder.join(build)),
+        arguments: Vec::new(),
+        environment: Vec::new(),
+    }];
+    let (places, folders) = (Places::new(1), Vec::new());
+    let trees = Trees::new(Base { root, folder: stores, readers, names: None, places, folders }).unwrap();
+    (file, store, trees)
+}
+
+/// All that is said of its function: in full, in short, and of what is known by a name.
+fn told(file: &Path) -> [String; 3] {
+    let work = [Written { file, first: 1, last: 3, name: "work" }];
+    [
+        calls(file, 1, 3, Instant::now()).unwrap_or_default(),
+        callers(&work, Instant::now()).0,
+        tied(file, &[1], Instant::now()).unwrap_or_default(),
+    ]
+}
+
+fn said(how: &str) -> [String; 3] {
+    ["callers and callees", "callers", "uses by name"].map(|what| format!("indexing {what} {how}\n"))
+}
+
+#[test]
+fn loading_is_told_from_what_failed() {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(folder.path().join("build")).unwrap();
+    std::fs::write(folder.path().join("build/compile_commands.json"), "[]").unwrap();
+    let (good, good_store, good_trees) = tree(folder.path(), "good", "build");
+    let (bad, bad_store, bad_trees) = tree(folder.path(), "bad", "no-build");
+    let broken = "the project in lost.json could not be opened: it has no built".to_string();
+    let open = vec![good_trees, bad_trees].into();
+    assert!(TREES.set(Projects { open, broken: vec![broken.clone()], ..Projects::default() }).is_ok());
+    // Whoever loads a tree writes its name into the store first, and waits while another writes.
+    let hold = |store: &Path| {
+        let conn = Connection::open(store).unwrap();
+        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        conn
+    };
+
+    let held = hold(&good_store);
+    assert_eq!(told(&good), said("has not completed"));
+    let args = json!({ "pattern": "return", "path": good });
+    let answer = call("grep", args.as_object().unwrap(), &AtomicBool::new(false)).unwrap();
+    assert!(answer.contains("\nindexing callers has not completed\n"), "{answer}");
+    drop(held);
+    let end = Instant::now() + Duration::from_secs(20);
+    while told(&good)[0] != "called by nothing the compiler sees\n" {
+        assert!(Instant::now() < end, "{:?}", told(&good));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Before anybody has come to an end with it, that it will fail is not known.
+    let held = hold(&bad_store);
+    assert_eq!(told(&bad), said("has not completed"));
+    drop(held);
+    let why = TREES.get().unwrap().of(&bad).err().map(|error| format!("{error:#}")).unwrap();
+    assert!(why.starts_with("reading ") && why.contains("compile_commands.json"), "{why}");
+    let failed = said(&format!("failed: {why}"));
+    assert_eq!(told(&bad), failed);
+    // It is tried again, and that lasts longer than a question waits.
+    let held = hold(&bad_store);
+    assert_eq!(told(&bad), failed);
+    drop(held);
+    let args = json!({ "path": bad });
+    let error = call("check_change", args.as_object().unwrap(), &AtomicBool::new(false)).unwrap_err();
+    assert_eq!(error.to_string(), format!("indexing failed: {why}"));
+
+    let elsewhere = folder.path().join("b.cpp");
+    std::fs::write(&elsewhere, TEXT).unwrap();
+    let all = format!("indexing callers and callees failed: {broken}\n");
+    assert_eq!(told(&elsewhere), [all, String::new(), String::new()]);
+}

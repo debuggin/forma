@@ -182,7 +182,7 @@ fn what_is_not_settled_or_not_seen_is_named() {
     let work = asked(&graph, "work");
     assert!(work.contains("may be called through a pointer of its type at a.cpp:32"), "{work}");
     assert!(work.contains("not settled: a template calls something named work at a.cpp:33"), "{work}");
-    assert!(work.contains("files not read by any unit of this build: b_linux.cpp:2\n"), "{work}");
+    assert!(work.contains("files that are not indexed: b_linux.cpp:2\n"), "{work}");
     assert!(work.contains("lines this build leaves out: a.cpp:2\n"), "{work}");
     let user = asked(&graph, "user");
     assert!(user.contains("line 32 calls through void (); it can hold a.cpp:10-20 space::work"), "{user}");
@@ -215,7 +215,7 @@ fn without_a_reader_a_changed_file_is_named() {
     assert_eq!(answer(), "called by nothing the compiler sees\n");
     std::fs::write(tree.root().join("a.cpp"), "other").unwrap();
     assert!(
-        answer().ends_with("not read yet: 1 source; what stands here can change with a.cpp\n"),
+        answer().ends_with("indexing has not completed: 1 source left; a.cpp can change this answer\n"),
         "{}",
         answer()
     );
@@ -236,7 +236,7 @@ fn a_changed_file_that_the_answer_shows_is_named() {
     let answer = facts.answer(&tree.root().join("b.cpp"), 1, 1, Instant::now()).unwrap();
     assert!(answer.contains("calls 1:\n a.cpp:2-4 space::base\n"), "{answer}");
     assert!(
-        answer.starts_with("not read yet: 2 sources; what stands here can change with a.cpp\n"),
+        answer.starts_with("indexing has not completed: 2 sources left; a.cpp can change this answer\n"),
         "{answer}"
     );
 }
@@ -249,7 +249,7 @@ fn a_question_looks_at_the_files_once() {
     let began = Instant::now();
     let is_behind = |since| {
         let answer = facts.answer(&tree.root().join("a.cpp"), 1, 1, since).unwrap();
-        answer.contains("not read yet")
+        answer.contains("indexing has not completed")
     };
     assert!(!is_behind(began));
     std::fs::write(tree.root().join("a.cpp"), "other").unwrap();
@@ -324,10 +324,7 @@ fn each_language_in_its_own_words() {
     assert!(get.contains("a.go:4-9 deep.use @5 (names it without a call)\n"), "{get}");
     assert!(get.contains(" may be called through a pointer of its type at a.go:6\n"), "{get}");
     assert!(get.contains(" code of others may call it as io.Reader.Read\n"), "{get}");
-    assert!(
-        get.contains("not seen: get also stands in files not read by any unit of this build: b.go:2\n"),
-        "{get}"
-    );
+    assert!(get.contains("not seen: get also stands in files that are not indexed: b.go:2\n"), "{get}");
     let user = asked(&graph, "use");
     assert!(user.contains("line 6 calls through io.Reader.Read; it can hold a.go:1-2 Box.get\n"), "{user}");
     assert!(!user.contains("Writer"), "nothing of ours fits it: {user}");
@@ -394,10 +391,7 @@ fn a_command_is_called_by_its_whole_name() {
     );
     let log = asked(&graph, "log::info");
     assert!(log.contains("not settled: something is called that is named log::info at a.sh:2,9\n"), "{log}");
-    assert!(
-        log.contains("not seen: log::info also stands in files not read by any unit of this build: d.sh:1\n"),
-        "{log}"
-    );
+    assert!(log.contains("not seen: log::info also stands in files that are not indexed: d.sh:1\n"), "{log}");
     let info = graph.answer(graph.named("info").into_iter().find(|id| graph.short(*id) == "info").unwrap());
     assert!(!info.contains("is named info"), "another function: {info}");
     assert!(
@@ -422,9 +416,15 @@ fn a_function_no_reader_has_understood_says_so() {
     let graph = tree.take(&told);
     let why = |file: &str, first, last| graph.why_unknown(&tree.root().join(file), first, last);
     assert_eq!(why("a.go", 1, 2), None);
-    assert_eq!(why("a.go", 4, 4), Some("this build leaves these lines out"));
-    assert_eq!(why("b.go", 1, 1), Some("the compiler found errors here and did not come to an end"));
-    assert_eq!(why("c.go", 1, 1), Some("this file is not read by any unit of this build"));
+    assert_eq!(
+        why("a.go", 4, 4),
+        Some("callers and callees can't be indexed: this build leaves these lines out")
+    );
+    let failed =
+        "indexing callers and callees failed: the compiler found errors here and did not come to an end";
+    assert_eq!(why("b.go", 1, 1), Some(failed));
+    let outside = "callers and callees can't be indexed: nothing in this build compiles this file";
+    assert_eq!(why("c.go", 1, 1), Some(outside));
 }
 
 #[test]

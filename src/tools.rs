@@ -1,7 +1,7 @@
 //! The tools: what an agent reads about them, and how their arguments become a question. The arguments have the names
 //! that agents know from the search tools they already use.
 
-use crate::calls::{Broken, TREES, check};
+use crate::calls::{Broken, OPENING, TREES, check};
 use crate::find::{Finder, Lines, Place};
 use crate::show::{Question, render};
 use crate::typed;
@@ -11,7 +11,7 @@ use rmcp::model::{CallToolResult, ContentBlock, JsonObject, MetaObject, Tool, To
 use serde_json::{Map, Value, json};
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 /// What an agent is told when it connects.
@@ -122,6 +122,9 @@ pub fn no_answer(why: &Error) -> Result<CallToolResult, ErrorData> {
 pub fn call(name: &str, args: &Map<String, Value>, unwanted: &AtomicBool) -> Result<String> {
     let tools = tools();
     let Some(tool) = tools.iter().find(|tool| tool.name == name) else {
+        if name == "check_change" && OPENING.load(Ordering::Relaxed) {
+            bail!("indexing has not completed");
+        }
         let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
         bail!("There is no tool '{name}'. There are {}", names.join(", "));
     };

@@ -3,13 +3,13 @@
 
 use crate::facts::{Facts, Language, Projects, Written, working_tree};
 use crate::find::Counted;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -56,22 +56,35 @@ fn discover_if(paths: &[PathBuf], needs: impl Fn(&Path, &BTreeSet<Language>) -> 
 /// for it.
 const LOADING: Duration = Duration::from_millis(500);
 
-/// The facts on the tree a file is in, once they are loaded. None when it is in no tree that facts are kept of.
-fn facts(projects: &'static Projects, file: &Path, since: Instant) -> Result<Option<Arc<Facts>>> {
-    let Some(loaded) = projects.loaded(file) else { return Ok(None) };
-    if loaded.is_some() {
-        return Ok(loaded);
+/// What there is in this moment on the tree a file is in. That it cannot be loaded is an error and none of these.
+enum Known {
+    Loaded(Arc<Facts>),
+    Loading,
+    /// The file is in no tree that facts are kept of.
+    NoTree,
+}
+
+fn facts(projects: &'static Projects, file: &Path, since: Instant) -> Result<Known> {
+    let Some(loaded) = projects.loaded(file) else { return Ok(Known::NoTree) };
+    if let Some(facts) = loaded {
+        return Ok(Known::Loaded(facts));
     }
     let (done, facts) = channel();
-    let file = file.to_path_buf();
+    let (asked, file) = (file, file.to_path_buf());
     std::thread::spawn(move || {
         // Nobody may wait any more.
         let _ = done.send(projects.of(&file));
     });
     let left = LOADING.saturating_sub(since.elapsed());
-    facts
-        .recv_timeout(left)
-        .unwrap_or_else(|_| bail!("what is known of this tree is being loaded, ask again soon"))
+    match facts.recv_timeout(left) {
+        Ok(facts) => Ok(facts?.map_or(Known::NoTree, Known::Loaded)),
+        // What has failed is tried again with each question, and can take longer than one waits.
+        Err(RecvTimeoutError::Timeout) => match projects.failed(asked) {
+            Some(why) => Err(anyhow!(why)),
+            None => Ok(Known::Loading),
+        },
+        Err(RecvTimeoutError::Disconnected) => bail!("loading what is known of this tree broke off"),
+    }
 }
 
 /// The lines on the callers and callees of the function that stands in these lines of a file, or nothing when no
@@ -79,33 +92,38 @@ fn facts(projects: &'static Projects, file: &Path, since: Instant) -> Result<Opt
 pub fn calls(file: &Path, first: usize, last: usize, since: Instant) -> Option<String> {
     let projects = TREES.get()?;
     match facts(projects, file, since) {
-        Ok(Some(facts)) => facts.answer(file, first, last, since),
-        Ok(None) if projects.broken.is_empty() => None,
-        Ok(None) => Some(format!("callers and callees are not known: {}\n", projects.broken.join("; "))),
-        Err(error) => Some(format!("callers and callees are not known: {error:#}\n")),
+        Ok(Known::Loaded(facts)) => facts.answer(file, first, last, since),
+        Ok(Known::Loading) => Some("indexing callers and callees has not completed\n".into()),
+        Ok(Known::NoTree) if projects.broken.is_empty() => None,
+        Ok(Known::NoTree) => {
+            Some(format!("indexing callers and callees failed: {}\n", projects.broken.join("; ")))
+        }
+        Err(error) => Some(format!("indexing callers and callees failed: {error:#}\n")),
     }
 }
 
 /// Of each of these functions who calls it, in one line. Before that stands what of it
-/// is not known yet.
+/// is not indexed.
 pub fn callers(asked: &[Written], since: Instant) -> (String, Vec<Option<String>>) {
     let (mut behind, mut told) = (String::new(), vec![None; asked.len()]);
     let Some(projects) = TREES.get() else { return (behind, told) };
     // Most often all are in one tree.
     let mut trees: Vec<(Arc<Facts>, Vec<usize>)> = Vec::new();
     for (at, one) in asked.iter().enumerate() {
-        match facts(projects, one.file, since) {
-            Ok(Some(facts)) => match trees.iter_mut().find(|(known, _)| Arc::ptr_eq(known, &facts)) {
-                Some((_, all)) => all.push(at),
-                None => trees.push((facts, vec![at])),
-            },
-            Ok(None) => {}
-            Err(error) => {
-                let why = format!("callers are not known: {error:#}\n");
-                if !behind.contains(&why) {
-                    behind += &why;
+        let why = match facts(projects, one.file, since) {
+            Ok(Known::Loaded(facts)) => {
+                match trees.iter_mut().find(|(known, _)| Arc::ptr_eq(known, &facts)) {
+                    Some((_, all)) => all.push(at),
+                    None => trees.push((facts, vec![at])),
                 }
+                continue;
             }
+            Ok(Known::NoTree) => continue,
+            Ok(Known::Loading) => "indexing callers has not completed\n".to_string(),
+            Err(error) => format!("indexing callers failed: {error:#}\n"),
+        };
+        if !behind.contains(&why) {
+            behind += &why;
         }
     }
     for (facts, all) in trees {
@@ -121,13 +139,13 @@ pub fn callers(asked: &[Written], since: Instant) -> (String, Vec<Option<String>
 
 /// Who uses what is made in these lines of a file and known by a name, as a table or a setting.
 pub fn tied(file: &Path, lines: &[usize], since: Instant) -> Option<String> {
-    match facts(TREES.get()?, file, since) {
-        Ok(facts) => facts?.answer_lines(file, lines, since),
-        Err(error) => {
-            let has_names = file.to_str().is_some_and(forma_lines::has_names);
-            has_names.then(|| format!("by name: not known: {error:#}\n"))
-        }
-    }
+    let why = match facts(TREES.get()?, file, since) {
+        Ok(Known::Loaded(facts)) => return facts.answer_lines(file, lines, since),
+        Ok(Known::NoTree) => return None,
+        Ok(Known::Loading) => "indexing uses by name has not completed\n".to_string(),
+        Err(error) => format!("indexing uses by name failed: {error:#}\n"),
+    };
+    file.to_str().is_some_and(forma_lines::has_names).then_some(why)
 }
 
 /// The trees that are being updated, each with whether somebody has wished for it since it began to look.
@@ -189,10 +207,11 @@ impl std::error::Error for Broken {}
 /// What was changed in the tree this path is in since a commit, and is used where nothing was changed.
 pub fn check(path: &Path, since: &str) -> Result<String> {
     let projects = TREES.get().context("no facts are kept here")?;
-    let facts = projects.of(path).map_err(|e| Broken(format!("{e:#}")))?.with_context(|| {
-        let broken: String = projects.broken.iter().map(|one| format!("; {one}")).collect();
-        format!("{} is in no tree that facts are kept of{broken}", path.display())
-    })?;
+    let facts =
+        projects.of(path).map_err(|e| Broken(format!("indexing failed: {e:#}")))?.with_context(|| {
+            let broken: String = projects.broken.iter().map(|one| format!("; {one}")).collect();
+            format!("{} is in no tree that facts are kept of{broken}", path.display())
+        })?;
     if since.starts_with('-') {
         bail!("'{since}' is no commit");
     }

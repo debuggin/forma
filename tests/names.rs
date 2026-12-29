@@ -177,7 +177,7 @@ fn nobody_waits_for_the_first_reading(tree: &Tree) {
     let start = Instant::now();
     let answer = tree.grep("int ring", "host.cpp");
     assert!(start.elapsed() < Duration::from_secs(5));
-    assert!(answer.contains("by name: not known until host.cpp has been read again\n"), "{answer}");
+    assert!(answer.contains("\nindexing uses by name in host.cpp has not completed\n"), "{answer}");
     tree.slow(false);
     tree.until(|| tree.grep("int ring", "host.cpp"), |answer| answer.contains("by name, Lua"));
 }
@@ -239,7 +239,7 @@ fn another_tree_begins_with_the_reading_of_the_first(tree: &Tree) {
     let other = tree.root.with_file_name("other");
     tree.git(&["worktree", "add", "-q", "--detach", other.to_str().unwrap()]);
     let runs = tree.runs();
-    let answer = tree.until(|| ask(&other), |answer| !answer.contains("is being loaded"));
+    let answer = tree.until(|| ask(&other), |answer| !answer.contains("has not completed"));
     assert!(answer.contains("by name, Lua bell.ring: used in 1 file:\n day.lua:1\n"), "{answer}");
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(tree.runs(), runs, "nothing is other there, so nothing is read");
@@ -249,10 +249,17 @@ fn a_reading_that_failed_is_told_and_not_tried_again(tree: &Tree) {
     std::fs::write(tree.folder.path().join("readers/broken"), "").unwrap();
     std::fs::write(tree.root.join("host.cpp"), HOST.replace("return 1", "return 4")).unwrap();
     let ask = || tree.grep("int ring", "host.cpp");
-    let said = "by name: not known until host.cpp has been read again; that failed: names.json is broken\n";
+    let said = "\nindexing uses by name in host.cpp failed: names.json is broken\n";
     tree.until(ask, |answer| answer.contains(said));
     let runs = tree.runs();
     ask();
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(tree.runs(), runs, "it is not tried again on the same files");
+    // On others it is, and until that has ended nothing has failed.
+    tree.slow(true);
+    std::fs::write(tree.root.join("host.cpp"), HOST.replace("return 1", "return 5")).unwrap();
+    let answer = ask();
+    assert!(answer.contains("\nindexing uses by name in host.cpp has not completed\n"), "{answer}");
+    tree.slow(false);
+    tree.until(ask, |answer| answer.contains(said));
 }

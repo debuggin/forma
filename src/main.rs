@@ -458,11 +458,14 @@ mod tests {
         let text = ask("ticket", "content");
         OPENING.store(true, Ordering::Relaxed);
         let waiting = ask("fare", "content");
-        let notice = "Callers in configured projects will be shown as soon as the projects open.\n";
+        let notice = "indexing callers has not completed\n";
         assert_eq!(waiting, plain.replacen('\n', &format!("\n{notice}"), 1));
         assert_eq!(ask("ticket", "content"), text);
+        let check = || call("check_change", &Map::new(), &AtomicBool::new(false)).unwrap_err().to_string();
+        assert_eq!(check(), "indexing has not completed");
         OPENING.store(false, Ordering::Relaxed);
         assert_eq!(ask("fare", "content"), plain);
+        assert!(check().starts_with("There is no tool 'check_change'"), "{}", check());
         assert!(TREES.set(projects).is_ok());
         for mode in ["content", "count"] {
             let answer = ask("fare", mode);

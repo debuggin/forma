@@ -556,7 +556,8 @@ impl Graph {
         }
         for (why, places) in texts {
             let why = match why {
-                Why::NoReader => "files not read by any unit of this build",
+                // Of some the turn has not come.
+                Why::NoReader => "files that are not indexed",
                 Why::Errors => "files read only with errors",
                 Why::LeftOut => "lines this build leaves out",
                 Why::InScript => "scripts of the shell with Python in them",

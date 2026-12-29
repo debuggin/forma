@@ -160,7 +160,7 @@ fn a_replaced_reader_reads_again() {
     // One that is the same reads nothing again.
     let facts = tree.open();
     let answer = facts.answer(&tree.root.join("a.go"), 2, 2, Instant::now()).unwrap();
-    assert!(answer.contains("called by nothing") && !answer.contains("not read"), "{answer}");
+    assert!(answer.contains("called by nothing") && !answer.contains("indexing"), "{answer}");
 }
 
 fn what_could_not_be_read_is_tried_again_when_its_source_changes() {
@@ -189,15 +189,15 @@ fn one_that_cannot_be_read_keeps_no_other_from_being_read() {
     let end = Instant::now() + Duration::from_secs(10);
     let answer = loop {
         let answer = facts.answer(&tree.root.join("good.lua"), 1, 2, Instant::now()).unwrap_or_default();
-        if answer.contains("called by") && !answer.contains("not read yet") {
+        if answer.contains("called by") && !answer.contains("indexing has not completed") {
             break answer;
         }
         assert!(Instant::now() < end, "{answer}");
         std::thread::sleep(Duration::from_millis(50));
     };
     assert!(answer.contains("without that, called by nothing"), "{answer}");
-    assert!(answer.contains("bad.lua: the reader of Lua says: it has no end"), "{answer}");
-    assert!(!answer.contains("good.lua: the reader"), "{answer}");
+    assert!(answer.contains("indexing bad.lua failed: the reader of Lua says: it has no end\n"), "{answer}");
+    assert!(!answer.contains("good.lua failed"), "{answer}");
 }
 
 fn after_a_replacement_only_the_base_is_read() {

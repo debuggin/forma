@@ -219,10 +219,12 @@ If Forma doesn't know something, it says so on a line of its own:
 | The line begins | Meaning |
 |---|---|
 | `not settled` | This code might refer to the function or type, but no compiler can tell |
-| `not seen` | This code is not part of any build, or is in lines that this build leaves out |
-| `not read yet` | Files have changed and Forma is still reading them; what follows is from before the change. A changed file is named only if it can change this answer: it is shown, or it contains the name you asked about |
+| `not seen` | This code is not indexed, most often because it is not part of any build, or it is in lines that this build leaves out |
+| `callers and callees can't be indexed` | No build compiles this file, or the build leaves these lines out |
+| `indexing has not completed` | Forma still has to read this many source files; what follows is what it knew before. A changed file is named only if it can change this answer: it is shown, or it contains the name you asked about |
+| `indexing callers has not completed` | Forma is still loading what it knows about this worktree. The same is said of callees and of uses by name |
 | `not looked at` | Another program has the file locked, so Forma uses what it last knew about that file |
-| `not read as it is now` | The reader failed on this part of the code, for the reason given, such as a missing `Cargo.lock`. The rest was read normally |
+| `indexing ... failed` | The part named there could not be read or loaded, for the reason given, such as a missing `Cargo.lock`. If it names files, the rest was read normally |
 | `with errors for the compiler` | A changed file doesn't compile right now, so Forma can't tell what the change added |
 
 If some of the code hasn't been read in its current state, that warning comes first, and what Forma does know follows
@@ -244,7 +246,7 @@ is read only once.
 
 [deploy/README.md](deploy/README.md) lists all settings and explains how to install a new version while agents are
 working and what happens after a reboot. [readers/README.md](readers/README.md) describes what each reader needs. If a
-language has no reader, search still works, but Forma tells you that the callers aren't known.
+language's reader is missing, search still works, and Forma tells you what to install for the callers.
 
 ## Build and test
 

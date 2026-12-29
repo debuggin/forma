@@ -569,16 +569,20 @@ impl Graph {
         self.unseen = read.collect();
     }
 
-    /// Why nothing is known of these lines: no reader has understood them.
+    /// Says why nothing is known of these lines: no reader has understood them. To be asked when none is left to read.
     pub fn why_unknown(&self, file: &Path, first: usize, last: usize) -> Option<&'static str> {
         let file = self.number(file)?;
         let mut here = self.unseen.iter().filter(|unseen| unseen.file == file);
         let why = here.find(|unseen| unseen.why != Why::InScript)?.why;
         let meets = |(from, to): &(u32, u32)| *from as usize <= last && first <= *to as usize;
         Some(match why {
-            Why::NoReader => "this file is not read by any unit of this build",
-            Why::Errors => "the compiler found errors here and did not come to an end",
-            Why::LeftOut if self.skipped.get(&file)?.iter().any(meets) => "this build leaves these lines out",
+            Why::NoReader => "callers and callees can't be indexed: nothing in this build compiles this file",
+            Why::Errors => {
+                "indexing callers and callees failed: the compiler found errors here and did not come to an end"
+            }
+            Why::LeftOut if self.skipped.get(&file)?.iter().any(meets) => {
+                "callers and callees can't be indexed: this build leaves these lines out"
+            }
             Why::LeftOut | Why::InScript => return None,
         })
     }

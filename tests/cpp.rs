@@ -147,6 +147,63 @@ fn the_database_and_the_source_can_have_unicode_paths() {
     assert!(told.contains("Z\tfare.cpp\twhole\n"), "{told}");
 }
 
+/// Clang keeps no place for the block it puts around the `try` of a coroutine.
+#[test]
+#[ignore = "needs the C++ reader, named by FORMA_CPP"]
+fn a_coroutine_goes_to_the_end_of_its_last_handler() {
+    let folder = tempfile::tempdir().unwrap();
+    let source = r#"namespace std {
+template <typename R, typename...> struct coroutine_traits { using promise_type = typename R::promise_type; };
+template <typename P = void> struct coroutine_handle { static coroutine_handle from_address(void*) noexcept; };
+template <> struct coroutine_handle<void> { template <typename P> coroutine_handle(coroutine_handle<P>) noexcept; };
+struct suspend_never { bool await_ready() noexcept; void await_suspend(coroutine_handle<>) noexcept; void await_resume() noexcept; };
+}
+struct Work {
+    struct promise_type {
+        Work get_return_object();
+        std::suspend_never initial_suspend() noexcept;
+        std::suspend_never final_suspend() noexcept;
+        void return_void();
+        void unhandled_exception();
+    };
+};
+Work guarded() try {
+    co_return;
+} catch (int) {
+    co_return;
+} catch (...) {
+    co_return;
+}
+Work simple() {
+    co_return;
+}
+int plain() try {
+    return 1;
+} catch (...) {
+    return 2;
+}
+"#;
+    std::fs::write(folder.path().join("a.cpp"), source).unwrap();
+    for target in ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"] {
+        let mut run = reader(folder.path(), folder.path(), "a.cpp", target);
+        let database = folder.path().join("compile_commands.json");
+        let command = std::fs::read_to_string(&database).unwrap();
+        std::fs::write(&database, command.replace("-fno-exceptions", "-fcxx-exceptions -fexceptions")).unwrap();
+        let run = run.output().unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        let told = std::fs::read_to_string(folder.path().join("told.tsv")).unwrap();
+        assert!(told.contains("Z\ta.cpp\twhole\n"), "{told}");
+        let lines = |name: &str| -> Vec<&str> {
+            let own = told.lines().filter(|line| line.starts_with("F\t"));
+            let own = own.map(|line| line.split('\t').collect::<Vec<_>>()).find(|one| one[6] == name);
+            own.expect(name)[3..5].to_vec()
+        };
+        assert_eq!(lines("guarded"), ["16", "22"], "{target}");
+        assert_eq!(lines("simple"), ["23", "25"], "{target}");
+        assert_eq!(lines("plain"), ["26", "30"], "{target}");
+    }
+}
+
 /// Some sources are compiled into two programs, each time in another way.
 #[test]
 #[ignore = "needs the C++ reader, named by FORMA_CPP"]

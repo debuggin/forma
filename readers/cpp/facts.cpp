@@ -212,6 +212,16 @@ class Reader : public RecursiveASTVisitor<Reader> {
     }
 
     /// The name by which a fact names a function of ours; empty for one of others.
+    /// Where a function ends. A coroutine whose whole body is a `try` is wrapped by clang in a block without a place, and the
+    /// function then has no end of its own either.
+    static SourceLocation last(const FunctionDecl* function) {
+        const SourceLocation end = function->getSourceRange().getEnd();
+        if (end.isValid() || !function->doesThisDeclarationHaveABody()) { return end; }
+        const auto* coroutine = dyn_cast<CoroutineBodyStmt>(function->getBody());
+        const auto* block = coroutine ? dyn_cast<CompoundStmt>(coroutine->getBody()) : nullptr;
+        return block && !block->body_empty() ? block->body_back()->getEndLoc() : end;
+    }
+
     const std::string& id(const FunctionDecl* given) {
         const FunctionDecl* function = written(given);
         if (against && given && !ast_.getDiagnostics().hasErrorOccurred() && mangled_.insert(given).second) {
@@ -266,7 +276,7 @@ class Reader : public RecursiveASTVisitor<Reader> {
         if (shown->isImplicit()) { flags += 'i'; }
         if (shown->isDefaulted()) { flags += '='; }
         const auto [begin_file, begin] = place(shown->getSourceRange().getBegin(), true);
-        const auto [end_file, end] = place(shown->getSourceRange().getEnd(), true);
+        const auto [end_file, end] = place(last(shown), true);
         std::string name;
         llvm::raw_string_ostream text(name);
         shown->printQualifiedName(text);

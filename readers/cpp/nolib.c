@@ -1,9 +1,19 @@
 /* Compression that clang's libraries name and this program never uses. */
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
 #define NEVER(n) void n(void) { fputs("called without being there: " #n "\n", stderr); fflush(stderr); abort(); }
 NEVER(compress2) NEVER(compressBound) NEVER(uncompress) NEVER(zError)
-NEVER(ZSTD_compressBound) NEVER(ZSTD_compressCCtx) NEVER(ZSTD_compress2) NEVER(ZSTD_createCCtx) NEVER(ZSTD_freeCCtx) NEVER(ZSTD_CCtx_setParameter) NEVER(ZSTD_decompress) NEVER(ZSTD_getErrorName) NEVER(ZSTD_isError)
+/* Clang packs some texts when it writes a tree. Ours never leave this program, so they are kept as they are. */
+size_t ZSTD_compressBound(size_t size) { return size; }
+void* ZSTD_createCCtx(void) { static int one; return &one; }
+size_t ZSTD_freeCCtx(void* one) { (void)one; return 0; }
+size_t ZSTD_CCtx_setParameter(void* one, int what, int value) { (void)one; (void)what; (void)value; return 0; }
+size_t ZSTD_compress2(void* one, void* to, size_t room, const void* from, size_t size) { (void)one; (void)room; memcpy(to, from, size); return size; }
+size_t ZSTD_compressCCtx(void* one, void* to, size_t room, const void* from, size_t size, int level) { (void)level; return ZSTD_compress2(one, to, room, from, size); }
+size_t ZSTD_decompress(void* to, size_t room, const void* from, size_t size) { (void)room; memcpy(to, from, size); return size; }
+unsigned ZSTD_isError(size_t code) { (void)code; return 0; }
+const char* ZSTD_getErrorName(size_t code) { (void)code; return ""; }
 /* Older MSVC libraries lack these five functions. Let the linker use ours only for unresolved names. */
 #ifdef _MSC_VER
 #pragma comment(linker, "/alternatename:__std_search_1=search_1")

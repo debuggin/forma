@@ -17,6 +17,8 @@
 //   = hash                                   the lines behind it are one piece, all that is told of one function in one file; without
 //                                            any it is one that this program has written before
 // Most of what a source tells stands in headers, and others have told it already. G, L and X are written only with `against`.
+#include "files.h"
+#include "library.h"
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Mangle.h"
@@ -24,6 +26,7 @@
 #include "clang/CodeGen/CodeGenAction.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/FrontendAction.h"
+#include "clang/Frontend/MultiplexConsumer.h"
 #include "clang/Lex/MacroArgs.h"
 #include "clang/Lex/MacroInfo.h"
 #include "clang/Lex/PPCallbacks.h"
@@ -55,99 +58,10 @@
 
 using namespace clang;
 
-static std::string root; // lower case, forward slashes, with a last slash
-/// Another tree, which was built, and what of the first folders or files below the root git keeps, in lower case. Whatever else is
-/// not in this tree was made by the build and is there.
-static std::string built;
-static std::vector<std::string> kept;
 static std::unique_ptr<llvm::raw_fd_ostream> out;
 static bool against = false; // also writes what clang's code generator calls, to hold the facts against
 
-static std::string ours(llvm::StringRef path) {
-    std::string whole = path.str();
-    std::replace(whole.begin(), whole.end(), '\\', '/');
-    llvm::SmallString<260> clean(whole);
-    llvm::sys::path::remove_dots(clean, true, llvm::sys::path::Style::posix);
-    whole = clean.str().str();
-    std::string small = llvm::StringRef(whole).lower();
-    const size_t at = small.find(root);
-    return at == std::string::npos ? std::string() : whole.substr(at + root.size());
-}
-
 namespace {
-
-/// The files as this program has first found them. The sources of a project read the same headers, and look for them in the same
-/// folders, so each is asked of the disk once. It gives the bytes, never the file mapped into memory: Windows lets nobody save a
-/// file that is mapped, and a file that changes while it is mapped changes under the compiler.
-/// What only a build makes is taken from the tree that was built when this one doesn't have it.
-class Files : public llvm::vfs::ProxyFileSystem {
-  public:
-    Files() : ProxyFileSystem(llvm::vfs::getRealFileSystem()) {}
-
-    llvm::ErrorOr<llvm::vfs::Status> status(const llvm::Twine& path) override {
-        One& one = known(path);
-        if (!one.status) { return one.status.getError(); }
-        return llvm::vfs::Status::copyWithNewName(*one.status, path);
-    }
-
-    llvm::ErrorOr<std::unique_ptr<llvm::vfs::File>> openFileForRead(const llvm::Twine& path) override {
-        One& one = known(path);
-        if (!one.status) { return one.status.getError(); }
-        if (!one.bytes) {
-            auto file = ProxyFileSystem::openFileForRead(one.there.empty() ? path : llvm::Twine(one.there));
-            if (!file) { return file.getError(); }
-            // The state is that of the bytes, should the file have changed since it was first asked for.
-            auto status = (*file)->status();
-            auto bytes = (*file)->getBuffer(path, -1, true, true);
-            if (!status || !bytes) { return status ? bytes.getError() : status.getError(); }
-            one.status = *status;
-            one.bytes = std::move(*bytes);
-        }
-        return std::make_unique<Read>(llvm::vfs::Status::copyWithNewName(*one.status, path), one.bytes->getBuffer());
-    }
-
-  private:
-    struct One {
-        llvm::ErrorOr<llvm::vfs::Status> status = std::error_code();
-        std::unique_ptr<llvm::MemoryBuffer> bytes;
-        std::string there; // where it is, when that is another place
-    };
-
-    class Read : public llvm::vfs::File {
-      public:
-        Read(llvm::vfs::Status status, llvm::StringRef bytes) : status_(std::move(status)), bytes_(bytes) {}
-        llvm::ErrorOr<llvm::vfs::Status> status() override { return status_; }
-        llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> getBuffer(const llvm::Twine& name, int64_t, bool, bool) override {
-            return llvm::MemoryBuffer::getMemBuffer(bytes_, name.str());
-        }
-        std::error_code close() override { return {}; }
-
-      private:
-        llvm::vfs::Status status_;
-        llvm::StringRef bytes_;
-    };
-
-    One& known(const llvm::Twine& path) {
-        llvm::SmallString<260> whole;
-        path.toVector(whole);
-        // Two commands can be given in two folders.
-        (void)makeAbsolute(whole);
-        auto [at, fresh] = known_.try_emplace(whole);
-        if (!fresh) { return at->second; }
-        One& one = at->second;
-        one.status = ProxyFileSystem::status(path);
-        if (one.status || built.empty()) { return one; }
-        const std::string below = ours(whole);
-        const std::string first = llvm::StringRef(below).split('/').first.lower();
-        if (!below.empty() && llvm::find(kept, first) == kept.end()) {
-            one.there = built + below;
-            one.status = ProxyFileSystem::status(one.there);
-        }
-        return one;
-    }
-
-    llvm::StringMap<One> known_;
-};
 
 class Reader : public RecursiveASTVisitor<Reader> {
   public:
@@ -156,6 +70,38 @@ class Reader : public RecursiveASTVisitor<Reader> {
     bool shouldVisitTemplateInstantiations() const { return true; }
     bool shouldVisitImplicitCode() const { return true; }
     bool shouldWalkTypesOfTypeLocs() const { return false; }
+
+    /// Everything, or with a library read before it what this source adds to that. The rest holds nothing of ours.
+    void read(const Added& added, bool with_library) {
+        TranslationUnitDecl* whole = ast_.getTranslationUnitDecl();
+        if (!with_library) {
+            TraverseDecl(whole);
+            return;
+        }
+        std::vector<Decl*> own;
+        for (Decl* one : whole->noload_decls()) {
+            if (!one->isFromASTFile()) { own.push_back(one); }
+        }
+        ast_.setTraversalScope(own);
+        TraverseDecl(whole);
+        for (Decl* one : added.all) {
+            for (Decl* each : one->redecls()) {
+                TemplateSpecializationKind kind = TSK_Undeclared;
+                if (const auto* function = dyn_cast<FunctionDecl>(each)) {
+                    kind = function->getTemplateSpecializationKind();
+                } else if (const auto* record = dyn_cast<ClassTemplateSpecializationDecl>(each)) {
+                    kind = record->getSpecializationKind();
+                } else if (const auto* variable = dyn_cast<VarTemplateSpecializationDecl>(each)) {
+                    kind = variable->getSpecializationKind();
+                }
+                const bool instantiated = isa<FunctionDecl>(each) && isTemplateExplicitInstantiationOrSpecialization(kind) && kind != TSK_ExplicitSpecialization;
+                if (!each->isFromASTFile() && (kind == TSK_Undeclared || kind == TSK_ImplicitInstantiation || instantiated)) { TraverseDecl(each); }
+            }
+        }
+    }
+
+    /// What a source of ours declares that the library has declared before it.
+    std::string again;
 
     void say(const std::string& line) { lines_.insert(line); }
     /// What the server has no use for.
@@ -360,6 +306,9 @@ class Reader : public RecursiveASTVisitor<Reader> {
         if (push) {
             around_.push_back(decl);
             const auto* function = cast<FunctionDecl>(decl);
+            if (again.empty() && !function->isFromASTFile() && !function->isTemplateInstantiation() && function->getFirstDecl()->isFromASTFile() && !place(function->getLocation(), true).first.empty()) {
+                again = function->getQualifiedNameAsString();
+            }
             if (function->isThisDeclarationADefinition() || !function->getDefinition()) {
                 id(function);
             }
@@ -639,6 +588,10 @@ class Reader : public RecursiveASTVisitor<Reader> {
         }
         std::string name;
         if (const auto* lookup = dyn_cast<OverloadExpr>(callee)) {
+            // An operator on values of unknown types is a call for clang only when it has seen one declared by then, also one of others
+            // for types of theirs. Which headers came before must not matter, so only one of ours counts.
+            const auto is_ours = [&](const NamedDecl* one) { return !place(one->getUnderlyingDecl()->getLocation(), true).first.empty(); };
+            if (isa<CXXOperatorCallExpr>(call) && llvm::none_of(lookup->decls(), is_ours)) { return true; }
             name = lookup->getName().getAsString();
         } else if (const auto* scoped = dyn_cast<DependentScopeDeclRefExpr>(callee)) {
             name = scoped->getDeclName().getAsString();
@@ -958,11 +911,25 @@ class Skipped : public PPCallbacks {
 
 class Consumer : public ASTConsumer {
   public:
-    explicit Consumer(llvm::StringSet<>& lines) : lines_(lines) {}
-    void HandleTranslationUnit(ASTContext& context) override { Reader(context, lines_).TraverseDecl(context.getTranslationUnitDecl()); }
+    Consumer(llvm::StringSet<>& lines, bool with_library, std::string& why) : lines_(lines), with_library_(with_library), why_(why) {}
+    ASTMutationListener* GetASTMutationListener() override { return with_library_ ? &added_ : nullptr; }
+    /// Once it is known that a source has to be read alone, the rest of it is not compiled.
+    bool HandleTopLevelDecl(DeclGroupRef group) override {
+        if (with_library_ && why_.empty() && !group.isNull() && (*group.begin())->getASTContext().getDiagnostics().hasErrorOccurred()) { why_ = "it has errors"; }
+        return why_.empty();
+    }
+    void HandleTranslationUnit(ASTContext& context) override {
+        if (!why_.empty()) { return; }
+        Reader reader(context, lines_);
+        reader.read(added_, with_library_);
+        if (!reader.again.empty()) { why_ = "it declares " + reader.again + " again"; }
+    }
 
   private:
     llvm::StringSet<>& lines_;
+    bool with_library_;
+    std::string& why_;
+    Added added_;
 };
 
 /// What was told of one source, for each of its commands: it can be compiled into several programs, each time in another way.
@@ -1031,18 +998,43 @@ static void write_unit(const std::string& file) {
 
 class Action : public ASTFrontendAction {
   public:
+    /// `why` says why a source has to be read again without the library it was given.
+    Action(const Library* library, std::string& why) : library_(library), why_(why) {}
+    bool BeginInvocation(CompilerInstance& compiler) override {
+        if (library_ && compiler.getInvocation().computeContextHash() != library_->options) { library_ = nullptr; }
+        if (library_) { compiler.getPreprocessorOpts().ImplicitPCHInclude = library_->path; }
+        return true;
+    }
     std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance& compiler, llvm::StringRef) override {
         compiler.getPreprocessor().addPPCallbacks(std::make_unique<Skipped>(compiler.getSourceManager(), lines_));
+        if (library_) { compiler.getPreprocessor().addPPCallbacks(std::make_unique<Same>(*library_, compiler.getPreprocessor(), why_)); }
         compiler.getFrontendOpts().SkipFunctionBodies = false;
-        return std::make_unique<Consumer>(lines_);
+        return std::make_unique<Consumer>(lines_, library_ != nullptr, why_);
     }
     void EndSourceFileAction() override {
+        const bool has_errors = getCompilerInstance().getDiagnostics().hasErrorOccurred();
+        if (library_ && has_errors && why_.empty()) { why_ = "it has errors"; }
+        if (library_) {
+            for (const auto& line : library_->lines) { lines_.insert(line.getKey()); }
+        }
         told.push_back(std::move(lines_));
-        is_whole &= !getCompilerInstance().getDiagnostics().hasErrorOccurred();
+        is_whole &= !has_errors;
     }
 
   private:
+    const Library* library_;
+    std::string& why_;
     llvm::StringSet<> lines_;
+};
+
+/// Makes the actions of one kind, one for each command of a source.
+template <typename Make> class Factory : public tooling::FrontendActionFactory {
+  public:
+    explicit Factory(Make make) : make_(std::move(make)) {}
+    std::unique_ptr<FrontendAction> create() override { return make_(); }
+
+  private:
+    Make make_;
 };
 
 /// What clang's code generator calls for the same unit, before any optimisation: C caller callee, both by their linker names.
@@ -1087,6 +1079,129 @@ class GeneratedFactory : public tooling::FrontendActionFactory {
     llvm::LLVMContext context_;
 };
 
+/// Tells also the facts on what is ours in a library, which is mostly nothing.
+class CompileAndTell : public Compile {
+  public:
+    using Compile::Compile;
+    std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance& compiler, llvm::StringRef file) override {
+        compiler.getPreprocessor().addPPCallbacks(std::make_unique<Skipped>(compiler.getSourceManager(), library().lines));
+        std::vector<std::unique_ptr<ASTConsumer>> both;
+        both.push_back(std::make_unique<Tell>(library()));
+        both.push_back(Compile::CreateASTConsumer(compiler, file));
+        return std::make_unique<MultiplexConsumer>(std::move(both));
+    }
+
+  private:
+    class Tell : public ASTConsumer {
+      public:
+        explicit Tell(Library& library) : library_(library) {}
+        ASTMutationListener* GetASTMutationListener() override { return library_.below ? &added_ : nullptr; }
+        void HandleTranslationUnit(ASTContext& context) override {
+            if (!library_.lines.empty()) { Reader(context, library_.lines).read(added_, library_.below != nullptr); }
+        }
+
+      private:
+        Library& library_;
+        Added added_;
+    };
+};
+
+/// Gives the sources of a run the libraries they go on from.
+template <typename Run> class Share {
+  public:
+    using Given = std::map<std::string, std::shared_ptr<const Library>>;
+
+    Share(Files& files, const Run& run) : files_(files), run_(run), reach_(files) {}
+
+    Given all(const std::vector<std::string>& units) {
+        if (units.size() < 2) { return {}; }
+        std::map<std::string, std::vector<One>> groups;
+        const auto only = llvm::makeIntrusiveRefCnt<OursOnly>(llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem>(&files_));
+        for (const std::string& unit : units) {
+            std::vector<Wanted> found;
+            Factory scan([&] { return std::make_unique<Scan>(found, reach_); });
+            run_(unit, scan, only);
+            if (!found.empty()) { groups[found.front().options].push_back({unit, std::move(found.front().headers)}); }
+        }
+        for (const auto& [options, group] : groups) { split(options, group, nullptr); }
+        return std::move(given_);
+    }
+
+  private:
+    struct One {
+        std::string unit;
+        std::set<std::string> headers;
+    };
+
+    /// To compile a megabyte of the library takes about as long as to write a tree down.
+    static constexpr uint64_t kWorthwhile = 1 << 20;
+
+    /// The bytes that these headers lead to beside what is compiled already.
+    uint64_t bytes(const std::set<std::string>& headers, const Library* below) const {
+        Reach::All all;
+        for (const std::string& header : headers) {
+            const Reach::All& of = reach_.of(header);
+            all.insert(of.begin(), of.end());
+        }
+        uint64_t sum = 0;
+        for (const auto& [name, size] : all) {
+            if (!below || !below->found.contains(name)) { sum += size; }
+        }
+        return sum;
+    }
+
+    /// Compiles what all of the group include, and then on top of that for a part of it what this part shares.
+    void split(const std::string& options, const std::vector<One>& group, std::shared_ptr<const Library> below) {
+        if (group.size() < 2) {
+            if (below && !group.empty()) { given_[group.front().unit] = below; }
+            return;
+        }
+        std::set<std::string> common = group.front().headers;
+        std::map<std::string, size_t> times;
+        for (const One& one : group) {
+            for (const std::string& header : one.headers) { ++times[header]; }
+        }
+        for (const auto& [header, count] : times) {
+            if (count < group.size()) { common.erase(header); }
+        }
+        if (bytes(common, below.get()) * (group.size() - 1) > kWorthwhile) {
+            auto made = std::make_shared<Library>();
+            if (below) { *made = *below; }
+            made->path.clear();
+            made->below = below;
+            made->options = options;
+            made->headers = common;
+            Factory compile([&] { return std::make_unique<CompileAndTell>(*made, files_); });
+            run_(group.front().unit, compile, llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem>(&files_));
+            // One that has errors is not for these sources. They will tell of the errors.
+            if (!made->path.empty()) { below = made; }
+        }
+        const std::string* most = nullptr;
+        uint64_t saved = kWorthwhile;
+        for (const auto& [header, count] : times) {
+            if (count < 2 || count == group.size()) { continue; }
+            const uint64_t saves = bytes({header}, below.get()) * (count - 1);
+            if (saves > saved) { most = &header; saved = saves; }
+        }
+        if (!most) {
+            if (below) {
+                for (const One& one : group) { given_[one.unit] = below; }
+            }
+            return;
+        }
+        std::vector<One> with;
+        std::vector<One> without;
+        for (const One& one : group) { (one.headers.count(*most) ? with : without).push_back(one); }
+        split(options, with, below);
+        split(options, without, below);
+    }
+
+    Files& files_;
+    const Run& run_;
+    Reach reach_;
+    Given given_;
+};
+
 } // namespace
 
 // facts <folder of the database> <root> <out> <number> <of> [<part of the path>] [against]: every of-th unit from number on
@@ -1104,7 +1219,8 @@ int main(int count, char** words) {
     std::string why;
     auto base = tooling::JSONCompilationDatabase::loadFromDirectory(words[1], why);
     if (!base) { llvm::errs() << why << '\n'; return 1; }
-    root = llvm::StringRef(words[2]).lower();
+    home = words[2];
+    root = llvm::StringRef(home).lower();
     std::error_code failed;
     out = std::make_unique<llvm::raw_fd_ostream>(words[3], failed);
     if (failed) { llvm::errs() << words[3] << ": " << failed.message() << '\n'; return 1; }
@@ -1138,13 +1254,29 @@ int main(int count, char** words) {
     }
     int bad = 0;
     const auto files = llvm::makeIntrusiveRefCnt<Files>();
-    const auto run = [&adjusted, &files](const std::string& file, tooling::ToolAction& action) {
-        tooling::ClangTool tool(*adjusted, {file}, std::make_shared<PCHContainerOperations>(), files);
+    const auto run_on = [&adjusted](const std::string& file, tooling::ToolAction& action, llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> on) {
+        tooling::ClangTool tool(*adjusted, {file}, std::make_shared<PCHContainerOperations>(), std::move(on));
         return tool.run(&action);
     };
+    const auto run = [&](const std::string& file, tooling::ToolAction& action) { return run_on(file, action, files); };
+    const auto libraries = Share(*files, run_on).all(against ? std::vector<std::string>() : units);
     for (const std::string& file : units) {
         const auto start = std::chrono::steady_clock::now();
-        const int code = run(file, *tooling::newFrontendActionFactory<Action>());
+        const auto shared = libraries.find(file);
+        std::string why;
+        const auto read = [&](const Library* library) {
+            Factory all([&] { return std::make_unique<Action>(library, why); });
+            return run(file, all);
+        };
+        int code = read(shared == libraries.end() ? nullptr : shared->second.get());
+        if (code != 0 && why.empty() && shared != libraries.end()) { why = "the library was not loaded"; }
+        if (!why.empty()) {
+            llvm::errs() << "read alone, for " << why << ": " << ours(file) << '\n';
+            told.clear();
+            why.clear();
+            is_whole = true;
+            code = read(nullptr);
+        }
         write_unit(file);
         bad += code != 0;
         if (against && code == 0) {

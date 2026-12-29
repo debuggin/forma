@@ -207,10 +207,15 @@ fn type_around(around: &[(Node, Option<&str>)], text: &[u8]) -> Option<String> {
 /// Whether a declaration around it gives this name to what it declares.
 fn is_declared(around: &[(Node, Option<&str>)]) -> bool {
     for at in (1..around.len()).rev() {
-        if !matches!(around[at].1, Some("name" | "declarator")) {
+        let kind = around[at - 1].0.kind();
+        let is_name = match around[at].1 {
+            Some(field) => matches!(field, "name" | "declarator"),
+            // A reference and what is taken apart have no field for it.
+            None => matches!(kind, "reference_declarator" | "structured_binding_declarator"),
+        };
+        if !is_name {
             return false;
         }
-        let kind = around[at - 1].0.kind();
         if ["declar", "defin", "_item", "signature", "_spec", "parameter"]
             .iter()
             .any(|one| kind.contains(one))
@@ -292,6 +297,12 @@ mod tests {
                 "void x(int fare) { fare(1); }\nvoid y() { { auto fare = 1; go(fare); } go(fare); }\n",
                 vec![None, None, None, None, Some(Named)],
             ),
+            (
+                "a.cpp",
+                "void x(const Ship& fare) { go(fare); for (auto& [a, fare] : all) { go(fare); } }\n",
+                vec![None; 4],
+            ),
+            ("a.cpp", "Ship& fare(int);\nint& x = fare(1);\n", vec![Some(Declared), Some(Called)]),
             (
                 "a.cpp",
                 "struct S { void x() { go(fare); } int fare; };\nint y = S::fare + fare;\n",

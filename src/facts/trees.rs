@@ -244,6 +244,7 @@ impl Trees {
         }
         for folder in base.folder.read_dir()?.flatten() {
             store::remove(&folder.path().join(ONCE))?;
+            clear_unfinished(&folder.path());
         }
         let places = base.places.apart();
         let readers = std::mem::take(&mut base.readers);
@@ -441,16 +442,34 @@ fn clear(folder: &Path) {
     let _ = std::fs::remove_dir(folder);
 }
 
+/// Deletes what an earlier server had its readers write into the folder of a tree and never took in, since it ended before
+/// they did. Nobody knows of it any more.
+fn clear_unfinished(folder: &Path) {
+    let own = std::process::id().to_string();
+    for file in folder.read_dir().into_iter().flatten().flatten() {
+        if server_of(&file.file_name().to_string_lossy()).is_some_and(|server| server != own) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+}
+
+/// The number of the server that has given a file its name, if it is one for what a reader was asked and told.
+fn server_of(file: &str) -> Option<&str> {
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    match file.split('.').collect::<Vec<_>>()[..] {
+        [server, run, "tsv" | "list" | "err"] if is_number(server) && is_number(run) => Some(server),
+        _ => None,
+    }
+}
+
 /// Whether a file has one of the names that are given here: `12.3.tsv`, `.list` or `.err` for what a reader was asked and
 /// told, by the numbers of the server and the run, `names.list`, `names.err`, and `names.0123456789abcdef.tsv`.
 fn is_ours(file: &str) -> bool {
-    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     let is_hash = |text: &str| text.len() == 16 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
     match file.split('.').collect::<Vec<_>>()[..] {
         ["names", "list" | "err"] => true,
         ["names", hash, "tsv"] => is_hash(hash),
-        [server, run, "tsv" | "list" | "err"] => is_number(server) && is_number(run),
-        _ => false,
+        _ => server_of(file).is_some(),
     }
 }
 
@@ -591,6 +610,22 @@ mod tests {
             (0, 1),
             "from then on it has its own"
         );
+    }
+
+    #[test]
+    fn what_an_earlier_server_left_unfinished_goes_when_the_next_one_starts() {
+        let folder = tempfile::tempdir().unwrap();
+        build(folder.path());
+        let tree = folder.path().join("one-stores").join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        // Another project can be opened while the readers of this server write.
+        let own = format!("{}.4.tsv", std::process::id());
+        let left = ["0.3.tsv", "0.3.list", "0.3.err"];
+        let kept = [own.as_str(), "names.list", "names.0123456789abcdef.tsv", "notes.3.tsv"];
+        left.iter().chain(&kept).for_each(|file| std::fs::write(tree.join(file), "").unwrap());
+        project(folder.path(), "one");
+        assert!(left.iter().all(|file| !tree.join(file).exists()));
+        assert!(kept.iter().all(|file| tree.join(file).exists()));
     }
 
     #[test]

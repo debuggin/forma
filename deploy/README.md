@@ -207,19 +207,21 @@ Codex, Antigravity and every Claude Code account (`~/.claude` and `~/.claude-<na
 agents it did not find. `put` and `ask` each start every agent once and send a small request, using the account the
 agent is logged in with. All agents share one token, since Forma only reads.
 
-The server and its token are written into each agent's own settings: `.claude.json` and `settings.json` for Claude Code,
-`~/.codex/config.toml` for Codex and `~/.gemini/config/mcp_config.json` for Antigravity. The hook of the last two goes
-into `hooks.json` in the same folders. Everything else in these files is left as it was, and if the script doesn't
-recognise the structure of a file, it leaves that file alone and says why.
+The server and its token are written into each agent's own settings: `.claude.json` for Claude Code,
+`~/.codex/config.toml` for Codex and `~/.gemini/config/mcp_config.json` for Antigravity. The hook, which contains no
+token, goes into `settings.json` for Claude Code and into `hooks.json` in the same folders for the other two. Everything
+else in these files is left as it was, and if the script doesn't recognise the structure of a file, it leaves that file
+alone and says why.
 
-Before changing a file for the first time it saves a copy as `<file>.before-forma`. `out` takes the entries out of the
-file and then deletes the copy, even if the file has been changed by others in the meantime. If other servers were
-installed with the same installer, their copies may contain Forma's entries as well; the script updates or removes those
-too, so no old token stays behind in a copy.
+Before changing a settings file for the first time it saves a copy as `<file>.before-forma`. `out` takes the entries out
+of the file and then deletes the copy, even if the file has been changed by others in the meantime. If other servers
+were installed with the same installer, their copies may contain Forma's entries as well; the script updates or removes
+those too, so no old token stays behind in a copy.
 
 Run `put` again whenever the token changes, and restart sessions that are already running so that they pick up the
 change. If this server replaces another MCP server, `sh install.sh put <name of that server>` also removes that server's
-entries; `out` does not bring them back.
+entries, including those in the `.mcp.json` files of projects that Claude Code knows about. The copies of those files
+are kept in `~/.claude`, with the project's path in their names. `out` does not bring the entries back.
 
 Each agent also gets a hook, `hooks/forma_start.py`. Nothing starts Forma when the machine boots, so the hook starts the
 server at the beginning of a session if it isn't running yet. If the server can't start, the agent is told so, along

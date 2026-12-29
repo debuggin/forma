@@ -267,8 +267,10 @@ fn counted() {
 fn together() {
     let world = World::of(4);
     let root = world.tree(0);
+    // What they include from outside counts, also through a header of the project.
+    std::fs::write(root.join("b.h"), "#include <vector>").unwrap();
     for (unit, includes) in [
-        (0, "#include \"a.h\""),
+        (0, "#include \"b.h\""),
         (1, "#include <vector>"),
         (2, "#include \"a.h\"\n#include <vector>"),
         (3, "#include <string>"),

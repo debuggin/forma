@@ -72,9 +72,10 @@ fn includes(file: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Count distinct includes, including those reached through project headers. One common
-/// include must not join a whole tree. Start with the broadest source and keep neighbours
-/// with a similar working set and a direct include in common in the same reader.
+/// The sources that one program reads after each other, and how many distinct includes the broadest of them reaches, also
+/// through headers of the project. The reader compiles the headers of the library that all of them include only once, so
+/// those stand together that have the most of these in common. Where there are none, they at least begin with the same
+/// header of the project, which is then asked of the disk once.
 fn cpp_batches(shared: &Shared, open: &[Stale]) -> HashMap<String, (usize, usize)> {
     let sources: Vec<_> = open.iter().filter(|one| one.language == Language::Cpp).collect();
     if sources.len() < 2 {
@@ -87,41 +88,97 @@ fn cpp_batches(shared: &Shared, open: &[Stale]) -> HashMap<String, (usize, usize
         }
     }
     let mut known = HashMap::new();
+    let mut numbers: HashMap<String, usize> = HashMap::new();
     let mut sizes = Vec::new();
     for unit in sources {
-        let direct = includes(&shared.root.join(&unit.unit));
         let mut seen = HashSet::new();
-        let mut next = direct.clone();
+        let mut outside = Names::default();
+        let mut next = includes(&shared.root.join(&unit.unit));
+        let mut number = |name: &str| {
+            let next = numbers.len();
+            *numbers.entry(name.to_string()).or_insert(next)
+        };
+        let mut direct = Names::default();
+        next.iter().for_each(|name| direct.insert(number(name)));
         while let Some(name) = next.pop() {
             if !seen.insert(name.clone()) {
                 continue;
             }
             let leaf = name.rsplit('/').next().unwrap_or(&name);
+            let mut is_ours = false;
             for file in headers.get(leaf).into_iter().flatten().filter(|f| f.ends_with(&name)) {
+                is_ours = true;
                 let more = known.entry(file).or_insert_with(|| includes(&shared.root.join(file)));
                 next.extend(more.iter().cloned());
             }
+            if !is_ours {
+                outside.insert(number(&name));
+            }
         }
-        sizes.push((seen.len(), &unit.unit, direct));
+        sizes.push(Source { size: seen.len(), name: unit.unit.clone(), outside, direct });
     }
-    sizes.sort_by_key(|s| std::cmp::Reverse(s.0));
+    together(sizes)
+}
+
+/// A source by what it includes.
+#[derive(Clone)]
+struct Source {
+    size: usize,
+    name: String,
+    /// From outside the project, also through its headers.
+    outside: Names,
+    direct: Names,
+}
+
+/// Some of the names that all sources include, each a bit.
+#[derive(Clone, Default)]
+struct Names(Vec<u64>);
+
+impl Names {
+    fn insert(&mut self, number: usize) {
+        self.0.resize(self.0.len().max(number / 64 + 1), 0);
+        self.0[number / 64] |= 1 << (number % 64);
+    }
+
+    fn len(&self) -> usize {
+        self.0.iter().map(|bits| bits.count_ones() as usize).sum()
+    }
+
+    fn both(&self, other: &Self) -> Self {
+        Self(self.0.iter().zip(&other.0).map(|(one, other)| one & other).collect())
+    }
+}
+
+/// Puts each source into a batch of this number and size.
+fn together(mut sources: Vec<Source>) -> HashMap<String, (usize, usize)> {
     // After sixteen sources the cache has earned its keep. Give the queue another
     // chance to pair the next sources with what is still running.
     const TOGETHER: usize = 16;
+    sources.sort_by(|one, other| (other.size, &one.name).cmp(&(one.size, &other.name)));
     let mut batches = HashMap::new();
     let mut group = 0;
-    while !sizes.is_empty() {
-        let (size, name, direct) = sizes.remove(0);
-        batches.insert(name.clone(), (group, size));
-        let mut count = 1;
-        sizes.retain(|(n, file, inc)| {
-            if count == TOGETHER || n * 4 + 4 < size * 3 || !inc.iter().any(|h| direct.contains(h)) {
-                return true;
-            }
-            batches.insert((*file).clone(), (group, size));
-            count += 1;
-            false
-        });
+    while !sources.is_empty() {
+        let Source { size, name, outside: mut common, direct } = sources.remove(0);
+        batches.insert(name, (group, size));
+        for _ in 1..TOGETHER {
+            // What both have counts for it, and what only one of them has against it.
+            let near = |other: &Source| {
+                let both = common.both(&other.outside).len();
+                let fits = if common.len() == 0 {
+                    direct.both(&other.direct).len() > 0
+                } else {
+                    both * 4 >= common.len() * 3
+                };
+                fits.then(|| (both * 3).cast_signed() - other.outside.len().cast_signed())
+            };
+            let nearest = sources.iter().enumerate().filter_map(|(at, one)| Some((near(one)?, at)));
+            // Of those that are equally near the broadest, which stands first.
+            let nearest = nearest.max_by_key(|(near, at)| (*near, std::cmp::Reverse(*at)));
+            let Some((_, at)) = nearest else { break };
+            let other = sources.remove(at);
+            common = common.both(&other.outside);
+            batches.insert(other.name, (group, size));
+        }
         group += 1;
     }
     batches
@@ -487,4 +544,43 @@ fn failed(shared: &Shared, units: &[&Stale], error: &anyhow::Error) {
         unread.failed.push(Failed { unit: unit.unit.clone(), state: unit.state.clone(), why });
     }
     shared.read.notify_all();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sources_that_include_the_same_from_outside_stand_together() {
+        let names = |numbers: &[usize]| {
+            let mut names = Names::default();
+            numbers.iter().for_each(|number| names.insert(*number));
+            names
+        };
+        let source = |size, name: &str, outside: &[usize], direct: &[usize]| {
+            let (outside, direct) = (names(outside), names(direct));
+            Source { size, name: name.to_string(), outside, direct }
+        };
+        let mut sources = vec![
+            source(90, "broad", &[1, 2, 3, 70], &[8]),
+            source(80, "other", &[4, 5], &[8]),
+            source(30, "less", &[1, 2, 3], &[9]),
+            source(20, "like it", &[1, 2, 3, 70], &[]),
+            source(10, "like other", &[4, 5], &[]),
+            source(5, "only ours", &[], &[8, 9]),
+            source(4, "the same of ours", &[], &[9]),
+            source(3, "nothing", &[], &[]),
+            source(2, "nothing either", &[], &[]),
+        ];
+        let batches = together(sources.clone());
+        let of = |name: &str| batches[name];
+        assert_eq!((of("broad"), of("like it"), of("less")), ((0, 90), (0, 90), (0, 90)));
+        assert_eq!((of("other"), of("like other")), ((1, 80), (1, 80)));
+        assert_eq!((of("only ours"), of("the same of ours")), ((2, 5), (2, 5)));
+        assert_eq!((of("nothing"), of("nothing either")), ((3, 3), (4, 2)));
+        sources.extend((0..40).map(|number| source(1, &format!("{number}"), &[9], &[])));
+        let batches = together(sources);
+        let first = batches["0"].0;
+        assert_eq!(batches.values().filter(|(group, _)| *group == first).count(), 16);
+    }
 }

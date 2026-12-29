@@ -1,7 +1,7 @@
 //! How a name is used where it stands in a file, by the syntax alone. Which function or type is meant only a compiler can
 //! tell.
 
-use super::{Lang, declared, grammar};
+use super::{Lang, grammar, kinds};
 use ast_grep_language::SupportLang;
 use std::ops::Range;
 use tree_sitter::{Node, Parser};
@@ -34,7 +34,7 @@ pub struct Use {
 /// gives the name to something of its own that is no function.
 pub fn uses(lang: Lang, text: &[u8], places: &[Range<usize>]) -> Vec<Option<Use>> {
     let named = || Some(Use { how: How::Named, scope: None, in_type: true });
-    let (Some(grammar), mut parser) = (grammar(lang), Parser::new()) else {
+    let (Some(grammar), Some(kinds), mut parser) = (grammar(lang), kinds(lang), Parser::new()) else {
         return places.iter().map(|_| named()).collect();
     };
     parser.set_language(&grammar).expect("the language fits the parser it was built with");
@@ -43,7 +43,6 @@ pub fn uses(lang: Lang, text: &[u8], places: &[Range<usize>]) -> Vec<Option<Use>
         return places.iter().map(|_| named()).collect();
     };
     let root = tree.root_node();
-    let holders = declared(lang, root, text);
     let mut found: Vec<Option<Use>> = Vec::with_capacity(places.len());
     // The names of variables and the like, each with where it means that.
     let mut shadows: Vec<(&[u8], Range<usize>)> = Vec::new();
@@ -71,12 +70,17 @@ pub fn uses(lang: Lang, text: &[u8], places: &[Range<usize>]) -> Vec<Option<Use>
         let line = leaf.start_position().row + 1;
         let name = &text[place.clone()];
         let is_first = found.is_empty() || places[found.len() - 1].end <= begin_of_line(text, place.start);
-        let mut here = holders.iter().filter(|one| {
-            let before = one.name.as_bytes().strip_suffix(name);
-            before.is_some_and(|before| !before.last().is_some_and(is_part))
+        // Those around it that have this name themselves, each with whether it is a function.
+        let own = around.iter().filter_map(|(node, _)| {
+            let is_function = kinds.functions.contains(&node.kind());
+            let is_one = is_function || kinds.types.contains(&node.kind());
+            let whole = is_one.then(|| super::name(lang, *node, text)).flatten()?;
+            let before = whole.as_bytes().strip_suffix(name)?;
+            (!before.last().is_some_and(is_part)).then_some((node.start_position().row + 1, is_function))
         });
-        let is_holder = is_first && here.clone().any(|one| one.first == line);
-        let is_function = here.any(|one| one.function && (one.first..=one.last).contains(&line));
+        let own: Vec<(usize, bool)> = own.collect();
+        let is_holder = is_first && own.iter().any(|(first, _)| *first == line);
+        let is_function = own.iter().any(|(_, is_function)| *is_function);
         let scope = scope(text, place);
         found.push(if is_prototype(&around) {
             Some(Use {

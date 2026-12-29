@@ -59,22 +59,50 @@ impl Code {
 /// A name in the code of one language.
 pub(super) type Name = (Code, String);
 
-/// The names an answer is about. Of one that no compiler has told of, each file may have a use, also one that is read.
+/// The names an answer is about, and how each can stand in the text around it: what cannot be meant need not be parsed.
 #[derive(Default)]
-pub(super) struct Names(HashMap<Name, bool>);
+pub(super) struct Names {
+    /// Of each language that is asked about, whether files that are read count as well.
+    codes: HashMap<Code, bool>,
+    wanted: HashMap<Name, Wanted>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Wanted {
+    /// No compiler has told of it, so that each file may have a use, also one that is read.
+    everywhere: bool,
+    /// After a dot or an arrow.
+    of: bool,
+    /// With neither a scope or an object before it nor a call after it.
+    alone: bool,
+}
 
 impl Names {
-    pub fn add(&mut self, code: Code, name: &str, is_told: bool) {
-        *self.0.entry((code, code.same(name))).or_default() |= !is_told;
-    }
-
-    /// Of each language that is asked about, whether files that are read count as well.
-    fn codes(&self) -> HashMap<Code, bool> {
-        let mut codes = HashMap::new();
-        for ((code, _), everywhere) in &self.0 {
-            *codes.entry(*code).or_default() |= everywhere;
+    pub fn add(&mut self, sought: Sought, is_told: bool) {
+        use Language::{Cpp, Go, Python, Rust, TypeScript};
+        *self.codes.entry(sought.code).or_default() |= !is_told;
+        if sought.is_operator() || sought.name.is_empty() {
+            return;
         }
-        codes
+        let name = (sought.code, sought.code.same(sought.name));
+        let wanted = self.wanted.entry(name).or_default();
+        wanted.everywhere |= !is_told;
+        let (of, alone) = match (sought.code, sought.sort) {
+            (Code::Read(Cpp | Rust), Sort::Function) | (Code::Read(Cpp), Sort::Type) => (false, true),
+            (Code::Read(Cpp | Go | Python | Rust | TypeScript), Sort::Method) => (true, false),
+            _ => (true, true),
+        };
+        wanted.of |= of;
+        wanted.alone |= alone;
+    }
+}
+
+impl Wanted {
+    fn can_stand(self, text: &[u8], at: &Range<usize>) -> bool {
+        let before = text[..at.start].trim_ascii_end();
+        let is_of = before.ends_with(b"->") || before.ends_with(b".") && !before.ends_with(b"..");
+        let is_called = matches!(text[at.end..].trim_ascii_start().first(), Some(b'(' | b'<'));
+        if is_of { self.of } else { self.alone || is_called || before.ends_with(b"::") }
     }
 }
 
@@ -192,7 +220,7 @@ pub struct Now {
 impl Now {
     /// The files that were seen, and where these names stand in code that is not read.
     pub(super) fn new(graph: &Graph, seen: Seen, built: &Path, names: &Names) -> Self {
-        let codes = names.codes();
+        let codes = &names.codes;
         let mut now = Self::default();
         let mut texts = Vec::new();
         if codes.keys().any(|code| matches!(code, Code::Read(_))) {
@@ -236,7 +264,7 @@ impl Now {
 
     /// The same for a tree of which nothing is known yet: no file of it is read.
     pub(super) fn of_unread(root: &Path, names: &Names) -> Self {
-        let codes = names.codes();
+        let codes = &names.codes;
         let mut now = Self::default();
         now.find(&walk(root, |code| codes.contains_key(&code)), [root, root], names);
         now
@@ -244,9 +272,9 @@ impl Now {
 
     /// What a build has made can stand only in the tree that was built, the second of these.
     fn find(&mut self, texts: &[Text], roots: [&Path; 2], names: &Names) {
-        let mut wanted: HashMap<Code, Vec<(&Name, bool)>> = HashMap::new();
-        for (name, everywhere) in &names.0 {
-            wanted.entry(name.0).or_default().push((name, *everywhere));
+        let mut wanted: HashMap<Code, Vec<(&Name, Wanted)>> = HashMap::new();
+        for (name, one) in &names.wanted {
+            wanted.entry(name.0).or_default().push((name, *one));
         }
         let finders: HashMap<Code, Finder> =
             wanted.into_iter().map(|(code, names)| (code, finder(code, names))).collect();
@@ -298,10 +326,10 @@ impl Now {
     }
 }
 
-/// Finds the names of one language, that come in the same order, each with whether it is sought everywhere.
-type Finder<'a> = (AhoCorasick, Vec<(&'a Name, bool)>);
+/// Finds the names of one language, that come in the same order, each with how it is sought.
+type Finder<'a> = (AhoCorasick, Vec<(&'a Name, Wanted)>);
 
-fn finder(code: Code, names: Vec<(&Name, bool)>) -> Finder<'_> {
+fn finder(code: Code, names: Vec<(&Name, Wanted)>) -> Finder<'_> {
     let mut build = AhoCorasick::builder();
     build.match_kind(MatchKind::Standard).ascii_case_insensitive(code.same("A") == "a");
     let words = names.iter().map(|((_, name), _)| name.as_str());
@@ -350,7 +378,7 @@ fn places<'a>(
     let sign = text.code.comment().as_bytes();
     let (mut line, mut counted) = (1, 0);
     for one in finder.find_overlapping_iter(&bytes) {
-        let ((name, everywhere), at) = (names[one.pattern().as_usize()], one.range());
+        let ((name, wanted), at) = (names[one.pattern().as_usize()], one.range());
         let is_part = |byte: &u8| {
             byte.is_ascii_alphanumeric()
                 || *byte == b'_'
@@ -358,6 +386,10 @@ fn places<'a>(
                 || *byte == b'-' && text.code.is_shell()
         };
         if bytes[..at.start].last().is_some_and(is_part) || bytes.get(at.end).is_some_and(is_part) {
+            continue;
+        }
+        // In a script nothing tells what it stands in.
+        if !text.is_script && !wanted.can_stand(&bytes, &at) {
             continue;
         }
         // They come in the order in which they end.
@@ -370,7 +402,7 @@ fn places<'a>(
             continue;
         }
         let is_left_out = |lines: &Vec<(u32, u32)>| lines.iter().any(|(a, b)| (*a..=*b).contains(&line));
-        if everywhere || text.left_out.as_ref().is_none_or(is_left_out) {
+        if wanted.everywhere || text.left_out.as_ref().is_none_or(is_left_out) {
             found.push((at, line, name));
         }
     }

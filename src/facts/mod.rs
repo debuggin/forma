@@ -181,7 +181,7 @@ pub fn by_name(root: &Path, asked: &[Written]) -> Vec<String> {
     let stand: Vec<Option<(Code, String)>> = asked.iter().map(place).collect();
     for (one, stands) in asked.iter().zip(&stand) {
         if let Some((code, path)) = stands {
-            names.add(*code, one.sought(*code, path).name, false);
+            names.add(one.sought(*code, path), false);
         }
     }
     let now = Now::of_unread(&root, &names);
@@ -347,13 +347,18 @@ impl Facts {
                 .or_else(|| graph.type_at(&one.file, &lines).map(Found::Type))
                 .or_else(|| graph.value_at(&one.file, &lines).map(Found::Value))
                 .unwrap_or(Found::Nothing);
-            let name = match here {
-                Found::Function(id) => graph.word_of_function(id),
-                Found::Type(id) | Found::Value(id) => graph.word_of_thing(id),
-                Found::Nothing => answer::word(Language::of(&one.file), &one.name),
+            let of_thing = |id, sort| {
+                let (name, own) = (graph.word_of_thing(id), ("", 0, 0));
+                Some(Sought { code: Code::of(&one.file)?, name, sort, scope: None, own })
             };
-            if let Some(code) = Code::of(&one.file).filter(|_| !name.is_empty()) {
-                names.add(code, name, !matches!(here, Found::Nothing));
+            let sought = match here {
+                Found::Function(id) => graph.sought(id, one.text()),
+                Found::Type(id) => of_thing(id, Sort::Type),
+                Found::Value(id) => of_thing(id, Sort::Other),
+                Found::Nothing => Code::of(&one.file).map(|code| one.sought(code, "")),
+            };
+            if let Some(sought) = sought {
+                names.add(sought, !matches!(here, Found::Nothing));
             }
             found.push(here);
         }
@@ -510,7 +515,7 @@ impl Facts {
         }
         let changed = graph.changed(&changes, &both);
         let mut names = Names::default();
-        graph.sought_in(&changed).iter().for_each(|one| names.add(one.code, one.name, true));
+        graph.sought_in(&changed).into_iter().for_each(|one| names.add(one, true));
         let now = Now::new(&graph, self.shared.seen(), &self.built, &names);
         let mut out = graph.untouched_by(&changes, &changed, &both, &now);
         if let Some(names) = self.known() {

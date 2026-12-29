@@ -4,7 +4,7 @@ use forma::facts::{
     Facts, Written,
     store::{Store, state},
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 struct Tree {
@@ -42,10 +42,21 @@ impl Tree {
     /// Who calls the function in these lines, in short and in full.
     fn asked(&self, file: &str, name: &str, first: usize, last: usize) -> [String; 2] {
         let (facts, path) = (self.facts(), self.root().join(file));
-        let (_, short) = facts.callers(&[Written { file: &path, first, last, name }], Instant::now());
+        let (_, short) = short(&facts, &path, name, first, last);
         let full = facts.answer(&path, first, last, Instant::now()).unwrap_or_default();
         [short[0].clone().unwrap_or_default(), full]
     }
+}
+
+fn short(
+    facts: &Facts,
+    file: &Path,
+    name: &str,
+    first: usize,
+    last: usize,
+) -> (Option<String>, Vec<Option<String>>) {
+    let one = Written { file: file.to_path_buf(), first, last, name: name.into(), is_function: true };
+    facts.in_short(&facts.moment(vec![one], Instant::now()))
 }
 
 fn function(id: &str, file: &str, first: usize, last: usize) -> String {
@@ -112,18 +123,18 @@ fn a_changed_file_counts_as_it_is_now() {
     let facts = tree.facts();
     tree.put("sell.cpp", &format!("\n\n{SELL}"));
     let path = tree.root().join("fare.cpp");
-    let asked = [Written { file: &path, first: 1, last: 3, name: "fare" }];
-    let (behind, short) = facts.callers(&asked, Instant::now());
+    let ask = || short(&facts, &path, "fare", 1, 3);
+    let (behind, told) = ask();
     let changed = "indexing has not completed: 1 source left; sell.cpp can change this answer\n";
     assert_eq!(behind.unwrap(), changed);
     let text = "called by nothing a compiler has read\nname also at, by the text alone: called at sell.cpp:4\n";
-    assert_eq!(short[0].as_ref().unwrap(), text);
+    assert_eq!(told[0].as_ref().unwrap(), text);
     // The call is gone. That it was there says which file matters.
     tree.put("sell.cpp", "int sell();\n");
-    let (behind, short) = facts.callers(&asked, Instant::now());
+    let (behind, told) = ask();
     assert_eq!(behind.unwrap(), changed);
     let text = "called by nothing a compiler has read, and its name stands nowhere in the rest\n";
-    assert_eq!(short[0].as_ref().unwrap(), text);
+    assert_eq!(told[0].as_ref().unwrap(), text);
 }
 
 #[test]
@@ -144,15 +155,33 @@ fn a_place_that_only_takes_it_is_no_call() {
     );
 }
 
+/// The rules of a language say what can be meant without knowing any type.
+#[test]
+fn a_name_that_cannot_be_meant_is_not_told() {
+    let mut tree = Tree::new();
+    let text = "struct Ship {\n    int fare() { return 1; }\n};\nint fare() { return 2; }\n";
+    let told = "F\tcpp|c:@S@Ship@F@fare#\ta.cpp\t2\t2\td\tShip::fare\tint ()\nF\tcpp|c:@F@fare#\ta.cpp\t4\t4\td\tfare\tint ()\n";
+    tree.read("a.cpp", text, told, "whole");
+    let other = "int a = fare();\nint b = ship.fare();\nint c = std::fare();\nauto d = &fare;\nauto e = &Ship::fare;\n\
+                 void f() { int fare = 1; }\nstruct Boat { int fare(); };\nint fare() {}\n";
+    tree.put("b.cpp", other);
+    let names = "called by nothing a compiler has read\nname also at, by the text alone: called at b.cpp:1";
+    let method = tree.asked("a.cpp", "Ship::fare", 2, 2);
+    assert_eq!(method[0], format!("{names}; called as a member at b.cpp:2; named at b.cpp:5\n"));
+    let function = tree.asked("a.cpp", "fare", 4, 4);
+    assert_eq!(function[0], format!("{names}; named at b.cpp:4,5\n"));
+}
+
 /// Then its callers are not known in any file, also in those that are read.
 #[test]
 fn a_function_no_compiler_has_told_of_is_looked_for_everywhere() {
     let tree = harbour();
     tree.put("ferry.cpp", "int fare() {\n    return fare(1);\n}\nint x = fare();\n");
+    tree.put("fare.h", "int fare();\nstruct Ship { int fare(); };\n");
     let [short, full] = tree.asked("ferry.cpp", "fare", 1, 3);
     let text = "callers and callees can't be indexed: nothing in this build compiles this file\nname also at, by the text \
-                alone: called at ferry.cpp:4, sell.cpp:2; declared at fare.cpp:1\n";
-    assert_eq!([&short, &full], [text, text]);
+                alone: called at ferry.cpp:4, sell.cpp:2; declared at fare.h:1\n";
+    assert_eq!([&short, &full], [text, text], "fare.cpp has one of its own");
 }
 
 #[test]

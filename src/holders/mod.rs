@@ -5,7 +5,7 @@ mod keys;
 mod sql;
 mod words;
 
-pub use words::{How, uses};
+pub use words::{How, Use, uses};
 
 use ast_grep_core::tree_sitter::LanguageExt;
 use ast_grep_language::{Language, SupportLang};

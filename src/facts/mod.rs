@@ -39,7 +39,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, RwLock, RwLockReadGuard, Weak};
 use std::time::Instant;
 use store::Store;
-use words::{Code, Names};
+use words::{Code, Names, Sort, Sought};
 
 /// Gives the bytes of files as they were before a change, of those that were there.
 pub type Old<'a> = dyn Fn(&[&String]) -> HashMap<String, Vec<u8>> + 'a;
@@ -58,16 +58,6 @@ struct About {
 }
 
 impl About {
-    fn one(file: &Path, path: Option<String>, name: Option<&str>) -> Self {
-        let language = Language::of(file);
-        let names = name.map(|name| answer::word(language, name).to_string());
-        Self {
-            languages: language.into_iter().collect(),
-            files: path.into_iter().collect(),
-            names: names.into_iter().collect(),
-        }
-    }
-
     /// Whether one of these names stands in a file as it is now.
     fn stands_in(&self, file: &Path) -> bool {
         let Ok(bytes) = std::fs::read(file) else { return false };
@@ -80,7 +70,7 @@ impl About {
 }
 
 /// What of a tree is not read as it is now, in the languages a question is about.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Behind {
     /// Files another program holds.
     held: Vec<String>,
@@ -90,17 +80,61 @@ struct Behind {
 }
 
 impl Behind {
+    /// What of it is of these languages.
+    fn of(&self, languages: &BTreeSet<Language>) -> Self {
+        let here = |unit: &&files::Stale| languages.contains(&unit.language);
+        let held = self.held.iter().filter(|file| {
+            Language::of_unit(file).is_some_and(|language| languages.contains(&language))
+        });
+        let failed = self.failed.iter().map(|(why, units)| (why, units.iter().filter(here).cloned()));
+        let failed = failed.map(|(why, units)| (why.clone(), units.collect::<Vec<_>>()));
+        Self {
+            held: held.cloned().collect(),
+            open: self.open.iter().filter(here).cloned().collect(),
+            failed: failed.filter(|(_, units)| !units.is_empty()).collect(),
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.held.is_empty() && self.open.is_empty() && self.failed.is_empty()
     }
 }
 
-/// A function as it is written in a file.
-pub struct Written<'a> {
-    pub file: &'a Path,
+/// A function or a type as it is written in a file.
+#[derive(Debug, Clone)]
+pub struct Written {
+    pub file: PathBuf,
     pub first: usize,
     pub last: usize,
-    pub name: &'a str,
+    pub name: String,
+    pub is_function: bool,
+}
+
+impl Written {
+    fn text(&self) -> Option<&str> {
+        Some(self.name.as_str()).filter(|name| !name.is_empty())
+    }
+
+    /// Whose name is to be sought when no compiler has told of it; `path` is that of its file from the root.
+    fn sought<'a>(&'a self, code: Code, path: &'a str) -> Sought<'a> {
+        let language = Language::of(&self.file);
+        let (sort, scope) = match self.is_function {
+            true => answer::sort(language, &self.name, true),
+            false => (Sort::Type, None),
+        };
+        let own = (path, self.first as u32, self.last as u32);
+        Sought { code, name: answer::word(language, &self.name), sort, scope, own }
+    }
+}
+
+/// What there is in one moment on all that an answer is about.
+pub struct Moment {
+    /// Their files as the disk names them.
+    asked: Vec<Written>,
+    found: Vec<Found>,
+    graph: Arc<Graph>,
+    now: Now,
+    behind: Behind,
 }
 
 /// What the graph has in some lines of a file.
@@ -112,24 +146,38 @@ enum Found {
     Nothing,
 }
 
+/// What is written in these lines of a file, by its own text.
+pub fn written(file: &Path, first: usize, last: usize) -> Written {
+    let mut found = Written { file: file.to_path_buf(), first, last, name: String::new(), is_function: false };
+    if let (Some(language), Ok(text)) = (holders::language(file), std::fs::read(file)) {
+        let all = holders::known(language, &text);
+        if let Some(one) = all.iter().find(|one| one.first == first && one.last == last && one.code) {
+            (found.name, found.is_function) = (one.name.clone(), one.function);
+        }
+    }
+    found
+}
+
 /// Where the names of these functions stand in a tree of which nothing is known yet. One line for each.
 pub fn by_name(root: &Path, asked: &[Written]) -> Vec<String> {
     let root = Facts::real(root);
-    let named = |one: &Written| {
-        let (file, code) = (Facts::real(one.file), Code::of(one.file)?);
-        let path = file.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/");
-        Some((code, answer::word(Language::of(one.file), one.name).to_string(), path))
-    };
-    let named: Vec<_> = asked.iter().map(named).collect();
     let mut names = Names::default();
-    named.iter().flatten().for_each(|(code, name, _)| names.add(*code, name, false));
-    let now = Now::of_unread(&root, &names);
-    let line = |(one, named): (&Written, &Option<(Code, String, String)>)| {
-        let Some((code, name, path)) = named else { return String::new() };
-        let own = (path.as_str(), one.first as u32, one.last as u32);
-        answer::untold("", &now.places(*code, name, own, &HashSet::new()))
+    let place = |one: &Written| {
+        let path = Facts::real(&one.file).strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/");
+        Some((Code::of(&one.file)?, path))
     };
-    asked.iter().zip(&named).map(line).collect()
+    let stand: Vec<Option<(Code, String)>> = asked.iter().map(place).collect();
+    for (one, stands) in asked.iter().zip(&stand) {
+        if let Some((code, path)) = stands {
+            names.add(*code, one.sought(*code, path).name, false);
+        }
+    }
+    let now = Now::of_unread(&root, &names);
+    let line = |(one, stands): (&Written, &Option<(Code, String)>)| {
+        let Some((code, path)) = stands else { return String::new() };
+        answer::untold("", &now.places(one.sought(*code, path), &HashSet::new()))
+    };
+    asked.iter().zip(&stand).map(line).collect()
 }
 
 pub struct Facts {
@@ -255,18 +303,88 @@ impl Facts {
     }
 
     /// Of the function written in these lines of a file: who calls it, what it calls, how far a change reaches and what
-    /// of that is not known. Of a type: who builds and names it, and where its fields are written and read. Nothing
-    /// when no compiler has told of either there, but for why it could not. After that what is tied to it by name.
+    /// of that is not known. Of a type: who builds and names it, and where its fields are written and read. After that what
+    /// is tied to it by name. Nothing for other lines, but for what is tied to them and for what is behind.
     pub fn answer(&self, file: &Path, first: usize, last: usize, since: Instant) -> Option<String> {
-        let file = Self::real(file);
-        let (behind, about, by_calls) = self.by_calls(&file, first, last, since);
-        let by_name = match (self.known(), self.path(&file)) {
-            (Some(names), Some(path)) => names.answer(&self.graph(), &path, first, last),
+        self.in_full(&self.moment(vec![written(file, first, last)], since), 0)
+    }
+
+    /// What there is on all these functions and types, and where their names stand in code that is not read.
+    pub fn moment(&self, mut asked: Vec<Written>, since: Instant) -> Moment {
+        let mut about = About::default();
+        for one in &mut asked {
+            one.file = Self::real(&one.file);
+            about.languages.extend(Language::of(&one.file));
+            about.files.extend(self.path(&one.file));
+        }
+        let behind = self.renew(&about, since);
+        let graph = self.graph();
+        let mut names = Names::default();
+        let mut found = Vec::new();
+        for one in &asked {
+            let state = self.path(&one.file).and_then(|path| self.state(&path));
+            let name = Some(one.name.clone()).filter(|name| !name.is_empty());
+            let lines = answer::Lines { first: one.first, last: one.last, state, name };
+            let here = graph
+                .function_at(&one.file, &lines)
+                .map(Found::Function)
+                .or_else(|| graph.type_at(&one.file, &lines).map(Found::Type))
+                .or_else(|| graph.value_at(&one.file, &lines).map(Found::Value))
+                .unwrap_or(Found::Nothing);
+            let name = match here {
+                Found::Function(id) => graph.word_of_function(id),
+                Found::Type(id) | Found::Value(id) => graph.word_of_thing(id),
+                Found::Nothing => answer::word(Language::of(&one.file), &one.name),
+            };
+            if let Some(code) = Code::of(&one.file).filter(|_| !name.is_empty()) {
+                names.add(code, name, !matches!(here, Found::Nothing));
+            }
+            found.push(here);
+        }
+        let now = Now::new(&graph, self.shared.seen(), &self.built, &names);
+        Moment { asked, found, graph, now, behind }
+    }
+
+    /// Of each of the functions who calls it, in short; and before that what of all this is behind.
+    pub fn in_short(&self, moment: &Moment) -> (Option<String>, Vec<Option<String>>) {
+        let mut about = About::default();
+        let told = (0..moment.asked.len()).map(|at| {
+            let one = &moment.asked[at];
+            let told = one.is_function.then(|| match moment.found[at] {
+                Found::Function(id) => Some(moment.graph.callers_in_short(id, one.text(), &moment.now)),
+                Found::Value(id) => Some(moment.graph.answer_value(id, &moment.now)),
+                Found::Type(_) => None,
+                Found::Nothing => self.untold(moment, one),
+            });
+            if one.is_function {
+                self.add(&mut about, moment, at);
+            }
+            told.flatten()
+        });
+        let told: Vec<Option<String>> = told.collect();
+        let shown: String = told.iter().flatten().map(String::as_str).collect();
+        (self.say(&moment.behind.of(&about.languages), &about, &shown), told)
+    }
+
+    /// All there is on one of them.
+    pub fn in_full(&self, moment: &Moment, at: usize) -> Option<String> {
+        let (one, graph) = (&moment.asked[at], &moment.graph);
+        let mut told = match moment.found[at] {
+            Found::Function(id) => graph.answer(id, one.text(), &moment.now),
+            Found::Type(id) => graph.answer_type(id, one.last, &moment.now),
+            Found::Value(id) => graph.answer_value(id, &moment.now),
+            Found::Nothing => self.untold(moment, one).unwrap_or_default(),
+        };
+        let by_name = match (self.known(), self.path(&one.file)) {
+            (Some(names), Some(path)) => names.answer(graph, &path, one.first, one.last),
             _ => String::new(),
         };
-        let mut told = by_calls.unwrap_or_default();
-        let late = self.say(&behind, &about, &(told.clone() + &by_name));
-        if let Some(late) = late {
+        let mut about = About::default();
+        self.add(&mut about, moment, at);
+        // The search reports a missing tool once, even for hits outside a function.
+        let is_read = about.languages.iter().all(|language| self.reads(*language));
+        let behind = if is_read { moment.behind.of(&about.languages) } else { Behind::default() };
+        if let Some(late) = self.say(&behind, &about, &(told.clone() + &by_name)) {
             let so_far = if told.is_empty() { "" } else { SO_FAR };
             told = late + so_far + &told;
         }
@@ -274,78 +392,34 @@ impl Facts {
         (!told.is_empty()).then_some(told)
     }
 
-    /// Of each function written in these lines of these files who calls it, in one line;
-    /// and before that what of all this is behind. The lines come with the name the text itself gives the function.
-    pub fn callers(&self, asked: &[Written], since: Instant) -> (Option<String>, Vec<Option<String>>) {
-        let files: Vec<PathBuf> = asked.iter().map(|one| Self::real(one.file)).collect();
-        let mut about = About::default();
-        for (file, one) in files.iter().zip(asked) {
-            let of = About::one(file, self.path(file), Some(one.name));
-            about.languages.extend(of.languages);
-            about.files.extend(of.files);
-            about.names.extend(of.names);
+    /// What of the files can change an answer on this one: its own, and those in which it was used before they changed.
+    fn add(&self, about: &mut About, moment: &Moment, at: usize) {
+        let one = &moment.asked[at];
+        let language = Language::of(&one.file);
+        about.languages.extend(language);
+        about.files.extend(self.path(&one.file));
+        if !one.name.is_empty() {
+            about.names.insert(answer::word(language, &one.name).to_string());
         }
-        let behind = self.renew(&about, since);
-        let asked: Vec<Written> =
-            files.iter().zip(asked).map(|(file, one)| Written { file, ..*one }).collect();
-        let (graph, found, now) = self.look_up(&asked);
-        let told = asked.iter().zip(&found).map(|(one, found)| match found {
-            Found::Function(id) => {
-                about.files.extend(graph.used_before(*id, &now).into_iter().map(String::from));
-                Some(graph.callers_in_short(*id, &now))
-            }
-            Found::Value(id) => Some(graph.answer_value(*id, &now)),
-            Found::Type(_) => None,
-            Found::Nothing => self.untold(&graph, one, &now, &behind),
-        });
-        let told: Vec<Option<String>> = told.collect();
-        let shown: String = told.iter().flatten().map(String::as_str).collect();
-        (self.say(&behind, &about, &shown), told)
-    }
-
-    /// What there is of these functions and types, and where their names stand in code that is not read.
-    fn look_up(&self, asked: &[Written]) -> (Arc<Graph>, Vec<Found>, Now) {
-        let graph = self.graph();
-        let mut names = Names::default();
-        let mut found = Vec::new();
-        for one in asked {
-            let state = self.path(one.file).and_then(|path| self.state(&path));
-            let name = Some(one.name.to_string()).filter(|name| !name.is_empty());
-            let lines = answer::Lines { first: one.first, last: one.last, state, name };
-            let here = graph
-                .function_at(one.file, &lines)
-                .map(Found::Function)
-                .or_else(|| graph.type_at(one.file, &lines).map(Found::Type))
-                .or_else(|| graph.value_at(one.file, &lines).map(Found::Value))
-                .unwrap_or(Found::Nothing);
-            let name = match here {
-                Found::Function(id) => graph.word_of_function(id),
-                Found::Type(id) | Found::Value(id) => graph.word_of_thing(id),
-                Found::Nothing => answer::word(Language::of(one.file), one.name),
-            };
-            if let Some(code) = Code::of(one.file).filter(|_| !name.is_empty()) {
-                names.add(code, name, !matches!(here, Found::Nothing));
-            }
-            found.push(here);
+        if let Found::Function(id) = moment.found[at] {
+            about.files.extend(moment.graph.used_before(id, &moment.now).into_iter().map(String::from));
         }
-        let now = Now::new(&graph, self.shared.seen(), &self.built, &names);
-        (graph, found, now)
     }
 
     /// What is said of lines of which no compiler has told: why, once all is read, and where the name stands.
-    fn untold(&self, graph: &Graph, one: &Written, now: &Now, behind: &Behind) -> Option<String> {
-        let (code, path) = (Code::of(one.file)?, self.path(one.file)?);
-        let name = answer::word(Language::of(one.file), one.name);
+    fn untold(&self, moment: &Moment, one: &Written) -> Option<String> {
+        let (code, path) = (Code::of(&one.file)?, self.path(&one.file)?);
+        let language = Language::of(&one.file);
+        let name = answer::word(language, &one.name);
         if name.is_empty() {
             return None;
         }
-        let has_reader = Language::of(one.file).is_some_and(|language| self.reads(language));
-        let why = (has_reader && behind.is_empty())
-            .then(|| graph.why_unknown(one.file, one.first, one.last))
-            .flatten()
-            .unwrap_or("no compiler has told who calls it");
-        let own = (path.as_str(), one.first as u32, one.last as u32);
-        Some(answer::untold(why, &now.places(code, name, own, &HashSet::new())))
+        let is_read = language.is_some_and(|language| {
+            self.reads(language) && moment.behind.of(&BTreeSet::from([language])).is_empty()
+        });
+        let why = is_read.then(|| moment.graph.why_unknown(&one.file, one.first, one.last)).flatten();
+        let places = moment.now.places(one.sought(code, &path), &HashSet::new());
+        Some(answer::untold(why.unwrap_or("no compiler has told who calls it"), &places))
     }
 
     /// Whether there is a reader for a language. Without any the facts are taken as they are.
@@ -372,40 +446,6 @@ impl Facts {
     /// The file as the disk names it, for on Windows and macOS any case will do. The root is named so too.
     fn real(file: &Path) -> PathBuf {
         file.canonicalize().map_or_else(|_| file.to_path_buf(), |real| trees::plain(&real))
-    }
-
-    /// What is behind, what the question is about, and what the compiler has told.
-    fn by_calls(
-        &self,
-        file: &Path,
-        first: usize,
-        last: usize,
-        since: Instant,
-    ) -> (Behind, About, Option<String>) {
-        let mut name = None;
-        if let (Some(language), Ok(text)) = (holders::language(file), std::fs::read(file)) {
-            let all = holders::known(language, &text);
-            let here = all.iter().find(|one| one.first == first && one.last == last);
-            name = here.map(|one| one.name.clone());
-        }
-        let mut about = About::one(file, self.path(file), name.as_deref());
-        let mut behind = self.renew(&about, since);
-        if Language::of(file).is_some_and(|language| !self.reads(language)) {
-            // The search reports the missing tool once, even for hits outside a function.
-            behind = Behind::default();
-        }
-        let one = Written { file, first, last, name: name.as_deref().unwrap_or_default() };
-        let (graph, found, now) = self.look_up(std::slice::from_ref(&one));
-        let answer = match found[0] {
-            Found::Function(id) => {
-                about.files.extend(graph.used_before(id, &now).into_iter().map(String::from));
-                Some(graph.answer(id, &now))
-            }
-            Found::Type(id) => Some(graph.answer_type(id, last, &now)),
-            Found::Value(id) => Some(graph.answer_value(id, &now)),
-            Found::Nothing => self.untold(&graph, &one, &now, &behind),
-        };
-        (behind, about, answer)
     }
 
     /// Which functions, types and fields a diff in git's form has changed that are used where it has changed nothing. The
@@ -445,9 +485,7 @@ impl Facts {
         }
         let changed = graph.changed(&changes, &both);
         let mut names = Names::default();
-        for (file, name) in graph.names_of(&changed) {
-            graph.code(file).into_iter().for_each(|code| names.add(code, name, true));
-        }
+        graph.sought_in(&changed).iter().for_each(|one| names.add(one.code, one.name, true));
         let now = Now::new(&graph, self.shared.seen(), &self.built, &names);
         let mut out = graph.untouched_by(&changes, &changed, &both, &now);
         if let Some(names) = self.known() {
@@ -465,7 +503,9 @@ impl Facts {
     /// For each line of a file the name of the innermost function it stands in.
     pub fn functions_at(&self, file: &Path, lines: &[usize]) -> Vec<Option<String>> {
         let file = Self::real(file);
-        self.renew(&About::one(&file, self.path(&file), None), Instant::now());
+        let (languages, files) = (Language::of(&file).into_iter(), self.path(&file).into_iter());
+        let about = About { languages: languages.collect(), files: files.collect(), names: BTreeSet::new() };
+        self.renew(&about, Instant::now());
         let graph = self.graph();
         graph
             .functions_at(&file, lines)

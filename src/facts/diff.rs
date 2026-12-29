@@ -3,8 +3,7 @@
 use super::answer::{Location, Place, by_text, innermost, word};
 use super::graph::{Graph, Kind, Lines};
 use super::states::Told;
-use super::words::{Now, Status};
-use crate::holders::How;
+use super::words::{Now, Sought, Status};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -311,14 +310,11 @@ impl Graph {
         )
     }
 
-    /// The names of the changed functions, each once with the language of its file.
-    pub(super) fn names_of(&self, changed: &Changed) -> BTreeSet<(u32, &str)> {
+    /// The changed functions, of those with one name in one language the first.
+    pub(super) fn sought_in(&self, changed: &Changed) -> Vec<Sought<'_>> {
         let mut seen = HashSet::new();
-        let named = changed.functions.keys().map(|id| {
-            let it = &self.functions[*id as usize];
-            (it.file, word(self.language(it.file), &it.name))
-        });
-        named.filter(|(file, name)| seen.insert((self.code(*file), *name))).collect()
+        let all = changed.functions.keys().filter_map(|id| self.sought(*id, None));
+        all.filter(|one| seen.insert((one.code, one.name, one.scope))).collect()
     }
 
     /// Where these names stand in code that no compiler has told of, but for what was changed itself.
@@ -330,14 +326,12 @@ impl Graph {
         now: &Now,
     ) -> String {
         let mut out = String::new();
-        for (file, name) in self.names_of(changed) {
-            let Some(code) = self.code(file) else { continue };
-            let mut places = now.places(code, name, ("", 0, 0), told);
+        for sought in self.sought_in(changed) {
+            let mut places = now.places(sought, told);
             places.retain(|one| {
-                let is_own =
-                    |change: &Change| one.how == How::Declared || change.new.contains(&(one.line as usize));
-                !changes.get(&one.file).is_some_and(is_own)
+                !changes.get(&one.file).is_some_and(|change| change.new.contains(&(one.line as usize)))
             });
+            let name = sought.name;
             if !places.is_empty() {
                 writeln!(out, "{name}: {}", by_text(&places)).unwrap();
             }

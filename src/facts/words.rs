@@ -6,13 +6,13 @@ use super::graph::Graph;
 use super::files::Seen;
 use super::language::Language;
 use super::states::Told;
-use crate::holders::{self, How, Lang};
+use crate::holders::{self, How, Lang, Use};
 use aho_corasick::{AhoCorasick, MatchKind};
 use ast_grep_language::SupportLang;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 /// Whose code a file has: of a language that has a reader, or of another one.
@@ -36,6 +36,15 @@ impl Code {
 
     fn is_shell(self) -> bool {
         matches!(self, Self::Read(language) if language.is_shell())
+    }
+
+    /// What begins a comment that goes up to the end of its line.
+    fn comment(self) -> &'static str {
+        match self {
+            Self::Read(language) => language.comment(),
+            Self::Other(Lang::CMake | Lang::Known(SupportLang::Ruby)) => "#",
+            Self::Other(_) => "//",
+        }
     }
 
     /// A name as it is compared with others.
@@ -83,7 +92,6 @@ pub(super) enum Status {
 struct Text {
     code: Code,
     file: String,
-    path: PathBuf,
     /// Only lines within these count, unless a name is sought everywhere.
     left_out: Option<Vec<(u32, u32)>>,
     /// Code of Python in a script of another language.
@@ -94,7 +102,58 @@ struct Text {
 pub(super) struct Place {
     pub file: String,
     pub line: u32,
-    pub how: How,
+    pub used: Use,
+}
+
+/// What an answer is about, as far as it says how its name can be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sort {
+    /// In no type.
+    Function,
+    Method,
+    /// Also what makes and ends one.
+    Type,
+    Other,
+}
+
+/// Whose name is sought.
+#[derive(Clone, Copy)]
+pub(super) struct Sought<'a> {
+    pub code: Code,
+    pub name: &'a str,
+    pub sort: Sort,
+    /// The type or namespace it is in, where that is known.
+    pub scope: Option<&'a str>,
+    /// The file and the lines it is written in.
+    pub own: (&'a str, u32, u32),
+}
+
+impl Sought<'_> {
+    /// Whether a name that is used so can be this one, by the rules of its language.
+    fn can_be(&self, used: &Use) -> bool {
+        use Language::{Cpp, Go, Python, Rust, TypeScript};
+        let is_scoped = used.scope.is_some();
+        if used.how == How::Declared {
+            // Without a type around it and without a scope it can still be in a namespace.
+            return match self.sort {
+                Sort::Function => used.scope.is_none() || used.scope.as_deref() == self.scope,
+                Sort::Method => used.scope.as_deref() == self.scope,
+                Sort::Type => false,
+                Sort::Other => true,
+            };
+        }
+        let is_member = matches!(used.how, How::CalledOf | How::Of);
+        match (self.code, self.sort) {
+            (Code::Read(Cpp), _) if used.scope.as_deref() == Some("std") => false,
+            (Code::Read(Cpp | Rust), Sort::Function) => !is_member,
+            (Code::Read(Cpp), Sort::Type) => !is_member,
+            // In its own type it is called without anything before it. What is not called needs the type.
+            (Code::Read(Cpp), Sort::Method) => matches!(used.how, How::Called | How::CalledOf) || is_scoped,
+            (Code::Read(Rust), Sort::Method) => used.how == How::CalledOf || is_scoped,
+            (Code::Read(Go | Python | TypeScript), Sort::Method) => is_member,
+            _ => true,
+        }
+    }
 }
 
 /// The files as they are in the moment of a question, beside a graph that was made before. Without it the graph is taken to
@@ -122,13 +181,9 @@ impl Now {
                 if everywhere.is_none() && !is_script {
                     continue;
                 }
-                let on_disk = || {
-                    let own = graph.root.join(path);
-                    if own.exists() { own } else { built.join(path) }
-                };
+                let text = |code, left_out, is_script| Text { code, file: file.to_string(), left_out, is_script };
                 if is_script {
-                    let (file, path) = (file.to_string(), on_disk());
-                    texts.push(Text { code: PYTHON, file, path, left_out: None, is_script: true });
+                    texts.push(text(PYTHON, None, true));
                 }
                 let (Some(code), Some(everywhere)) = (code, everywhere) else { continue };
                 let left_out = match graph.status(file, seen.state(file)) {
@@ -140,7 +195,7 @@ impl Now {
                 } else if !everywhere {
                     continue;
                 }
-                texts.push(Text { code, file: file.to_string(), path: on_disk(), left_out, is_script: false });
+                texts.push(text(code, left_out, false));
             }
         }
         // Of these nothing else is known, so that nobody has listed them.
@@ -148,7 +203,7 @@ impl Now {
             texts.extend(walk(&graph.root, |code| matches!(code, Code::Other(_)) && codes.contains_key(&code)));
         }
         now.seen = Some(seen);
-        now.find(&texts, names);
+        now.find(&texts, [&graph.root, built], names);
         now
     }
 
@@ -156,11 +211,12 @@ impl Now {
     pub(super) fn of_unread(root: &Path, names: &Names) -> Self {
         let codes = names.codes();
         let mut now = Self::default();
-        now.find(&walk(root, |code| codes.contains_key(&code)), names);
+        now.find(&walk(root, |code| codes.contains_key(&code)), [root, root], names);
         now
     }
 
-    fn find(&mut self, texts: &[Text], names: &Names) {
+    /// What a build has made can stand only in the tree that was built, the second of these.
+    fn find(&mut self, texts: &[Text], roots: [&Path; 2], names: &Names) {
         let mut wanted: HashMap<Code, Vec<(&Name, bool)>> = HashMap::new();
         for (name, everywhere) in &names.0 {
             wanted.entry(name.0).or_default().push((name, *everywhere));
@@ -169,7 +225,7 @@ impl Now {
             wanted.into_iter().map(|(code, names)| (code, finder(code, names))).collect();
         let found: Vec<(bool, Vec<(&Name, Place)>)> = texts
             .par_iter()
-            .filter_map(|text| Some(places(text, finders.get(&text.code)?)))
+            .filter_map(|text| Some(places(text, roots, finders.get(&text.code)?)))
             .collect();
         for (text, (is_code, found)) in texts.iter().zip(found) {
             if is_code && text.left_out.as_ref().is_none_or(|lines| !lines.is_empty()) {
@@ -179,10 +235,8 @@ impl Now {
                 self.places.entry(name.clone()).or_default().push(place);
             }
         }
-        // Of two on one line the more telling one.
         for places in self.places.values_mut() {
-            places.sort_by(|a, b| (&a.file, a.line, a.how).cmp(&(&b.file, b.line, b.how)));
-            places.dedup_by(|a, b| a.file == b.file && a.line == b.line);
+            places.sort_by(|a, b| (&a.file, a.line, a.used.how).cmp(&(&b.file, b.line, b.used.how)));
         }
     }
 
@@ -202,19 +256,17 @@ impl Now {
         self.unread.contains(&code)
     }
 
-    /// Where the name stands, but for the lines of what has it, and those a compiler has told of.
-    pub(super) fn places(
-        &self,
-        code: Code,
-        name: &str,
-        own: (&str, u32, u32),
-        told: &HashSet<(&str, u32)>,
-    ) -> Vec<&Place> {
-        let (home, first, last) = own;
-        let all = self.places.get(&(code, code.same(name))).into_iter().flatten();
-        all.filter(|one| !(one.file == home && (first..=last).contains(&one.line)))
-            .filter(|one| !told.contains(&(one.file.as_str(), one.line)))
-            .collect()
+    /// Where the name stands and can be the one that is sought, but for its own lines, and those a compiler has told of. Of
+    /// two uses on one line the more telling one.
+    pub(super) fn places(&self, sought: Sought, told: &HashSet<(&str, u32)>) -> Vec<&Place> {
+        let (home, first, last) = sought.own;
+        let all = self.places.get(&(sought.code, sought.code.same(sought.name))).into_iter().flatten();
+        let mut found: Vec<&Place> = all
+            .filter(|one| !(one.file == home && (first..=last).contains(&one.line)))
+            .filter(|one| !told.contains(&(one.file.as_str(), one.line)) && sought.can_be(&one.used))
+            .collect();
+        found.dedup_by(|a, b| a.file == b.file && a.line == b.line);
+        found
     }
 }
 
@@ -245,8 +297,7 @@ fn walk(root: &Path, wanted: impl Fn(Code) -> bool + Sync) -> Vec<Text> {
                     Language::is_script(entry.path()).then_some((PYTHON, true)),
                 ];
                 for (code, is_script) in codes.into_iter().flatten().filter(|(code, _)| wanted(*code)) {
-                    let (file, path) = (file.clone(), entry.path().to_path_buf());
-                    let text = Text { code, file, path, left_out: None, is_script };
+                    let text = Text { code, file: file.clone(), left_out: None, is_script };
                     found.lock().unwrap_or_else(|broken| broken.into_inner()).push(text);
                 }
             }
@@ -257,12 +308,18 @@ fn walk(root: &Path, wanted: impl Fn(Code) -> bool + Sync) -> Vec<Text> {
 }
 
 /// Whether a file has code of the language, and where the names stand in it, outside of comments and texts.
-fn places<'a>(text: &Text, (finder, names): &Finder<'a>) -> (bool, Vec<(&'a Name, Place)>) {
-    let Ok(bytes) = std::fs::read(&text.path) else { return (false, Vec::new()) };
+fn places<'a>(
+    text: &Text,
+    roots: [&Path; 2],
+    (finder, names): &Finder<'a>,
+) -> (bool, Vec<(&'a Name, Place)>) {
+    let read = roots.iter().find_map(|root| std::fs::read(root.join(&text.file)).ok());
+    let Some(bytes) = read else { return (false, Vec::new()) };
     if text.is_script && !bytes.windows(6).any(|word| word == b"python") {
         return (false, Vec::new());
     }
     let mut found: Vec<(Range<usize>, u32, &Name)> = Vec::new();
+    let sign = text.code.comment().as_bytes();
     let (mut line, mut counted) = (1, 0);
     for one in finder.find_overlapping_iter(&bytes) {
         let ((name, everywhere), at) = (names[one.pattern().as_usize()], one.range());
@@ -279,6 +336,11 @@ fn places<'a>(text: &Text, (finder, names): &Finder<'a>) -> (bool, Vec<(&'a Name
         let from = at.start.max(counted);
         line += bytes[counted..from].iter().filter(|byte| **byte == b'\n').count() as u32;
         counted = from;
+        let begin = bytes[..at.start].iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end + 1);
+        // Such a line is no code wherever it stands, and most words that are no names are in comments.
+        if bytes[begin..at.start].trim_ascii_start().starts_with(sign) {
+            continue;
+        }
         let is_left_out = |lines: &Vec<(u32, u32)>| lines.iter().any(|(a, b)| (*a..=*b).contains(&line));
         if everywhere || text.left_out.as_ref().is_none_or(is_left_out) {
             found.push((at, line, name));
@@ -288,26 +350,22 @@ fn places<'a>(text: &Text, (finder, names): &Finder<'a>) -> (bool, Vec<(&'a Name
         return (true, Vec::new());
     }
     found.sort_by_key(|(at, ..)| at.start);
-    let hows = match holders::language(&text.path) {
+    let hows = match holders::language(Path::new(&text.file)) {
         // The code of Python in a script is a text for the script.
         Some(lang) if !text.is_script && holders::has_grammar(lang) => {
             let at: Vec<Range<usize>> = found.iter().map(|(at, ..)| at.clone()).collect();
             holders::uses(lang, &bytes, &at)
         }
         _ => {
-            let sign = match text.code {
-                Code::Read(language) => language.comment(),
-                Code::Other(_) => "#",
-            };
             let is_comment = |at: &Range<usize>| {
                 let begin = bytes[..at.start].iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end + 1);
-                bytes[begin..at.start].windows(sign.len()).any(|part| part == sign.as_bytes())
+                bytes[begin..at.start].windows(sign.len()).any(|part| part == sign)
             };
-            found.iter().map(|(at, ..)| (!is_comment(at)).then_some(How::Named)).collect()
+            found.iter().map(|(at, ..)| (!is_comment(at)).then_some(Use { how: How::Named, scope: None })).collect()
         }
     };
-    let place = |((_, line, name), how): ((_, u32, _), Option<How>)| {
-        Some((name, Place { file: text.file.clone(), line, how: how? }))
+    let place = |((_, line, name), how): ((_, u32, _), Option<Use>)| {
+        Some((name, Place { file: text.file.clone(), line, used: how? }))
     };
     (true, found.into_iter().zip(hows).filter_map(place).collect())
 }

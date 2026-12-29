@@ -12,36 +12,44 @@ pub enum How {
     /// After a dot or an arrow: of an object, a class or a module.
     CalledOf,
     Of,
-    /// The file has something of this name itself, or only says that there is one.
+    /// Only said to be there, and written elsewhere.
     Declared,
     Named,
 }
 
-/// How the name is used in each of these places, that come in rising order. None in a comment or a text.
-pub fn uses(lang: Lang, text: &[u8], places: &[Range<usize>]) -> Vec<Option<How>> {
+/// A name in a place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Use {
+    pub how: How,
+    /// What stands before it and `::`, or the type that the declaration is in.
+    pub scope: Option<String>,
+}
+
+/// How the name is used in each of these places, that come in rising order. None in a comment or a text, and where the file
+/// gives the name to something of its own.
+pub fn uses(lang: Lang, text: &[u8], places: &[Range<usize>]) -> Vec<Option<Use>> {
+    let named = || Some(Use { how: How::Named, scope: None });
     let (Some(grammar), mut parser) = (grammar(lang), Parser::new()) else {
-        return places.iter().map(|_| Some(How::Named)).collect();
+        return places.iter().map(|_| named()).collect();
     };
     parser.set_language(&grammar).expect("the language fits the parser it was built with");
     let readable = (lang == Lang::PowerShell).then(|| forma_shell::powershell::readable(text));
     let Some(tree) = parser.parse(readable.as_deref().unwrap_or(text), None) else {
-        return places.iter().map(|_| Some(How::Named)).collect();
+        return places.iter().map(|_| named()).collect();
     };
     let root = tree.root_node();
     let holders = declared(lang, root, text);
-    let mut found: Vec<Option<How>> = Vec::with_capacity(places.len());
+    let mut found: Vec<Option<Use>> = Vec::with_capacity(places.len());
     while let Some(place) = places.get(found.len()) {
-        let Some(leaf) = root.descendant_for_byte_range(place.start, place.end) else {
-            found.push(Some(How::Named));
-            continue;
-        };
+        let around = around(root, place);
+        let (leaf, _) = *around.last().expect("the root is there");
         if lang == Lang::Svelte && leaf.kind().ends_with("raw_text") {
             // The code in it is parsed for itself, once for all places in it.
             let within = leaf.byte_range();
             let here = places[found.len()..].iter().take_while(|one| one.end <= within.end);
             let here: Vec<Range<usize>> =
                 here.map(|one| one.start - within.start..one.end - within.start).collect();
-            let is_style = leaf.parent().is_some_and(|around| around.kind() == "style_element");
+            let is_style = around.iter().rev().nth(1).is_some_and(|(node, _)| node.kind() == "style_element");
             found.extend(if is_style {
                 vec![None; here.len()]
             } else {
@@ -61,9 +69,30 @@ pub fn uses(lang: Lang, text: &[u8], places: &[Range<usize>]) -> Vec<Option<How>
                 let before = one.name.as_bytes().strip_suffix(name);
                 one.first == line && before.is_some_and(|before| !before.last().is_some_and(is_part))
             });
-        found.push(Some(if is_holder || is_declared(leaf) { How::Declared } else { used(leaf, text, place) }));
+        let scope = scope(text, place);
+        found.push(if is_prototype(&around) {
+            Some(Use { how: How::Declared, scope: scope.or_else(|| type_around(&around, text)) })
+        } else if is_holder || is_declared(&around) {
+            None
+        } else {
+            Some(Use { how: used(&around, text, place), scope })
+        });
     }
     found
+}
+
+/// The nodes a place stands in, each with its field in the one before, from the root down to the innermost.
+fn around<'a>(root: Node<'a>, place: &Range<usize>) -> Vec<(Node<'a>, Option<&'a str>)> {
+    let mut cursor = root.walk();
+    let mut path = vec![(root, None)];
+    while cursor.goto_first_child_for_byte(place.start).is_some() {
+        let node = cursor.node();
+        if node.start_byte() > place.start || node.end_byte() < place.end {
+            break;
+        }
+        path.push((node, cursor.field_name()));
+    }
+    path
 }
 
 fn begin_of_line(text: &[u8], at: usize) -> usize {
@@ -82,29 +111,50 @@ fn is_text(leaf: Node) -> bool {
         .any(|text| kind.contains(text) && !kind.starts_with("unquoted"))
 }
 
+/// What stands before a name and `::`.
+fn scope(text: &[u8], place: &Range<usize>) -> Option<String> {
+    let before = text[..place.start].trim_ascii_end().strip_suffix(b"::")?;
+    let begin = before.iter().rposition(|byte| !is_part(byte)).map_or(0, |end| end + 1);
+    Some(String::from_utf8_lossy(&before[begin..]).into_owned())
+}
+
+/// Whether it is a function of C or C++ that is declared here and written elsewhere.
+fn is_prototype(around: &[(Node, Option<&str>)]) -> bool {
+    let mut outer = around.iter().rev().skip_while(|(node, _)| node.kind() != "function_declarator");
+    let is_name = around.iter().rev().take_while(|(node, _)| node.kind() != "function_declarator");
+    is_name.into_iter().all(|(_, field)| matches!(field, Some("name" | "declarator")))
+        && outer.next().is_some()
+        && outer.find(|(node, _)| !node.kind().ends_with("_declarator")).is_some_and(|(node, _)| {
+            matches!(node.kind(), "declaration" | "field_declaration" | "friend_declaration")
+        })
+}
+
+/// The name of the innermost type around a place.
+fn type_around(around: &[(Node, Option<&str>)], text: &[u8]) -> Option<String> {
+    let of = around.iter().rev().find(|(node, _)| {
+        ["class_specifier", "struct_specifier", "union_specifier"].contains(&node.kind())
+    });
+    let name = of?.0.child_by_field_name("name")?;
+    Some(super::read(name, text))
+}
+
 /// Whether a declaration around it gives this name to what it declares.
-fn is_declared(leaf: Node) -> bool {
-    let mut node = leaf;
-    while let Some(around) = node.parent() {
-        let mut cursor = around.walk();
-        let mut at = cursor.goto_first_child();
-        while at && cursor.node() != node {
-            at = cursor.goto_next_sibling();
-        }
-        if !matches!(cursor.field_name(), Some("name" | "declarator")) {
+fn is_declared(around: &[(Node, Option<&str>)]) -> bool {
+    for at in (1..around.len()).rev() {
+        if !matches!(around[at].1, Some("name" | "declarator")) {
             return false;
         }
-        let kind = around.kind();
+        let kind = around[at - 1].0.kind();
         if ["declar", "defin", "_item", "signature", "_spec", "parameter"].iter().any(|one| kind.contains(one)) {
             return true;
         }
-        node = around;
     }
     false
 }
 
 /// A use, by what stands before and after the name.
-fn used(leaf: Node, text: &[u8], place: &Range<usize>) -> How {
+fn used(around: &[(Node, Option<&str>)], text: &[u8], place: &Range<usize>) -> How {
+    let (leaf, field) = around[around.len() - 1];
     let before = text[..place.start].trim_ascii_end();
     let ends = |sign: &str| before.ends_with(sign.as_bytes());
     let of = ends(".") && !ends("..") || ends("->") || ends(":") && !ends("::") && leaf.language().name() == Some("lua");
@@ -120,17 +170,13 @@ fn used(leaf: Node, text: &[u8], place: &Range<usize>) -> How {
             after = types[end + 1..].trim_ascii_start();
         }
     }
-    let around = leaf.parent();
     let is_command = |node: Node| node.kind() == "command_name";
     // Some languages call without a bracket.
     let is_called = after.starts_with(b"(")
         || is_command(leaf)
-        || around.is_some_and(|around| {
-            is_command(around)
-                || around.kind().contains("call")
-                    && ["name", "function", "method"]
-                        .iter()
-                        .any(|field| around.child_by_field_name(field) == Some(leaf))
+        || around.iter().rev().nth(1).is_some_and(|(outer, _)| {
+            is_command(*outer)
+                || outer.kind().contains("call") && matches!(field, Some("name" | "function" | "method"))
         });
     match (of, is_called) {
         (true, true) => How::CalledOf,
@@ -147,6 +193,10 @@ mod tests {
 
     /// How `fare` is used in each place of a text.
     fn read(file: &str, text: &str) -> Vec<Option<How>> {
+        found(file, text).into_iter().map(|one| one.map(|one| one.how)).collect()
+    }
+
+    fn found(file: &str, text: &str) -> Vec<Option<Use>> {
         let places: Vec<_> = text.match_indices("fare").map(|(at, name)| at..at + name.len()).collect();
         uses(super::super::language(Path::new(file)).unwrap(), text.as_bytes(), &places)
     }
@@ -154,28 +204,39 @@ mod tests {
     #[test]
     fn a_call_a_member_and_a_declaration_are_told_apart() {
         use How::{Called, CalledOf, Declared, Named, Of};
+        let own = None;
         let one = |how| vec![Some(how)];
         for (file, text, how) in [
             ("a.cpp", "int fare(int);\n", one(Declared)),
-            ("a.cpp", "int Ship::fare(int n) { return n; }\n", one(Declared)),
-            ("a.cpp", "struct S { int fare; };\n", one(Declared)),
+            ("a.cpp", "int Ship::fare(int n) { return n; }\n", vec![own]),
+            ("a.cpp", "struct S { int fare; void go(int fare); };\n", vec![own, own]),
             ("a.cpp", "int x() { return fare(1) + s.fare(2) + p->fare; }\n", vec![Some(Called), Some(CalledOf), Some(Of)]),
             ("a.cpp", "int x() { return harbour::fare<int>(1); }\n", one(Called)),
             ("a.cpp", "bool x() { return fare < 3 && (y > 2); }\n", one(Named)),
             ("a.cpp", "auto x = &fare; // fare\nconst char* y = \"fare\";\n", vec![Some(Named), None, None]),
             ("a.cpp", "#include \"fare.h\"\n#define PAY fare(1)\n", vec![None, Some(Called)]),
-            ("a.go", "package a\nfunc fare() {}\nfunc x() { b.fare(); y := fare }\n", vec![Some(Declared), Some(CalledOf), Some(Named)]),
-            ("a.cs", "class A { int fare => 1; int X() => this.fare; int Y() => fare(2); }\n", vec![Some(Declared), Some(Of), Some(Called)]),
-            ("a.py", "def fare(): return fare()\nx = f\"fare {fare()}\"\n", vec![Some(Declared), Some(Called), None, Some(Called)]),
-            ("a.lua", "function M:fare() end\nM:fare() fare{} x = a .. fare\n", vec![Some(Declared), Some(CalledOf), Some(Called), Some(Named)]),
-            ("a.ts", "const fare = (n: number) => n\nsend(...fare, `fare ${fare(1)}`)\n", vec![Some(Declared), Some(Named), None, Some(Called)]),
-            ("a.rs", "fn fare() {}\nfn x() { fare::<u32>(); vec![s.fare()]; }\n", vec![Some(Declared), Some(Called), Some(CalledOf)]),
-            ("a.sh", "fare() { :; }\nfare 1 # fare\necho \"fare\"\n", vec![Some(Declared), Some(Called), None, None]),
-            ("a.ps1", "function fare { }\nfare 1\n", vec![Some(Declared), Some(Called)]),
-            ("a.cmake", "function(fare a)\nendfunction()\nfare(1)\n", vec![Some(Declared), Some(Called)]),
-            ("a.svelte", "<script>\nconst fare = () => 1\nfare()\n</script>\n<p>{fare()}</p>\n<style>.fare { }</style>\n", vec![Some(Declared), Some(Called), Some(Called), None]),
+            ("a.go", "package a\nfunc fare() {}\nfunc x() { b.fare(); y := fare }\n", vec![own, Some(CalledOf), Some(Named)]),
+            ("a.cs", "class A { int fare => 1; int X() => this.fare; int Y() => fare(2); }\n", vec![own, Some(Of), Some(Called)]),
+            ("a.py", "def fare(): return fare()\nx = f\"fare {fare()}\"\n", vec![own, Some(Called), None, Some(Called)]),
+            ("a.lua", "function M:fare() end\nM:fare() fare{} x = a .. fare\n", vec![own, Some(CalledOf), Some(Called), Some(Named)]),
+            ("a.ts", "const fare = (n: number) => n\nsend(...fare, `fare ${fare(1)}`)\n", vec![own, Some(Named), None, Some(Called)]),
+            ("a.rs", "fn fare() {}\nfn x() { fare::<u32>(); vec![s.fare()]; }\n", vec![own, Some(Called), Some(CalledOf)]),
+            ("a.sh", "fare() { :; }\nfare 1 # fare\necho \"fare\"\n", vec![own, Some(Called), None, None]),
+            ("a.ps1", "function fare { }\nfare 1\n", vec![own, Some(Called)]),
+            ("a.cmake", "function(fare a)\nendfunction()\nfare(1)\n", vec![own, Some(Called)]),
+            ("a.svelte", "<script>\nconst fare = () => 1\nfare()\n</script>\n<p>{fare()}</p>\n<style>.fare { }</style>\n", vec![own, Some(Called), Some(Called), None]),
         ] {
             assert_eq!(read(file, text), how, "{file}: {text}");
         }
+    }
+
+    #[test]
+    fn a_use_knows_its_scope() {
+        let scopes = |text: &str| -> Vec<Option<String>> {
+            found("a.cpp", text).into_iter().map(|one| one.and_then(|one| one.scope)).collect()
+        };
+        let ship = || Some("Ship".to_string());
+        let text = "struct Ship { int fare(); };\nint x = harbour::Ship::fare() + fare();\nauto y = &Ship::fare;\n";
+        assert_eq!(scopes(text), [ship(), ship(), None, ship()]);
     }
 }

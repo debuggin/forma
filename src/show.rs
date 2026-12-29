@@ -1,6 +1,6 @@
 //! Give the places first. Spend the rest of the answer on whole definitions and their connections.
 
-use crate::calls::{TREES, callers, calls, tied};
+use crate::calls::{Connections, TREES, tied};
 use crate::facts::{Language, Written};
 use crate::find::{Counted, Counts, Finder, Found, Line, Place};
 use crate::holders::{Holder, at, known, language};
@@ -150,6 +150,7 @@ pub(crate) struct Answer {
     details: Vec<Detail>,
     end: String,
     selected: bool,
+    connections: Connections,
 }
 
 impl Answer {
@@ -216,8 +217,9 @@ impl Answer {
     }
 
     fn lines(&mut self, shown: &[Shown], expand: bool, since: Instant) {
-        let (behind, callers) = callers_of(shown, since);
+        let (behind, callers, connections) = callers_of(shown, since);
         self.start += &behind;
+        self.connections = connections;
         for (index, file) in shown.iter().enumerate() {
             let name = slashes(file.file.strip_prefix(&self.root).unwrap_or(&file.file));
             if file.found.binary {
@@ -401,7 +403,8 @@ pub(crate) fn render(mut answers: Vec<Answer>, since: Instant) -> String {
             let available = room + detail.range.len() + detail.brief.len();
             if let Some(body) = detail.body.filter(|body| body.len() <= available) {
                 let file = &answer.files[detail.file].path;
-                let facts = calls(file, detail.first, detail.last, since).unwrap_or_default();
+                let facts = answer.connections.calls(file, detail.first, detail.last, since);
+                let facts = facts.unwrap_or_default();
                 if body.len() + facts.len() <= available {
                     room = available - body.len() - facts.len();
                     out += &body;
@@ -441,13 +444,14 @@ fn full(source: &[&str], holder: &Holder, group: &[Line]) -> Option<String> {
 /// By the number of the file and the lines of the function who calls it.
 type Callers = HashMap<(usize, usize, usize), String>;
 
-/// Collect the short form in one pass, including the notice about missing facts.
-fn callers_of(files: &[Shown], since: Instant) -> (String, Callers) {
+/// All that is known of the functions and types with hits, looked up in one pass, with the short form and the notice
+/// about missing facts.
+fn callers_of(files: &[Shown], since: Instant) -> (String, Callers, Connections) {
     let mut keys = Vec::new();
     let mut asked = Vec::new();
     for (i, file) in files.iter().enumerate() {
         for line in file.found.lines.iter().filter(|line| line.hit) {
-            let Some(holder) = at(&file.holders, line.number).filter(|holder| holder.function) else {
+            let Some(holder) = file.holder(line) else {
                 continue;
             };
             let key = (i, holder.first, holder.last);
@@ -456,18 +460,21 @@ fn callers_of(files: &[Shown], since: Instant) -> (String, Callers) {
             }
             keys.push(key);
             asked.push(Written {
-                file: &file.file,
+                file: file.file.clone(),
                 first: holder.first,
                 last: holder.last,
-                name: &holder.name,
+                name: holder.name.clone(),
+                is_function: holder.function,
             });
         }
     }
     if asked.is_empty() {
         return Default::default();
     }
-    let (behind, told) = callers(&asked, since);
-    (behind, keys.into_iter().zip(told).filter_map(|(key, told)| Some((key, told?))).collect())
+    let connections = Connections::new(asked, since);
+    let (behind, told) = connections.callers();
+    let callers = keys.into_iter().zip(told).filter_map(|(key, told)| Some((key, told?))).collect();
+    (behind, callers, connections)
 }
 
 /// The files with their counts, or the folders when there are too many.

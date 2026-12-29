@@ -52,7 +52,7 @@ fn edge(from: &str, to: &str, kind: &str, file: &str, line: usize) -> String {
 fn asked(graph: &Graph, name: &str) -> String {
     let found = graph.named(name);
     assert_eq!(found.len(), 1, "functions called {name}");
-    graph.answer(found[0], &Now::default())
+    graph.answer(found[0], None, &Now::default())
 }
 
 const HEADER: (&str, &str) = ("a.h", "void base();\ninline void twice() {\n base();\n}\n");
@@ -65,7 +65,7 @@ fn javascript_tells_a_passed_function_from_a_call_on_the_same_line() {
             + "F\tts|a|offer\ta.js\t1\t1\td\ta.offer\t-\nF\tts|a|send\ta.js\t2\t2\td\ta.send\t-\n\
            E\tts|a|send\tts|a|offer\tnames\ta.js\t2\t-\nU\tts|a|send\ta.js\t2\tpay\nZ\ta.js\twhole\n"),
     );
-    let short = graph.callers_in_short(graph.named("offer")[0], &Now::default());
+    let short = graph.callers_in_short(graph.named("offer")[0], None, &Now::default());
     let takes = "called by nothing for certain\nstored, passed or exported, not called, by 1";
     assert_eq!(short, format!("{takes}: line 2-2 a.send @2\n"));
     let answer = asked(&graph, "offer");
@@ -121,7 +121,7 @@ fn the_range_belongs_to_the_caller_and_the_sites_to_their_own_file() {
         + "E\toutside:a.cpp\tcpp|work\tcall\ta.cpp\t17\t-\nZ\ta.cpp\twhole\n";
     let graph = tree.take(&told);
     let callers = "17 outside any function, 5-10 space::twice @6,9, 12-15 space::via @call.h:2";
-    let short = graph.callers_in_short(graph.named("work")[0], &Now::default());
+    let short = graph.callers_in_short(graph.named("work")[0], None, &Now::default());
     assert_eq!(short, format!("called by 3: line {callers}\n"));
     assert!(asked(&graph, "work").starts_with(&format!("called by 3:\n a.cpp:{callers}\n")));
     let changed = graph.untouched("--- a/a.cpp\n+++ b/a.cpp\n@@ -2 +2 @@\n-old\n+new\n", &Both::default());
@@ -386,7 +386,7 @@ fn a_command_is_called_by_its_whole_name() {
     let log = asked(&graph, "log::info");
     assert!(log.contains("not settled: something is called that is named log::info at a.sh:2,9\n"), "{log}");
     let info = graph.named("info").into_iter().find(|id| graph.short(*id) == "info").unwrap();
-    let info = graph.answer(info, &Now::default());
+    let info = graph.answer(info, None, &Now::default());
     assert!(!info.contains("is named info"), "another function: {info}");
     assert!(
         info.contains(
@@ -437,7 +437,7 @@ fn all_callers_are_named_and_those_of_one_file_stand_together() {
     let answer = asked(&graph, "work");
     let all = format!("called by 16, 1 in tests:\n {named}\n tests/c.cpp:1-9 space::check @3\n");
     assert!(answer.starts_with(&all), "{answer}");
-    let short = graph.callers_in_short(graph.named("work")[0], &Now::default());
+    let short = graph.callers_in_short(graph.named("work")[0], None, &Now::default());
     assert_eq!(short, format!("called by 16: {named}; tests/c.cpp:1-9 space::check @3\n"));
 }
 

@@ -70,7 +70,7 @@ const C: &str = "F\tcpp|c@@c.cpp:7\tc.cpp\t7\t9\td\tc\tint ()\nE\tcpp|c@@c.cpp:7
 
 fn answer(graph: &Graph, file: &Path) -> String {
     let lines = Lines { first: 3, last: 5, state: None, name: None };
-    graph.answer(graph.function_at(file, &lines).expect("work is there"), &Now::default())
+    graph.answer(graph.function_at(file, &lines).expect("work is there"), None, &Now::default())
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn a_function_that_has_moved_is_found_in_its_new_lines() {
     inline("b.cpp", 12);
     let graph = tree.graph();
     assert_eq!(graph.functions_at(Path::new("a.h"), &[10, 12]).iter().flatten().count(), 1);
-    let work = graph.answer(graph.named("work")[0], &Now::default());
+    let work = graph.answer(graph.named("work")[0], None, &Now::default());
     assert!(work.starts_with("called by 1:\n a.h:12-13 g @13\n"), "{work}");
 }
 
@@ -272,7 +272,7 @@ fn a_deleted_function_names_who_still_calls_it_in_whatever_order_they_are_read()
         pair.read("near.py", &format!("{NEAR_IS}{CALL}"));
         let root = pair.folder.path();
         let graph = Graph::load(&pair.store(), root, root).unwrap();
-        let told = graph.answer(graph.named("work.work")[0], &Now::default());
+        let told = graph.answer(graph.named("work.work")[0], None, &Now::default());
         assert!(told.starts_with("called by 1:\n near.py:2-3 near.near @3\n"), "{told}");
     }
 }

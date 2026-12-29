@@ -3,7 +3,7 @@
 use super::graph::{Edge, Function, Graph, Kind, Lines as Rows, NONE, Open, Use, Way};
 use super::language::Language;
 use super::states::Told;
-use super::words::{Code, Now, Place as Word};
+use super::words::{Code, Now, Place as Word, Sort, Sought};
 use crate::holders::How;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -192,6 +192,27 @@ impl Graph {
         word(self.language(it.file), &it.name)
     }
 
+    /// Whose name is to be sought for a function. `text` is what its own text calls it, with the type it stands in.
+    pub(super) fn sought<'a>(&'a self, function: u32, text: Option<&'a str>) -> Option<Sought<'a>> {
+        let it = &self.functions[function as usize];
+        let (sort, scope) = match self.language(it.file) {
+            // Its key tells a type from a namespace: c:@N@harbour@S@Ship@F@fare.
+            Some(Language::Cpp) => {
+                let key = self.keys[function as usize].split("@F").next().unwrap_or_default();
+                let mut parts = key.rsplit('@');
+                let (last, kind) = (parts.next(), parts.next().unwrap_or_default());
+                match last {
+                    Some(name) if name == self.word_of_function(function) => (Sort::Type, None),
+                    last if kind.starts_with(['S', 'U']) => (Sort::Method, last),
+                    last => (Sort::Function, last.filter(|_| kind == "N")),
+                }
+            }
+            language => sort(language, text.unwrap_or(&it.name), text.is_some()),
+        };
+        let own = (self.files[it.file as usize].as_str(), it.first, it.last);
+        Some(Sought { code: self.code(it.file)?, name: self.word_of_function(function), sort, scope, own })
+    }
+
     /// The files in which a function was used before they changed. What they hold now is not read yet.
     pub(super) fn used_before(&self, function: u32, now: &Now) -> BTreeSet<&str> {
         let old = self.uses(function).into_iter().filter(|(edge, _)| !now.is_now(self, edge.file, edge.told));
@@ -199,8 +220,8 @@ impl Graph {
     }
 
     /// Who calls it, what it calls, how far a change reaches, and what of that is not known.
-    pub fn answer(&self, function: u32, now: &Now) -> String {
-        let mut out = self.called_by(function, now, false);
+    pub fn answer(&self, function: u32, text: Option<&str>, now: &Now) -> String {
+        let mut out = self.called_by(function, text, now, false);
         self.calls(&mut out, function);
         self.reaches(&mut out, function);
         self.left_out(&mut out, &self.functions[function as usize]);
@@ -240,10 +261,11 @@ impl Graph {
         for field in fields {
             writeln!(out, " {}: {}", name(field), self.written_and_read(*field, now, nowhere)).unwrap();
         }
-        let home = (self.files[it.file as usize].as_str(), it.line, last as u32);
+        let own = (self.files[it.file as usize].as_str(), it.line, last as u32);
         if let Some(code) = code {
             let told = uses.iter().map(|one| (self.files[one.file as usize].as_str(), one.line)).collect();
-            let places = now.places(code, word(None, &it.name), home, &told);
+            let name = self.word_of_thing(id);
+            let places = now.places(Sought { code, name, sort: Sort::Type, scope: None, own }, &told);
             if !places.is_empty() {
                 writeln!(out, "{}", by_text(&places)).unwrap();
             }
@@ -261,8 +283,9 @@ impl Graph {
         if let Some(code) = code {
             let uses = self.uses_now(id, now);
             let told = uses.iter().map(|one| (self.files[one.file as usize].as_str(), one.line)).collect();
-            let home = (self.files[it.file as usize].as_str(), it.line, it.line);
-            let places = now.places(code, self.word_of_thing(id), home, &told);
+            let own = (self.files[it.file as usize].as_str(), it.line, it.line);
+            let name = self.word_of_thing(id);
+            let places = now.places(Sought { code, name, sort: Sort::Other, scope: None, own }, &told);
             if !places.is_empty() {
                 writeln!(out, "{}", by_text(&places)).unwrap();
             }
@@ -361,8 +384,8 @@ impl Graph {
     }
 
     /// Who calls it, in a line or two: those nearest to it first, and tests last.
-    pub fn callers_in_short(&self, function: u32, now: &Now) -> String {
-        self.called_by(function, now, true)
+    pub fn callers_in_short(&self, function: u32, text: Option<&str>, now: &Now) -> String {
+        self.called_by(function, text, now, true)
     }
 
     /// Those that use it, each with its lines. In short all stand on one line, and those nearest to it come first.
@@ -396,7 +419,7 @@ impl Graph {
     }
 
     /// Who calls it and who only takes it, where that is not settled, and where its name stands in code that is not read.
-    fn called_by(&self, function: u32, now: &Now, short: bool) -> String {
+    fn called_by(&self, function: u32, text: Option<&str>, now: &Now, short: bool) -> String {
         let it = &self.functions[function as usize];
         let (word, language) = (self.word_of_function(function), self.language_of(function));
         let home = self.files.get(it.file as usize).map_or("", String::as_str);
@@ -451,7 +474,7 @@ impl Graph {
             .collect();
         told.extend(open);
         let code = self.code(it.file);
-        let places = code.map_or(Vec::new(), |code| now.places(code, word, (home, it.first, it.last), &told));
+        let places = self.sought(function, text).map_or(Vec::new(), |sought| now.places(sought, &told));
 
         let mut out = String::new();
         self.list(&mut out, "called", &callers, home, short);
@@ -735,11 +758,31 @@ impl Graph {
 /// Follows after what a compiler knows when it has not read all files.
 const NOWHERE_ELSE: &str = ", and its name stands nowhere in the rest\n";
 
+/// Whether a function stands in a type, by its name. `is_text` says that this is what its own text calls it: there nothing
+/// but types stands before it.
+pub(super) fn sort(language: Option<Language>, name: &str, is_text: bool) -> (Sort, Option<&str>) {
+    let begins = parts(name);
+    let own = begins[begins.len() - 1];
+    let scope = begins.iter().rev().nth(1).map(|begin| name[*begin..own].trim_end_matches([':', '.']));
+    let sort = match (language, scope) {
+        // What makes or ends a value has the name of its type.
+        (Some(_), Some(scope)) if scope == name[own..].trim_start_matches('~') => return (Sort::Type, None),
+        (Some(_), None) if is_text => Sort::Function,
+        // There it can be a namespace as well.
+        (Some(Language::Cpp), Some(_)) => Sort::Other,
+        (Some(_), Some(_)) if is_text => Sort::Method,
+        // The compiler puts the package before it.
+        (Some(Language::Go), _) => if begins.len() > 2 { Sort::Method } else { Sort::Function },
+        _ => Sort::Other,
+    };
+    (sort, scope)
+}
+
 /// Where a name stands that may be meant or not.
 pub(super) fn by_text(places: &[&Word]) -> String {
     let mut hows: BTreeMap<How, Vec<(&str, u32)>> = BTreeMap::new();
     for place in places {
-        hows.entry(place.how).or_default().push((&place.file, place.line));
+        hows.entry(place.used.how).or_default().push((&place.file, place.line));
     }
     let hows = hows.iter().map(|(how, places)| {
         let how = match how {

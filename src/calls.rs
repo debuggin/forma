@@ -1,9 +1,8 @@
 //! Who calls a function and what it calls, as the compilers know it. This is the one place where it comes into an
 //! answer.
 
-use crate::facts::{Facts, Known, Language, Projects, Written, by_name, working_tree};
+use crate::facts::{Facts, Known, Language, Moment, Projects, Written, by_name, working_tree, written};
 use crate::find::Counted;
-use crate::holders;
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -56,36 +55,46 @@ fn discover_if(paths: &[PathBuf], needs: impl Fn(&Path, &BTreeSet<Language>) -> 
     }
 }
 
-/// What is said of a file whose tree has no facts in this moment, and the root of that tree, when it is in one. Nothing for
-/// what the settings leave out, and nothing when no facts are kept at all.
-fn without(file: &Path, known: Known, what: &str) -> Option<(String, Option<PathBuf>)> {
-    let projects = TREES.get();
-    let root = projects.and_then(|projects| projects.root(file)).or_else(|| working_tree(file));
-    let is_kept = !matches!(known, Known::NoTree);
-    let failed = match known {
-        Known::Loaded(_) => return None,
-        Known::Failed(why) => Some(why),
-        Known::Loading => None,
-        Known::NoTree => {
-            let projects = projects?;
-            if root.as_ref().is_some_and(|root| projects.excluded(root)) {
-                return None;
+/// Why a file's tree has no facts in this moment, and the root of that tree, when it is in one.
+struct Without {
+    failed: Option<String>,
+    /// Somebody reads it, or will.
+    is_coming: bool,
+    root: Option<PathBuf>,
+}
+
+impl Without {
+    /// Nothing for what the settings leave out.
+    fn new(file: &Path, known: Known) -> Option<Self> {
+        let projects = TREES.get();
+        let root = projects.and_then(|projects| projects.root(file)).or_else(|| working_tree(file));
+        let is_kept = !matches!(known, Known::NoTree);
+        let failed = match known {
+            Known::Loaded(_) => return None,
+            Known::Failed(why) => Some(why),
+            Known::Loading => None,
+            Known::NoTree => {
+                let projects = projects?;
+                if root.as_ref().is_some_and(|root| projects.excluded(root)) {
+                    return None;
+                }
+                let not_set_up = NOT_SET_UP.lock().unwrap_or_else(|broken| broken.into_inner());
+                let why = root.as_ref().and_then(|root| not_set_up.get(root).cloned());
+                why.or_else(|| (!projects.broken.is_empty()).then(|| projects.broken.join("; ")))
             }
-            let not_set_up = NOT_SET_UP.lock().unwrap_or_else(|broken| broken.into_inner());
-            let why = root.as_ref().and_then(|root| not_set_up.get(root).cloned());
-            why.or_else(|| (!projects.broken.is_empty()).then(|| projects.broken.join("; ")))
+        };
+        let is_coming =
+            Language::of(file).is_some() && root.is_some() && (is_kept || SETUP.get().is_some());
+        Some(Self { failed, is_coming, root })
+    }
+
+    fn say(&self, what: &str) -> String {
+        match &self.failed {
+            Some(why) => format!("indexing {what} failed: {why}\n"),
+            None if self.is_coming => format!("indexing {what} has not completed\n"),
+            None => String::new(),
         }
-    };
-    // Somebody reads it only when its language has a reader and its tree is known or being set up.
-    let is_coming = Language::of(file).is_some()
-        && root.is_some()
-        && (is_kept || SETUP.get().is_some());
-    let said = match failed {
-        Some(why) => format!("indexing {what} failed: {why}\n"),
-        None if is_coming => format!("indexing {what} has not completed\n"),
-        None => String::new(),
-    };
-    Some((said, root))
+    }
 }
 
 /// What there is on the tree of a file now. While a server opens its projects nothing is, and without any project nobody
@@ -97,64 +106,108 @@ fn known(file: &Path) -> Option<Known> {
     }
 }
 
-/// The lines on the callers and callees of the function that stands in these lines of a file, or nothing when it is none.
-/// `since` is when the question began.
-pub fn calls(file: &Path, first: usize, last: usize, since: Instant) -> Option<String> {
-    let (said, root) = match known(file)? {
-        Known::Loaded(facts) => return facts.answer(file, first, last, since),
-        known => without(file, known, "callers and callees")?,
-    };
-    let text = std::fs::read(file).ok()?;
-    let all = holders::known(holders::language(file)?, &text);
-    let here = all.iter().find(|one| one.first == first && one.last == last && one.code);
-    let names = root.zip(here).map(|(root, one)| {
-        by_name(&root, &[Written { file, first, last, name: &one.name }]).concat()
-    });
-    Some(said + &names.unwrap_or_default()).filter(|told| !told.is_empty())
+/// All that is known in one moment of the functions and types an answer is about. Their names are looked up together.
+#[derive(Default)]
+pub struct Connections {
+    asked: Vec<Written>,
+    from: Vec<From>,
+    /// Most often all are in one tree.
+    trees: Vec<(Arc<Facts>, Moment)>,
 }
 
-/// Of each of these functions who calls it, in short. Before that stands what of it is not indexed.
-pub fn callers(asked: &[Written], since: Instant) -> (String, Vec<Option<String>>) {
-    let (mut behind, mut told) = (String::new(), vec![None; asked.len()]);
-    // Most often all are in one tree.
-    let mut trees: Vec<(Arc<Facts>, Vec<usize>)> = Vec::new();
-    let mut unread: BTreeMap<PathBuf, Vec<usize>> = BTreeMap::new();
-    for (at, one) in asked.iter().enumerate() {
-        let (said, root) = match known(one.file) {
-            Some(Known::Loaded(facts)) => {
-                match trees.iter_mut().find(|(known, _)| Arc::ptr_eq(known, &facts)) {
-                    Some((_, all)) => all.push(at),
-                    None => trees.push((facts, vec![at])),
+/// Where what is said of one of them comes from.
+enum From {
+    /// The number of the tree, and that in its moment.
+    Tree(usize, usize),
+    /// With where its name stands.
+    Without(Without, String),
+    Nobody,
+}
+
+impl Connections {
+    /// `since` is when the question began.
+    pub fn new(asked: Vec<Written>, since: Instant) -> Self {
+        let mut from = Vec::new();
+        let mut trees: Vec<(Arc<Facts>, Vec<Written>)> = Vec::new();
+        let mut unread: BTreeMap<PathBuf, Vec<usize>> = BTreeMap::new();
+        for (at, one) in asked.iter().enumerate() {
+            from.push(match known(&one.file) {
+                Some(Known::Loaded(facts)) => {
+                    let tree = trees.iter().position(|(known, _)| Arc::ptr_eq(known, &facts));
+                    let tree = tree.unwrap_or_else(|| {
+                        trees.push((facts, Vec::new()));
+                        trees.len() - 1
+                    });
+                    trees[tree].1.push(one.clone());
+                    From::Tree(tree, trees[tree].1.len() - 1)
                 }
-                continue;
+                Some(known) => match Without::new(&one.file, known) {
+                    Some(without) => {
+                        if let Some(root) = without.root.clone().filter(|_| !one.name.is_empty()) {
+                            unread.entry(root).or_default().push(at);
+                        }
+                        From::Without(without, String::new())
+                    }
+                    None => From::Nobody,
+                },
+                None => From::Nobody,
+            });
+        }
+        for (root, all) in unread {
+            let these: Vec<Written> = all.iter().map(|at| asked[*at].clone()).collect();
+            for (at, line) in all.into_iter().zip(by_name(&root, &these)) {
+                if let From::Without(_, names) = &mut from[at] {
+                    *names = line;
+                }
             }
-            Some(known) => match without(one.file, known, "callers") {
-                Some(without) => without,
-                None => continue,
-            },
-            None => continue,
+        }
+        let moment = |(facts, asked): (Arc<Facts>, Vec<Written>)| {
+            let moment = facts.moment(asked, since);
+            (facts, moment)
         };
-        if !behind.contains(&said) {
-            behind += &said;
-        }
-        if let Some(root) = root {
-            unread.entry(root).or_default().push(at);
+        Self { asked, from, trees: trees.into_iter().map(moment).collect() }
+    }
+
+    /// Of each of the functions who calls it, in short. Before that stands what of it is not indexed.
+    pub fn callers(&self) -> (String, Vec<Option<String>>) {
+        let short: Vec<_> = self.trees.iter().map(|(facts, moment)| facts.in_short(moment)).collect();
+        let mut behind = String::new();
+        let told = self.asked.iter().zip(&self.from).map(|(one, from)| match from {
+            From::Tree(tree, at) => short[*tree].1[*at].clone(),
+            From::Without(without, names) if one.is_function => {
+                let said = without.say("callers");
+                if !behind.contains(&said) {
+                    behind += &said;
+                }
+                Some(names.clone()).filter(|names| !names.is_empty())
+            }
+            _ => None,
+        });
+        let told = told.collect();
+        short.iter().for_each(|(late, _)| behind += late.as_deref().unwrap_or_default());
+        (behind, told)
+    }
+
+    /// All that is known of what is written in these lines of a file, or nothing.
+    pub fn calls(&self, file: &Path, first: usize, last: usize, since: Instant) -> Option<String> {
+        let is_it = |one: &Written| one.first == first && one.last == last && one.file == file;
+        let Some(at) = self.asked.iter().position(is_it) else { return calls(file, first, last, since) };
+        match &self.from[at] {
+            From::Tree(tree, at) => {
+                let (facts, moment) = &self.trees[*tree];
+                facts.in_full(moment, *at)
+            }
+            From::Without(without, names) => {
+                Some(without.say("callers and callees") + names).filter(|told| !told.is_empty())
+            }
+            From::Nobody => None,
         }
     }
-    let these = |all: &[usize]| -> Vec<Written> { all.iter().map(|at| Written { ..asked[*at] }).collect() };
-    for (root, all) in unread {
-        for (at, line) in all.iter().zip(by_name(&root, &these(&all))) {
-            told[*at] = (!line.is_empty()).then_some(line);
-        }
-    }
-    for (facts, all) in trees {
-        let (late, lines) = facts.callers(&these(&all), since);
-        behind += &late.unwrap_or_default();
-        for (at, line) in all.into_iter().zip(lines) {
-            told[at] = line;
-        }
-    }
-    (behind, told)
+}
+
+/// The same for these lines alone.
+pub fn calls(file: &Path, first: usize, last: usize, since: Instant) -> Option<String> {
+    Connections::new(vec![written(file, first, last)], since).calls(file, first, last, since)
 }
 
 /// Who uses what is made in these lines of a file and known by a name, as a table or a setting.

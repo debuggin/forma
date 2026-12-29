@@ -1,6 +1,6 @@
 //! What an answer says while the facts on a tree are being loaded, and when they cannot be.
 
-use forma::calls::{TREES, callers, calls, tied};
+use forma::calls::{Connections, TREES, calls, tied};
 use forma::facts::{
     Base, Language, Places, Projects, Reader, Trees, Written,
     store::{Store, state},
@@ -39,10 +39,16 @@ fn tree(folder: &Path, name: &str, build: &str) -> (PathBuf, PathBuf, Trees) {
     (file, store, trees)
 }
 
+/// What is said in short of `work`, that ends with this line.
+fn callers(file: &Path, last: usize) -> (String, Vec<Option<String>>) {
+    let work =
+        Written { file: file.to_path_buf(), first: 1, last, name: "work".into(), is_function: true };
+    Connections::new(vec![work], Instant::now()).callers()
+}
+
 /// All that is said of its function: in full, in short, and of what is known by a name.
 fn told(file: &Path) -> [String; 3] {
-    let work = [Written { file, first: 1, last: 3, name: "work" }];
-    let (behind, short) = callers(&work, Instant::now());
+    let (behind, short) = callers(file, 3);
     [
         calls(file, 1, 3, Instant::now()).unwrap_or_default(),
         behind + short[0].as_deref().unwrap_or_default(),
@@ -124,8 +130,7 @@ fn loading_is_told_from_what_failed() {
     let alone = folder.path().join("alone");
     std::fs::create_dir_all(alone.join(".git")).unwrap();
     std::fs::write(alone.join("a.kt"), "fun work() = 1\n").unwrap();
-    let (behind, short) =
-        callers(&[Written { file: &alone.join("a.kt"), first: 1, last: 1, name: "work" }], Instant::now());
+    let (behind, short) = callers(&alone.join("a.kt"), 1);
     assert_eq!(behind, format!("indexing callers failed: {broken}\n"));
     assert_eq!(short[0].as_deref(), Some("its name stands nowhere else in code\n"));
 }

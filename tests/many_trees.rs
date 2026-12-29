@@ -76,11 +76,10 @@ fn read(words: &[String]) {
         // In one piece, so that programs that begin together do not mix their lines.
         order.unwrap().write_all(format!("{turn} {tree}\n").as_bytes()).unwrap();
         beat(&running, if slow { 400 } else { 5 });
-        for file in ["a.h", unit] {
-            told += &format!("H\t{file}\t{}\n", state(std::fs::read(root.join(file)).unwrap()));
-        }
-        let state = state(std::fs::read(root.join("a.h")).unwrap());
-        std::fs::write(world.join("done").join(format!("{}.{unit}.{own}", &state[..8])), "").unwrap();
+        // Each is read once: it can change at any time, and the mark counts readings of what is told here.
+        let [header, source] = ["a.h", unit].map(|file| state(std::fs::read(root.join(file)).unwrap()));
+        told += &format!("H\ta.h\t{header}\nH\t{unit}\t{source}\n");
+        std::fs::write(world.join("done").join(format!("{}.{unit}.{own}", &header[..8])), "").unwrap();
         told += "F\tcpp|base\ta.h\t1\t2\td\tbase\tint ()\n";
         told += &format!("F\tcpp|{unit}\t{unit}\t1\t2\td\t{unit}\tint ()\n");
         told += &format!("E\tcpp|{unit}\tcpp|base\tcall\t{unit}\t2\t-\nZ\t{unit}\twhole\n");

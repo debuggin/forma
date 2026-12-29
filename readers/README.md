@@ -2,8 +2,8 @@
 
 A reader is a program that extracts facts from the code of one language. It uses that language's own compiler where
 there is one, finds out who calls whom, and writes the result in the line format described in [FORMAT.md](FORMAT.md).
-When a query comes in, the server runs the readers on whatever has changed, and answers without waiting for them. If a reader is missing, answers say what
-to install for it, and the other languages work as usual.
+When a query comes in, the server runs the readers on whatever has changed, and answers without waiting for them. If a
+reader is missing, answers say what to install for it, and the other languages work as usual.
 
 | Folder | Language | One unit is | Source of its facts | Needed to build it | Needed to run it |
 |---|---|---|---|---|---|
@@ -22,8 +22,10 @@ written in Rust.
 
 ## Setting them up
 
-Each project lists its readers in its file in `~/.forma/projects`, under `readers`; [deploy/README.md](../deploy/README.md#settings)
-describes the rest of that file. A language that isn't listed is not read. This is what can stand there:
+Each project lists its readers in its file in `~/.forma/projects`, under `readers`;
+[deploy/README.md](../deploy/README.md#settings) describes the rest of that file. If the working tree contains a language that
+isn't listed, Forma uses that language's reader with its usual settings and leaves the file as it is. Only the `names` reader
+has to be listed to run, because it needs a file of its own. These are the possible entries:
 
 ```json
 {
@@ -53,9 +55,9 @@ background.
 
 No reader fetches anything from the network.
 
-`folders` in the project's file lists additional folders whose Lua, Python, TypeScript, JavaScript, shell, PowerShell and batch scripts are
-read too. Such a folder can be a separate repository, a folder outside any repository,
-or one that git ignores in the tree named by `built`. Each has its own set of facts.
+`folders` in the project's file lists additional folders whose Lua, Python, TypeScript, JavaScript, shell, PowerShell and
+batch scripts are read too. Such a folder can be a separate repository, a folder outside any repository, or one that git
+ignores in the tree named by `built`. Each has its own set of facts.
 
 ## How the server calls one
 
@@ -72,17 +74,21 @@ or one that git ignores in the tree named by `built`. Each has its own set of fa
 
 ## When to read again
 
-Each line of `readers/versions` names a reader, the SHA-256 of its sources and the version of its facts.
-On a source change the build prints the new hash and uses it as a new version immediately.
-The deployment test names every reader that needs review. Put that hash in the second column and
-give the third a new, distinct value unless you have checked that the facts are identical.
-The first versions match Windows build `5f4c165` so its readings can be kept.
+What a reader has found is kept until the code changes or the reader reports something new about the same code. The file
+`readers/versions` says when that is the case. Each line has three columns: the name of a reader, the SHA-256 of its sources,
+and the version of its facts.
 
-The hash includes shared reader code, locked Rust dependencies and the TypeScript installer.
-It cannot see changes in external compilers or build environments. Change the third column when
-those change the facts. Each stamp also identifies the actual program by its bytes. A separate
-replacement or a build without a stamp goes by its own bytes. Arguments, compile commands
-and input states still have to match.
+If you change a reader, the build prints the new hash of its sources and uses it as the version for the time being, so all
+code in that language is read again. The tests in `deploy` fail for every reader whose hash doesn't match. Put the new hash
+in the second column. Then give the third column a new value of your choice, unless you have checked that the reader still
+reports exactly the same facts; in that case leave it, and nothing has to be read again.
+
+The hash covers the code that the readers share, the locked Rust dependencies and the TypeScript installer, but not the
+compilers and the environment used for the build. If a change to those affects the facts, change the third column yourself.
+
+The build writes the version into a file next to each program, together with a hash of the program. If the two don't match,
+because the program was built in some other way or replaced, its own contents count as its version. A reader's results also
+count only for the arguments, compile commands and file contents they were made with.
 
 ## Tests
 

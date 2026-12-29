@@ -25,9 +25,10 @@ Unless you say otherwise, Forma lives in `.forma` in your home directory, on eve
 | `stores` | What the readers have found. It can always be regenerated |
 | `forma.log`, `forma.pid`, `forma.lock` | Written while the server runs |
 
-To keep it elsewhere, set `FORMA_CREDENTIALS` to another folder outside any repository, whenever you use `run.sh` or
-`install.sh`. If the programs are to lie in a folder of their own, give that folder to `build.sh`, the program in it to
-`run.sh`, and set `FORMA_PROGRAM` to that program for `install.sh`.
+To keep it elsewhere, set `FORMA_CREDENTIALS` to another folder outside any repository whenever you use one of the three
+scripts, and give `build.sh` the same folder as its argument, because without one it builds into `~/.forma`. If the programs
+are to lie in a folder of their own, give that folder to `build.sh` instead, the program in it to `run.sh`, and set
+`FORMA_PROGRAM` to that program for `install.sh`.
 
 Run everything on the system where the agents and the code are. If your agents run on Windows, that means Windows, even
 if Docker and much else runs in WSL.
@@ -38,11 +39,12 @@ if Docker and much else runs in WSL.
 sh build.sh
 ```
 
-Windows can't replace a program while it is running, so newly built
-programs wait in a subfolder named `new` until `run.sh` installs them. That folder only appears once everything in it is
-built, so `run.sh` can be called at any time. The build prints its choices and gives an installation command or download
-address for each missing tool. A reader may be skipped only if no configured project needs it and it is neither
-installed nor waiting in `new`. Otherwise the build fails and the previous programs stay together.
+Windows can't replace a program while it is running, so newly built programs wait in a subfolder named `new` until `run.sh`
+installs them. That folder only appears once everything in it is built, so you can call `run.sh` at any time.
+
+The build prints which tools it uses and, for each one that is missing, how to install it or where to download it. It skips
+a reader whose tools are missing if none of your projects needs it and no earlier version of it is installed or waiting in
+`new`. Otherwise the build stops, and the programs you have stay as they are.
 
 | Program | Needs |
 |---|---|
@@ -53,38 +55,44 @@ installed nor waiting in `new`. Otherwise the build fails and the previous progr
 | `forma-typescript`, for TypeScript and JavaScript | Node.js 18 or newer. The build fetches a checked copy of TypeScript 6.0.3 for projects without a supported compiler |
 | `forma-cpp` | CMake 3.28 or newer and the full LLVM 23.1 archive for your system, including Clang headers and static libraries. On Windows also install Ninja and Visual Studio's Desktop development with C++ workload |
 
-Unpack the LLVM archive under your home directory or `/opt`, keeping its release folder name. A compiler-only
-installer can lack the libraries. Forma looks beside compilers on PATH and in the project's compile database, in
-the usual installation folders and on Windows in Visual Studio's and the SDK's installation records. It looks in
-both Homebrew prefixes on macOS and asks `xcrun` for the SDK. This has not been tried on macOS.
+Unpack the LLVM archive in your home directory or in `/opt`, and keep the name of its folder. An installer that contains only
+the compiler may lack the libraries. Forma looks for tools next to the compilers on your `PATH` and in the project's
+compilation database, in the usual installation folders, on Windows also where Visual Studio and the SDK say they are
+installed, and on macOS in both of Homebrew's folders and wherever `xcrun` says the SDK is. None of this has been tried on
+macOS.
 
-The newest suitable version wins. To pin a tool, set its location in `forma.env` or in a reader's
-`environment` in the project file. Forma tries inherited settings such as `GOROOT`, `DOTNET_ROOT`, `CARGO`,
-`RUSTC` and `CMAKE_PREFIX_PATH` first. If one cannot supply a suitable tool, Forma says so and keeps looking.
-The scripts try the shell's `PYTHON` first and look for another interpreter if that one cannot run them.
+If there are several suitable versions, Forma takes the newest. To choose one yourself, set its location in `forma.env` or
+under `environment` for a reader in the project's file. Variables that are already set in your shell, such as `GOROOT`,
+`DOTNET_ROOT`, `CARGO`, `RUSTC` and `CMAKE_PREFIX_PATH`, come first; if one of them doesn't lead to a suitable tool, Forma
+says so and keeps looking. The same goes for `PYTHON`, which names the interpreter for the scripts.
 
 ## Settings
 
-The first session in a Git working tree or search of a path in it sets up the project while the server keeps
-answering. The project's file names the main working tree, even when the session is in another one. Forma only
-looks where an agent works. It skips repositories inside another project's named folders and
-trees without a language it reads. To set one up by hand, run `sh run.sh add "/path/to/project"` from this folder.
+A project is set up the first time an agent starts a session in a Git working tree or searches a path in one. The server keeps
+answering in the meantime. The project's file names the main working tree, even if the session is in another one. Forma never
+goes looking for repositories by itself. It also passes over working trees without any language it reads, and repositories
+that lie inside a folder another project has already named. To set a project up by hand, run
+`sh run.sh add "/path/to/project"` in this folder.
 
-Both ways use the languages in the working tree, including untracked files that Git doesn't ignore.
-For C++ generate the compilation database, for example with
-`cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`. Forma takes the newest database naming sources
-in this tree, including in ignored build folders. For C#, restore the projects first. The reader then asks MSBuild
-for the command lines. Go modules and Rust workspaces are found by their readers. For TypeScript and JavaScript,
-Forma finds Node.js and passes its path to the reader, which uses a supported compiler from the project or the
-copy installed with the reader.
+Either way, Forma chooses the readers by the files in the working tree, including new ones that Git doesn't track yet but not
+those it ignores. Some languages need preparation:
 
-Forma picks up new languages at session start or when a search hits them. It supplies the extra readers in memory
-and leaves the file as you wrote it. To take a project out, set `"disabled": true` alongside `built` and run
-`sh run.sh anew`. Keep the file there so the next session knows to leave it out. Remove that setting and restart to
-bring it back. Forma silently skips projects whose working tree has gone.
+- **C++** needs a compilation database, which CMake writes with
+  `cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, for example. Forma takes the newest one that lists
+  sources of this working tree, even if it is in a build folder that Git ignores.
+- **C#** projects have to be restored first. The reader then asks MSBuild for the command lines.
+- **TypeScript and JavaScript** need Node.js, which Forma finds by itself. The reader uses the project's own TypeScript
+  compiler if it supports that version, and otherwise the copy installed with the reader.
 
-For custom arguments, extra folders or registered names, edit the project's file in `~/.forma/projects`.
-Here is an example for `harbour.json`.
+The readers for Go and Rust find modules and workspaces by themselves.
+
+When a new language appears in the project, Forma notices it at the start of a session or when a search finds something in it,
+and uses the reader for it without changing the file. To leave a project out, add `"disabled": true` to its file and run
+`sh run.sh anew`. Don't delete the file, or the next session will set the project up again. To bring the project back, remove
+that line and restart the server. A project whose working tree no longer exists is ignored.
+
+For custom arguments, additional folders or registered names, edit the project's file in `~/.forma/projects`, here
+`harbour.json`:
 
 ```json
 {
@@ -129,14 +137,14 @@ the tree in `built` has been configured with it.
 What the readers found is kept once for all worktrees of a repository. A worktree with the same content as another, or as
 itself at an earlier time, isn't read again. Results that no worktree uses any more are deleted after two days.
 
-This refreshes the C# command lines after a change to the build.
+The C# reader works with command lines that were recorded from MSBuild. To record them again after a change to the way the
+projects are built, run:
 
 ```sh
 ~/.forma/forma-csharp/forma-csharp commands <the working tree> <a folder>
 ```
 
-The last argument is the folder given as `commands` in the project's file. Run the command again whenever the way the
-projects are built has changed.
+The last argument is the folder given as `commands` in the project's file.
 
 After editing a file by hand, restart the server with `sh run.sh anew`. When you point `built` at
 another working tree, whatever is identical in both isn't read a second time. If you want to change the address, do so
@@ -194,19 +202,21 @@ entries; `out` does not bring them back.
 Each agent also gets a hook, `hooks/forma_start.py`. Nothing starts Forma when the machine boots, so the hook starts the
 server at the beginning of a session if it isn't running yet. If the server can't start, the agent is told so, along
 with the reason, and the session continues. The hook also tells the server the folder of the session, so that whatever has
-changed there is read before the first query. It doesn't wait for that. It reports missing tools for this project
-once at session start. Searches give the same advice only for the languages with hits. Once the C++ reader is
-installed, only the build checks for its LLVM archive and development headers.
+changed there is read before the first query. The hook doesn't wait for that to finish.
 
-When a session starts the server, the server accepts searches while Git and the compilers are being checked.
-If those checks outlast the hook's wait, the first session can miss the advice. Searches and later sessions
-get it as soon as the checks finish. Starting with `run.sh` waits for the checks to finish.
+If the project needs a tool that is missing, the hook says so once, at the start of the session. A search says the same, but
+only about the languages in which it found something. When the hook itself has to start the server, the server already accepts
+searches while it is still looking for Git and the compilers. If that takes longer than the hook waits, the first session
+doesn't get the message, but searches and later sessions do. `run.sh`, on the other hand, waits until everything has been
+checked. The LLVM archive and the development headers for C++ are needed only to build the reader, so once it is installed,
+only the build checks for them.
 
-Each worktree is brought up
-to date by one run at a time; further requests join it. `forma.log` has a line for each run that found something to read. When
-the server starts, it begins with the trees and folders that the settings name. `put` copies the hook into the settings folder of each agent and writes the
-absolute path of `~/.forma` into it, so run `put` again if you move that folder. Codex runs a new or changed hook only
-after you have looked at it there with `/hooks`.
+Each worktree is brought up to date by one run at a time, and further requests join that run. `forma.log` has a line for each
+run that found something to read. When the server starts, it begins with the working trees and folders named in the settings.
+
+`put` copies the hook into the settings folder of each agent and writes the absolute path of `~/.forma` into the agent's
+settings, so run `put` again if you move that folder. Codex runs a new or changed hook only after you have looked at it there
+with `/hooks`.
 
 ### The first session after a reboot
 

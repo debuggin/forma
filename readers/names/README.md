@@ -23,7 +23,8 @@ the reader needs `git`.
 
 ## The names file
 
-The reader has a single unit, a file in your project that says what the project's own interfaces are called. `{}` is
+The reader has a single unit, a file in your project that says what the project's own interfaces are called. You name it under
+`file` when you list the reader in the project's file, as shown in [Setting them up](../README.md#setting-them-up). `{}` is
 enough if everything goes through widely used interfaces. If the file mentions a function that isn't defined anywhere,
 the reader reports it as `no function`.
 
@@ -53,9 +54,14 @@ the reader reports it as `no function`.
   holds the function.
 - `object`: the type of a script object, its members for the name and the methods, and a method's members for the name
   and the function.
+- `new_object`: the methods that create a script object of the type given as their first argument.
+- `globals`: the names of the C++ tables whose fields all become globals of the scripts.
 - `transparent`: types and functions that only pass their argument on.
+- `through`: the members that lead from a wrapped value to the value itself.
 - `member`: the methods that read a field by its key.
-- `calls`: a function in a script file that the host calls, together with the C++ function that produces its argument.
+- `calls`: the functions in script files that the host calls, each as `{"export": "run", "with": "make_scene", "name":
+  "scene", "files": ["scenes/"]}`: the script's function, the C++ function that produces its argument, a name for that
+  argument, and the folders or files of the scripts.
 - `root_functions` and `root_fields`: functions and fields that give a script the root folder of the tree.
 - `runs`: functions that run a program, each with the field of its result that holds the output.
 

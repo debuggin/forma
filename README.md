@@ -73,16 +73,16 @@ it can read every file the server can read.
 
 ### Your projects
 
-`grep` and `searches` work in any folder. Start an agent session in a Git working tree or search a path in it
-and Forma records the project in `~/.forma/projects`. It picks the readers for the languages it finds and reads
-the code in the background. All worktrees of the repository share one project.
+`grep` and `searches` work in any folder. When an agent starts a session in a Git working tree, or searches a path in one,
+Forma records the project in `~/.forma/projects`, picks a reader for each language it finds, and reads the code in the
+background. All worktrees of a repository share one project.
 
-Prepare the project as for a local build. C++ needs a `compile_commands.json`, Rust a `Cargo.lock`, Go its modules and
-C# restored projects. For TypeScript and JavaScript, Forma needs Node.js 18 or newer and comes with a copy of the
-TypeScript compiler. [deploy/README.md](deploy/README.md) explains which folders Forma skips, how to leave out
-a project and how to set one up ahead of time with `sh deploy/run.sh add ../harbour`. If a tool is
-missing, the build gives its installation command or download address. The session hook and searches in the affected
-language say what to get. After installing it, run `sh deploy/build.sh` and `sh deploy/run.sh`.
+The project has to be ready for a local build: C++ needs a `compile_commands.json`, Rust a `Cargo.lock`, Go its modules,
+and C# restored projects. For TypeScript and JavaScript, Forma needs Node.js 18 or newer and brings its own copy of the
+TypeScript compiler. If a tool is missing, the build tells you how to install it or where to download it, and so do the
+session hook and any search in the language concerned. Once you have installed it, run `sh deploy/build.sh` and
+`sh deploy/run.sh` again. [deploy/README.md](deploy/README.md#settings) explains which folders Forma skips, how to leave a
+project out, and how to set one up ahead of time with `sh deploy/run.sh add ../harbour`.
 
 You can add as many projects as you like, and each gets an index of its own. The path an agent searches decides which
 one answers, so an agent working in one project can look something up in another by naming its path, and otherwise never
@@ -90,10 +90,9 @@ hears of it.
 
 ### Connect your agents
 
-The next step registers the server with Claude Code, Codex and Antigravity,
-whichever of them you have. Be aware that `put` edits the settings of these agents and gives each a hook that starts
-the server if it isn't running. It then starts each one once, on the account you are logged in with, and has it
-send a small request to check the connection:
+The next step registers the server with Claude Code, Codex and Antigravity, whichever of them you have. Be aware that `put`
+edits the settings of these agents and gives each a hook that starts the server if it isn't running. It then starts each one
+once, on the account you are logged in with, and has it send a small request to check the connection:
 
 ```sh
 sh deploy/install.sh put          # to preview the changes, use show instead of put
@@ -171,36 +170,36 @@ number. It can still ignore it, but at least now it has to do it on purpose.
 |---|---|
 | `grep` | Searches all text files for a regular expression, with the same hits as `rg --engine auto` in ripgrep 16.0.0 |
 | `searches` | Searches and reads files together, including syntax searches with `ast-grep`. Give it the working folder in `path` and a list of shell-style `commands` |
-| `check_change` | Lists changed functions, types and fields that are still used by code the edit didn't touch. Available only when there is a project in `~/.forma/projects` |
+| `check_change` | Lists changed functions, types and fields that are still used by code the edit didn't touch. Works in every project recorded in `~/.forma/projects` |
 
 Agents get the full list of arguments from the server through MCP. Two things may surprise you: paths must be absolute,
 because the server can't know which folder an agent is working in, and `check_change` can compare with any commit, not
 just the last one, if you pass it as `since`.
 
-Lines with a hit are printed as `number:text` and surrounding code as `number-text`. A hit in code gives the
-enclosing function or type and its line range. Logs, JSON, settings and prose give plain numbered lines.
-The requested places come first. Forma fills the space left in the client's 30,000-byte reply with complete
-definitions in source order. A partial function can have a `sed` command beside it. Copy that command into
-`searches` to read the range with its callers and calls. Hits that don't fit are counted by file or folder.
+Lines with a hit are printed as `number:text` and the code around them as `number-text`. A hit in code comes with the name
+and line range of the function or type it is in, while logs, JSON, settings and prose are shown as plain numbered lines. A
+reply has at most 30,000 bytes. The lines that were asked for come first, and Forma uses the remaining space for complete
+definitions. If only part of a function is shown, the reply includes a `sed` command for the rest: passed to `searches`, it
+returns the whole function with its callers and calls. Hits that don't fit are counted by file or folder.
 
-For example, an agent can ask `searches` for these commands in one call.
+An agent can give `searches` several commands in one call, for example:
 
 ```json
 ["rg -n 'price' src | grep -v test | head -20", "sed -n '2,14p' src/tickets.rs"]
 ```
 
-You can combine commands with `;` or `&&`. A `cd` applies to the rest of that list entry. Forma understands
-`grep`, `git grep`, `rg`, `ast-grep`, `cat`, `nl`, `head`, `tail`, `sed -n` with line numbers, `cut`, `wc -l`
-and `Get-Content`. Pipes work on the output lines before Forma adds source locations and connections.
-For example, `cut -c1-80` after `grep -n` counts the line number too. An explicit read or pipe returns just
-the selected lines. Forma parses the commands itself, never starts a shell and names unsupported operations.
+Commands can be combined with `;` or `&&`, and a `cd` applies to the rest of its entry in the list. Forma understands
+`grep`, `git grep`, `rg`, `ast-grep`, `cat`, `nl`, `head`, `tail`, `sed -n` with line numbers, `cut`, `wc -l` and
+`Get-Content`. A pipe works on the same lines as it would in a shell, before Forma adds locations and callers, so
+`cut -c1-80` after `grep -n` counts the line number too. After a pipe or a command that reads a file, only the selected lines
+are shown. Forma interprets the commands itself and never starts a shell. If it doesn't support something, it says what.
 
 ## Who calls whom
 
-When there is room for the details, Forma lists who calls the function, what it calls and how many functions a
-change to it can affect. A range read can give you these details even if you asked for only part of the function.
-In a broad search you may see just a summary of the callers or only the name and lines. For a type, Forma lists
-the code that constructs it and the code that reads and writes its fields. The source depends on the language.
+When there is room, Forma lists who calls a function, what it calls, and how many functions a change to it can affect, even
+if only part of the function was asked for. A broad search may show just a summary of the callers, or only the function's name
+and lines. For a type, Forma lists the code that constructs it and the code that reads and writes its fields. Where this
+information comes from depends on the language:
 
 | What | Source of the information |
 |---|---|
@@ -212,7 +211,9 @@ the code that constructs it and the code that reads and writes its fields. The s
 | a script and the host function it calls, SQL and its tables, settings, files named in a list or a script | a registered name that is the same on both sides |
 
 A registered name is defined in one part of a project and looked up in another, like a function that a program exposes
-to its scripts. Forma keeps connections made by name separate from calls that the compiler has resolved.
+to its scripts. Forma keeps connections made by name separate from calls that the compiler has resolved. To get them, list
+the `names` reader in the project's file, as [readers/names/README.md](readers/names/README.md) explains; it is the one reader
+that Forma doesn't set up by itself.
 
 If Forma doesn't know something, it says so on a line of its own:
 
@@ -238,9 +239,10 @@ language rules out: in C++, `ship.fare()` can't call a function outside a class.
 its last line says for how many functions the callers are missing.
 
 No answer waits for a reader. When files have changed, Forma re-reads them in the background and answers from what it knew
-before. A changed file is searched by name until then, and the hits always come from the files as they are now. The same happens after every answer and, for the folder
-an agent works in, at the start of its session, so there is rarely much left to re-read. Halfway through a change, when much of the code
-doesn't compile, it falls back on what it learned the last time it did. That way, `check_change` still lists the callers
+before; until it has finished, it searches the changed files by name. The hits themselves always come from the files as they
+are now. Forma also re-reads changed files after every answer and, in the folder an agent works in, at the start of the
+session, so there is rarely much left to do. Halfway through a change, when much of the code doesn't compile, it falls back
+on what it learned the last time it did. That way, `check_change` still lists the callers
 of `price` after you add a parameter, delete the function or remove the whole file. Such results are marked `as it was`,
 meaning either before the change or when the code was last read. Code that has never compiled since Forma first read it
 has no earlier version to fall back on.

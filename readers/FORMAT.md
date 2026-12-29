@@ -76,9 +76,10 @@ no file defines.
 ## When something has changed
 
 A unit is out of date if the hash of a file in its H lines has changed, if its command line has changed, or if it was
-read by a different version of the reader. The version covers the reader's program, the files next to it that share its
-name up to the dot, and its arguments. An outdated unit is re-read as a whole, and its new lines replace all of its old
-ones. A new source file belongs to the unit whose folder it is in.
+read by a different version of the reader or with different arguments. The version is the one that the build stamped on the
+reader from `readers/versions` (see [README.md](README.md#when-to-read-again)). A program without a stamp that fits it goes
+by the contents of its own file and of the files next to it that share its name up to the dot. An outdated unit is re-read
+as a whole, and its new lines replace all of its old ones. A new source file belongs to the unit whose folder it is in.
 
 Only a unit with errors also keeps the lines from its last complete reading, until it can be read completely again. A
 reader must therefore end a unit with `errors` whenever something it depends on is broken, even if that is in another

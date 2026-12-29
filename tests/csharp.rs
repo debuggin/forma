@@ -228,13 +228,27 @@ fn another_tree_is_read_with_the_files_it_has() {
     let whole = changed.iter().filter(|line| line[0] == "Z" && line[2] == "whole").count();
     assert_eq!(whole, 2, "what the build has made is still found: {changed:?}");
 
+    // A project further in that has no command line, since it was never restored, is no unit. The one around it leaves its
+    // files out, and tells that nobody compiles them.
+    let app = std::fs::read_to_string(other.join("app/app.csproj")).unwrap();
+    let leaves_out = "<ItemGroup><Compile Remove=\"inner/**\" /></ItemGroup></Project>";
+    std::fs::write(other.join("app/app.csproj"), app.replace("</Project>", leaves_out)).unwrap();
+    std::fs::create_dir(other.join("app/inner")).unwrap();
+    std::fs::write(other.join("app/inner/inner.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />\n").unwrap();
+    std::fs::write(other.join("app/inner/Far.cs"), "class Far { }\n").unwrap();
+    let with_inner = read(&cases, &other);
+    let of_inner: Vec<_> = with_inner.iter().filter(|line| line[1].starts_with("app/inner/")).collect();
+    assert_eq!(of_inner.len(), 2, "{of_inner:?}");
+    assert!(named(&with_inner, "H", "app/inner/Far.cs") && named(&with_inner, "S", "app/inner/Far.cs"));
+    std::fs::remove_dir_all(other.join("app/inner")).unwrap();
+    std::fs::write(other.join("app/app.csproj"), &app).unwrap();
+
     // Who writes a file is not kept from it, and does not keep the reader from it.
     let writes = std::fs::File::options().append(true).open(other.join("app/New.cs")).unwrap();
     assert_eq!(read(&cases, &other), changed, "while a source is open to be written");
     drop(writes);
 
     // One project that MSBuild cannot read does not keep the others from being read.
-    let app = std::fs::read_to_string(other.join("app/app.csproj")).unwrap();
     std::fs::write(other.join("app/app.csproj"), "<Project").unwrap();
     let (rest, said) = ask(&cases, &other);
     assert!(named(&rest, "Z", "lib/lib.csproj") && !named(&rest, "Z", "app/app.csproj"), "{said}");

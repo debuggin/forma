@@ -204,13 +204,15 @@ static class Commands
         }
     }
 
-    /// The C# files in a project's folder, but for those of a project of its own further in.
-    public static List<string> Beside(string root, string project)
+    /// The C# files in a project's folder, but for those of a project of its own further in. That can be asked to be one of
+    /// `units` as well.
+    public static List<string> Beside(string root, string project, ICollection<string>? units = null)
     {
+        bool Counts(string other) => units?.Contains(Path.GetRelativePath(root, other).Replace('\\', '/')) ?? true;
         var found = new List<string>();
         void Look(string folder, bool own)
         {
-            if (!own && Directory.EnumerateFiles(folder, "*.csproj").Any()) return;
+            if (!own && Directory.EnumerateFiles(folder, "*.csproj").Any(Counts)) return;
             found.AddRange(Directory.EnumerateFiles(folder, "*.cs").Select(f => Path.GetRelativePath(root, f).Replace('\\', '/')));
             foreach (var inner in Directory.EnumerateDirectories(folder).Where(d => Path.GetFileName(d) is not ("bin" or "obj" or ".git"))) Look(inner, false);
         }
@@ -564,9 +566,10 @@ sealed class Project
         foreach (var source in used.SelectMany(p => p._sources)) if (_tree.Ours(source) is { Length: > 0 } rel) Has(rel, source);
         // Without a hash: the project is to be read anew once the file is there.
         foreach (var gone in _gone.Select(_tree.Ours).Where(g => g.Length > 0)) lines.TryAdd($"H\t{gone}\t", true);
-        // A file in its folder that it does not compile.
+        // A file in its folder that it does not compile. Those of a project further in without a command line are among them:
+        // nobody else tells of them, and the server waits until every file has been looked at.
         var own = _sources.Select(_tree.Ours).ToHashSet();
-        foreach (var rel in Commands.Beside(_tree.Root, Unit).Where(f => !own.Contains(f)))
+        foreach (var rel in Commands.Beside(_tree.Root, Unit, all.Select(p => p.Unit).ToHashSet()).Where(f => !own.Contains(f)))
         {
             var path = Path.Combine(_tree.Root, rel);
             Has(rel, path);

@@ -3,7 +3,7 @@
 use crate::calls::{Connections, TREES, tied};
 use crate::facts::{Language, Written};
 use crate::find::{Counted, Counts, Finder, Found, Line, Place};
-use crate::holders::{Holder, at, known, language};
+use crate::holders::{Holder, at, is_in_type, known, language};
 use anyhow::{Result, bail};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
@@ -488,6 +488,7 @@ fn callers_of(files: &[Shown], since: Instant) -> (String, Callers, Connections)
                 last: holder.last,
                 name: holder.name.clone(),
                 is_function: holder.function,
+                is_in_type: is_in_type(&file.holders, holder),
             });
         }
     }

@@ -55,7 +55,14 @@ fn short(
     first: usize,
     last: usize,
 ) -> (Option<String>, Vec<Option<String>>) {
-    let one = Written { file: file.to_path_buf(), first, last, name: name.into(), is_function: true };
+    let one = Written {
+        file: file.to_path_buf(),
+        first,
+        last,
+        name: name.into(),
+        is_function: true,
+        is_in_type: false,
+    };
     facts.in_short(&facts.moment(vec![one], Instant::now()))
 }
 
@@ -170,12 +177,22 @@ fn a_name_that_cannot_be_meant_is_not_told() {
     let method = tree.asked("a.cpp", "Ship::fare", 2, 2);
     assert_eq!(
         method[0],
-        format!(
-            "{names} (has its own); called as a member at b.cpp:2 (has its own); named at b.cpp:5 (has its own)\n"
-        )
+        "called by nothing a compiler has read\nname also at, by the text alone: called as a member at b.cpp:2 (has its own); \
+         named at b.cpp:5 (has its own)\n",
+        "without an object it is called in its own type only"
     );
     let function = tree.asked("a.cpp", "fare", 4, 4);
     assert_eq!(function[0], format!("{names} (has its own); named at b.cpp:4,5 (has its own)\n"));
+}
+
+#[test]
+fn an_operator_is_not_looked_for_by_its_name() {
+    let mut tree = Tree::new();
+    let told = "F\tcpp|c:@S@Ship@F@operator==#\ta.cpp\t2\t2\td\tShip::operator==\tbool (int)\n";
+    let text = "struct Ship {\n    bool operator==(int) const { return true; }\n};\n";
+    tree.read("a.cpp", text, told, "whole");
+    tree.put("b.cpp", "bool x = ship == 1;\n");
+    assert_eq!(tree.asked("a.cpp", "Ship::operator==", 2, 2)[0], "called by nothing a compiler has read\n");
 }
 
 /// Then its callers are not known in any file, also in those that are read.

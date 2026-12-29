@@ -25,12 +25,15 @@ pub struct Use {
     pub how: How,
     /// What stands before it and `::`, or the type that the declaration is in.
     pub scope: Option<String>,
+    /// It stands in a type or in a function that is written with a scope before its name. Elsewhere C++ calls no method
+    /// without an object.
+    pub in_type: bool,
 }
 
 /// How the name is used in each of these places, that come in rising order. None in a comment or a text, and where the file
 /// gives the name to something of its own that is no function.
 pub fn uses(lang: Lang, text: &[u8], places: &[Range<usize>]) -> Vec<Option<Use>> {
-    let named = || Some(Use { how: How::Named, scope: None });
+    let named = || Some(Use { how: How::Named, scope: None, in_type: true });
     let (Some(grammar), mut parser) = (grammar(lang), Parser::new()) else {
         return places.iter().map(|_| named()).collect();
     };
@@ -42,6 +45,8 @@ pub fn uses(lang: Lang, text: &[u8], places: &[Range<usize>]) -> Vec<Option<Use>
     let root = tree.root_node();
     let holders = declared(lang, root, text);
     let mut found: Vec<Option<Use>> = Vec::with_capacity(places.len());
+    // The names of variables and the like, each with where it means that.
+    let mut shadows: Vec<(&[u8], Range<usize>)> = Vec::new();
     while let Some(place) = places.get(found.len()) {
         let around = around(root, place);
         let (leaf, _) = *around.last().expect("the root is there");
@@ -74,14 +79,71 @@ pub fn uses(lang: Lang, text: &[u8], places: &[Range<usize>]) -> Vec<Option<Use>
         let is_function = here.any(|one| one.function && (one.first..=one.last).contains(&line));
         let scope = scope(text, place);
         found.push(if is_prototype(&around) {
-            Some(Use { how: How::Declared, scope: scope.or_else(|| type_around(&around, text)) })
+            Some(Use {
+                how: How::Declared,
+                scope: scope.or_else(|| type_around(&around, text)),
+                in_type: true,
+            })
         } else if is_holder || is_declared(&around) {
-            is_function.then_some(Use { how: How::Own, scope })
+            if !is_function {
+                shadows.push((name, reach(&around)));
+            }
+            is_function.then_some(Use { how: How::Own, scope, in_type: true })
         } else {
-            Some(Use { how: used(&around, text, place), scope })
+            let in_type = stands_in_type(&around, text);
+            Some(Use { how: used(&around, text, place), scope, in_type })
         });
     }
+    for (place, one) in places.iter().zip(&mut found) {
+        let is_bare = |one: &Use| one.scope.is_none() && matches!(one.how, How::Named | How::Called);
+        let is_it = |(name, reach): &(&[u8], Range<usize>)| {
+            *name == &text[place.clone()] && reach.contains(&place.start)
+        };
+        if one.as_ref().is_some_and(is_bare) && shadows.iter().any(is_it) {
+            *one = None;
+        }
+    }
     found
+}
+
+/// How far a variable, a parameter or a field gives its name a meaning of its own: from there to the end of the block or
+/// function around it, and in a type everywhere.
+fn reach(around: &[(Node, Option<&str>)]) -> Range<usize> {
+    let (leaf, _) = around[around.len() - 1];
+    let holds = |kind: &str| {
+        !kind.ends_with("declarator")
+            && [
+                "block",
+                "body",
+                "compound",
+                "function",
+                "method",
+                "lambda",
+                "closure",
+                "for_",
+                "declaration_list",
+            ]
+            .iter()
+            .any(|one| kind.contains(one))
+    };
+    let outer = around.iter().rev().skip(1).find(|(node, _)| holds(node.kind()));
+    let (outer, _) = outer.unwrap_or(&around[0]);
+    let is_type = outer.kind().ends_with("declaration_list");
+    if is_type { outer.byte_range() } else { leaf.start_byte()..outer.end_byte() }
+}
+
+/// Whether a place in C++ is in a type, or in a function written outside of its type.
+fn stands_in_type(around: &[(Node, Option<&str>)], text: &[u8]) -> bool {
+    around.iter().any(|(node, _)| match node.kind() {
+        // What the parser has not understood can be anything.
+        "class_specifier" | "struct_specifier" | "union_specifier" | "ERROR" => true,
+        "function_definition" => node.child_by_field_name("declarator").is_some_and(|head| {
+            let to = head.child_by_field_name("parameters").map_or(head.end_byte(), |node| node.start_byte());
+            text[head.start_byte()..to].windows(2).any(|sign| sign == b"::")
+        }),
+        "preproc_arg" => true,
+        _ => false,
+    })
 }
 
 /// The nodes a place stands in, each with its field in the one before, from the root down to the innermost.
@@ -225,6 +287,16 @@ mod tests {
                 vec![Some(Called), Some(CalledOf), Some(Of)],
             ),
             ("a.cpp", "int x() { return harbour::fare<int>(1); }\n", one(Called)),
+            (
+                "a.cpp",
+                "void x(int fare) { fare(1); }\nvoid y() { { auto fare = 1; go(fare); } go(fare); }\n",
+                vec![None, None, None, None, Some(Named)],
+            ),
+            (
+                "a.cpp",
+                "struct S { void x() { go(fare); } int fare; };\nint y = S::fare + fare;\n",
+                vec![None, None, Some(Named), Some(Named)],
+            ),
             ("a.cpp", "bool x() { return fare < 3 && (y > 2); }\n", one(Named)),
             ("a.cpp", "auto x = &fare; // fare\nconst char* y = \"fare\";\n", vec![Some(Named), None, None]),
             ("a.cpp", "#include \"fare.h\"\n#define PAY fare(1)\n", vec![None, Some(Called)]),

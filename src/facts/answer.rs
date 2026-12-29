@@ -497,7 +497,8 @@ impl Graph {
                     (false, false) => "called by nothing for certain",
                     (true, _) => "called by nothing a compiler has read",
                 };
-                out += if has_unread && places.is_empty() { NOWHERE_ELSE } else { "\n" };
+                let is_operator = self.sought(function, text).is_some_and(|sought| sought.is_operator());
+                out += if has_unread && places.is_empty() && !is_operator { NOWHERE_ELSE } else { "\n" };
             }
         }
         out += &more;
@@ -792,9 +793,12 @@ pub(super) fn sort(language: Option<Language>, name: &str, is_text: bool) -> (So
     (sort, scope)
 }
 
+/// Lines by their file, tests last; with it, whether the file has a function of the name itself.
+type Files<'a> = BTreeMap<(bool, &'a str, bool), BTreeSet<u32>>;
+
 /// Where a name stands that may be meant or not.
 pub(super) fn by_text(places: &[Stands]) -> String {
-    let mut hows: BTreeMap<How, BTreeMap<(bool, &str, bool), BTreeSet<u32>>> = BTreeMap::new();
+    let mut hows: BTreeMap<How, Files> = BTreeMap::new();
     for Stands { place, has_own } in places {
         let files = hows.entry(place.used.how).or_default();
         let file = (is_test(&place.file), place.file.as_str(), *has_own);

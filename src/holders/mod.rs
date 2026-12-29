@@ -185,6 +185,14 @@ pub fn language(path: &Path) -> Option<Lang> {
     (kinds(lang).is_some() || matches!(known, SupportLang::Json | SupportLang::Yaml)).then_some(lang)
 }
 
+/// Whether the file has the type that stands before the name of one of its functions.
+pub fn is_in_type(all: &[Holder], one: &Holder) -> bool {
+    let Some((scope, _)) = one.name.rsplit_once("::") else { return false };
+    let is_it =
+        |of: &str| of.strip_suffix(scope).is_some_and(|before| before.is_empty() || before.ends_with(':'));
+    all.iter().any(|of| of.code && !of.function && is_it(&of.name))
+}
+
 /// Whether functions can be written in it.
 pub fn has_functions(lang: Lang) -> bool {
     lang == Lang::Batch || kinds(lang).is_some_and(|kinds| !kinds.functions.is_empty())

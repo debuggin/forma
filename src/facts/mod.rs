@@ -109,6 +109,8 @@ pub struct Written {
     pub last: usize,
     pub name: String,
     pub is_function: bool,
+    /// Its file says that the scope of its name is a type.
+    pub is_in_type: bool,
 }
 
 impl Written {
@@ -123,6 +125,7 @@ impl Written {
             true => answer::sort(language, &self.name, true),
             false => (Sort::Type, None),
         };
+        let sort = if sort == Sort::Other && self.is_in_type { Sort::Method } else { sort };
         let own = (path, self.first as u32, self.last as u32);
         Sought { code, name: answer::word(language, &self.name), sort, scope, own }
     }
@@ -149,12 +152,19 @@ enum Found {
 
 /// What is written in these lines of a file, by its own text.
 pub fn written(file: &Path, first: usize, last: usize) -> Written {
-    let mut found =
-        Written { file: file.to_path_buf(), first, last, name: String::new(), is_function: false };
+    let mut found = Written {
+        file: file.to_path_buf(),
+        first,
+        last,
+        name: String::new(),
+        is_function: false,
+        is_in_type: false,
+    };
     if let (Some(language), Ok(text)) = (holders::language(file), std::fs::read(file)) {
         let all = holders::known(language, &text);
         if let Some(one) = all.iter().find(|one| one.first == first && one.last == last && one.code) {
             (found.name, found.is_function) = (one.name.clone(), one.function);
+            found.is_in_type = holders::is_in_type(&all, one);
         }
     }
     found
@@ -177,7 +187,11 @@ pub fn by_name(root: &Path, asked: &[Written]) -> Vec<String> {
     let now = Now::of_unread(&root, &names);
     let line = |(one, stands): (&Written, &Option<(Code, String)>)| {
         let Some((code, path)) = stands else { return String::new() };
-        answer::untold("", &now.places(one.sought(*code, path), &HashSet::new()))
+        let sought = one.sought(*code, path);
+        if sought.is_operator() {
+            return String::new();
+        }
+        answer::untold("", &now.places(sought, &HashSet::new()))
     };
     asked.iter().zip(&stand).map(line).collect()
 }
@@ -426,8 +440,11 @@ impl Facts {
         {
             sought.sort = Sort::Method;
         }
-        let places = moment.now.places(sought, &HashSet::new());
-        Some(answer::untold(why.unwrap_or("no compiler has told who calls it"), &places))
+        let why = why.unwrap_or("no compiler has told who calls it");
+        if sought.is_operator() {
+            return Some(format!("{why}\n"));
+        }
+        Some(answer::untold(why, &moment.now.places(sought, &HashSet::new())))
     }
 
     /// Whether there is a reader for a language. Without any the facts are taken as they are.

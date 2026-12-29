@@ -135,6 +135,12 @@ pub(super) struct Sought<'a> {
 }
 
 impl Sought<'_> {
+    /// Where it is used its name does not stand.
+    pub fn is_operator(&self) -> bool {
+        let sign = self.name.strip_prefix("operator");
+        sign.is_some_and(|sign| !sign.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+    }
+
     /// Whether a name that is used so can be this one, by the rules of its language.
     fn can_be(&self, used: &Use) -> bool {
         use Language::{Cpp, Go, Python, Rust, TypeScript};
@@ -151,6 +157,10 @@ impl Sought<'_> {
                 Sort::Other => true,
             };
         }
+        // An operator is used by its sign alone.
+        if self.is_operator() {
+            return false;
+        }
         let is_member = matches!(used.how, How::CalledOf | How::Of);
         match (self.code, self.sort) {
             (Code::Read(Cpp), _) if used.scope.as_deref() == Some("std") => false,
@@ -159,7 +169,9 @@ impl Sought<'_> {
             // A function or a method, and neither is one without a call.
             (Code::Read(Cpp), Sort::Other) if self.scope.is_some() => used.how != How::Of,
             // In its own type it is called without anything before it. What is not called needs the type.
-            (Code::Read(Cpp), Sort::Method) => matches!(used.how, How::Called | How::CalledOf) || is_scoped,
+            (Code::Read(Cpp), Sort::Method) => {
+                is_scoped || used.how == How::CalledOf || used.how == How::Called && used.in_type
+            }
             (Code::Read(Rust), Sort::Method) => used.how == How::CalledOf || is_scoped,
             (Code::Read(Go | Python | TypeScript), Sort::Method) => is_member,
             _ => true,
@@ -380,7 +392,9 @@ fn places<'a>(
             };
             found
                 .iter()
-                .map(|(at, ..)| (!is_comment(at)).then_some(Use { how: How::Named, scope: None }))
+                .map(|(at, ..)| {
+                    (!is_comment(at)).then_some(Use { how: How::Named, scope: None, in_type: true })
+                })
                 .collect()
         }
     };

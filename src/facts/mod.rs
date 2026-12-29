@@ -19,7 +19,7 @@ pub mod store;
 mod trees;
 mod words;
 
-pub use answer::Lines;
+pub use answer::{Lines, NAMES};
 pub use diff::Both;
 pub use graph::Graph;
 pub use language::{LANGUAGES, Language, Reader};

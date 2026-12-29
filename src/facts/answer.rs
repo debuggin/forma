@@ -793,6 +793,9 @@ pub(super) fn sort(language: Option<Language>, name: &str, is_text: bool) -> (So
     (sort, scope)
 }
 
+/// Begins the line with the places of a name.
+pub const NAMES: &str = "name also at, by the text alone: ";
+
 /// Lines by their file, tests last; with it, whether the file has a function of the name itself.
 type Files<'a> = BTreeMap<(bool, &'a str, bool), BTreeSet<u32>>;
 
@@ -817,7 +820,7 @@ pub(super) fn by_text(places: &[Stands]) -> String {
         });
         format!("{how} at {}", files.collect::<Vec<_>>().join(", "))
     });
-    format!("name also at, by the text alone: {}", hows.collect::<Vec<_>>().join("; "))
+    NAMES.to_string() + &hows.collect::<Vec<_>>().join("; ")
 }
 
 /// What is said of a function no compiler has told of: why, and where its name stands.

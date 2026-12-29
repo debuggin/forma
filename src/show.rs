@@ -1,7 +1,7 @@
 //! Give the places first. Spend the rest of the answer on whole definitions and their connections.
 
 use crate::calls::{Connections, TREES, tied};
-use crate::facts::{Language, Written};
+use crate::facts::{Language, NAMES, Written};
 use crate::find::{Counted, Counts, Finder, Found, Line, Place};
 use crate::holders::{Holder, at, is_in_type, known, language};
 use anyhow::{Result, bail};
@@ -136,10 +136,19 @@ struct Detail {
     file: usize,
     first: usize,
     last: usize,
-    brief: String,
+    /// Who calls it, and where its name stands in code that is not read.
+    brief: [String; 2],
     /// The brief says who calls a function.
     is_told: bool,
+    /// There was no room for all of it.
+    is_cut: bool,
     body: Option<String>,
+}
+
+impl Detail {
+    fn len(&self) -> usize {
+        self.brief.iter().map(String::len).sum()
+    }
 }
 
 #[derive(Default)]
@@ -249,7 +258,7 @@ impl Answer {
                 }
                 let group = &lines[first..next];
                 let mut body = None;
-                let mut brief = String::new();
+                let mut brief = [String::new(), String::new()];
                 let mut is_told = false;
                 let mut hint = String::new();
                 if let Some(h) = holder {
@@ -267,7 +276,8 @@ impl Answer {
                     let summary = callers.get(&(index, h.first, h.last));
                     is_told = summary.is_some();
                     if let Some(summary) = summary {
-                        brief += summary;
+                        let at = summary.find(NAMES).unwrap_or(summary.len());
+                        brief = [summary[..at].to_string(), summary[at..].to_string()];
                     }
                     let complete = group
                         .iter()
@@ -281,7 +291,7 @@ impl Answer {
                             h.last,
                             slashes(&file.file).replace('\'', "'\\''")
                         );
-                        brief += &hint;
+                        brief[0] += &hint;
                     }
                     outside = true;
                 } else {
@@ -317,6 +327,7 @@ impl Answer {
                         last: h.last,
                         brief,
                         is_told,
+                        is_cut: false,
                         body,
                     });
                 }
@@ -382,11 +393,11 @@ impl Answer {
 pub(crate) fn render(mut answers: Vec<Answer>, since: Instant) -> String {
     let without = |count: usize| {
         format!(
-            "Not shown, for the answer is full: who calls {count} of the functions. Ask for fewer files or lines.\n"
+            "Not shown, for the answer is full: who calls {count} of the functions, or where else their names stand. Ask for fewer files or lines.\n"
         )
     };
     // Silence would say that nobody calls them. The room for the note is needed only when not all fits.
-    let briefs = |answer: &Answer| answer.details.iter().map(|detail| detail.brief.len()).sum::<usize>();
+    let briefs = |answer: &Answer| answer.details.iter().map(Detail::len).sum::<usize>();
     let all: usize = answers.iter().map(|answer| answer.len() + briefs(answer)).sum();
     let told = answers.iter().flat_map(|answer| &answer.details).filter(|detail| detail.is_told).count();
     let mut room = if all > LONGEST && told > 0 { LONGEST - without(told).len() } else { LONGEST };
@@ -401,14 +412,20 @@ pub(crate) fn render(mut answers: Vec<Answer>, since: Instant) -> String {
     for answer in &mut answers {
         answer.details.retain(|d| d.range.end <= answer.text.len());
     }
-    // The short ones first, so that as many as possible are there.
-    let mut briefs: Vec<_> = answers.iter_mut().flat_map(|answer| &mut answer.details).collect();
-    briefs.sort_by_key(|detail| detail.brief.len());
-    for detail in briefs {
-        if detail.brief.len() <= room {
-            room -= detail.brief.len();
-        } else {
-            detail.brief.clear();
+    // Who calls each function goes before where names stand, and the short before the long,
+    // so that as many as possible are there.
+    let mut details: Vec<_> = answers.iter_mut().flat_map(|answer| &mut answer.details).collect();
+    for part in 0..2 {
+        details.sort_by_key(|detail| detail.brief[part].len());
+        for detail in &mut details {
+            let len = detail.brief[part].len();
+            if len <= room {
+                room -= len;
+            } else {
+                // Names alone would look like all there is.
+                detail.brief[part..].iter_mut().for_each(String::clear);
+                detail.is_cut = detail.is_told;
+            }
         }
     }
     let mut out = String::new();
@@ -419,7 +436,7 @@ pub(crate) fn render(mut answers: Vec<Answer>, since: Instant) -> String {
         for detail in answer.details {
             out += &answer.text[last..detail.range.start];
             last = detail.range.start;
-            let available = room + detail.range.len() + detail.brief.len();
+            let available = room + detail.range.len() + detail.len();
             if let Some(body) = detail.body.filter(|body| body.len() <= available) {
                 let file = &answer.files[detail.file].path;
                 let facts = answer.connections.calls(file, detail.first, detail.last, since);
@@ -432,8 +449,8 @@ pub(crate) fn render(mut answers: Vec<Answer>, since: Instant) -> String {
                     continue;
                 }
             }
-            untold += usize::from(detail.is_told && detail.brief.is_empty());
-            out += &detail.brief;
+            untold += usize::from(detail.is_cut);
+            out += &detail.brief.concat();
         }
         out += &answer.text[last..];
         out += &answer.end;
@@ -556,32 +573,31 @@ mod tests {
 
     #[test]
     fn callers_that_do_not_fit_are_counted() {
-        let detail = |at: usize, brief: usize| Detail {
+        let detail = |at: usize, (brief, names): (usize, usize)| Detail {
             range: at..at + 5,
             file: 0,
             first: 1,
             last: 1,
-            brief: "x".repeat(brief) + "\n",
+            brief: ["x".repeat(brief) + "\n", "n".repeat(names) + "\n"],
             is_told: true,
+            is_cut: false,
             body: None,
         };
-        let answer = |briefs: [usize; 3]| {
+        let answer = |briefs: [(usize, usize); 3]| {
             let details = (0..3).map(|at| detail(at * 5, briefs[at])).collect();
             let answer = Answer { text: "1:ab\n2:cd\n3:ef\n".into(), details, ..Answer::default() };
             answer.render(Instant::now())
         };
-        let all = answer([5, 10, 15]);
-        assert!(all.len() == 15 + 33 && !all.contains("Not shown"), "{all}");
-        // The long ones make room for the short one, wherever it stands.
-        let some = answer([LONGEST, 20_000, 10]);
-        assert!(some.len() <= LONGEST && some.contains("2:cd\n") && some.contains("xxxxxxxxxx\n3:ef\n"));
-        assert!(
-            some.ends_with(
-                "Not shown, for the answer is full: who calls 1 of the functions. Ask for fewer files or lines.\n"
-            ),
-            "{}",
-            &some[some.len() - 200..]
-        );
+        let all = answer([(5, 1), (10, 2), (15, 3)]);
+        assert!(all.len() == 15 + 33 + 9 && !all.contains("Not shown"), "{all}");
+        // The long ones make room for the short one, wherever it stands, and names for callers.
+        let some = answer([(LONGEST, 10), (20_000, LONGEST - 20_000), (10, 10)]);
+        assert!(some.len() <= LONGEST);
+        assert!(some.contains(&("x".repeat(20_000) + "\n2:cd\n")), "names took the room of callers");
+        assert!(some.contains("xxxxxxxxxx\nnnnnnnnnnn\n3:ef\n"));
+        let end = "Not shown, for the answer is full: who calls 2 of the functions, or where else their names stand. \
+                   Ask for fewer files or lines.\n";
+        assert!(some.ends_with(end), "{}", &some[some.len() - 200..]);
     }
 
     #[test]

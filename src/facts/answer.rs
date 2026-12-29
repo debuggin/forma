@@ -192,6 +192,12 @@ impl Graph {
         word(self.language(it.file), &it.name)
     }
 
+    /// Whether a compiler has told of a type of this name.
+    pub(super) fn has_type(&self, language: Option<Language>, name: &str) -> bool {
+        let is_it = |id: &u32| self.things[id].is_type && self.word_of_thing(*id) == name;
+        self.things_in.iter().any(|(file, all)| self.language(*file) == language && all.iter().any(is_it))
+    }
+
     /// Whose name is to be sought for a function. `text` is what its own text calls it, with the type it stands in.
     pub(super) fn sought<'a>(&'a self, function: u32, text: Option<&'a str>) -> Option<Sought<'a>> {
         let it = &self.functions[function as usize];

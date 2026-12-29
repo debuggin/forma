@@ -420,7 +420,13 @@ impl Facts {
             self.reads(language) && moment.behind.of(&BTreeSet::from([language])).is_empty()
         });
         let why = is_read.then(|| moment.graph.why_unknown(&one.file, one.first, one.last)).flatten();
-        let places = moment.now.places(one.sought(code, &path), &HashSet::new());
+        let mut sought = one.sought(code, &path);
+        if sought.sort == Sort::Other
+            && sought.scope.is_some_and(|scope| moment.graph.has_type(language, scope))
+        {
+            sought.sort = Sort::Method;
+        }
+        let places = moment.now.places(sought, &HashSet::new());
         Some(answer::untold(why.unwrap_or("no compiler has told who calls it"), &places))
     }
 

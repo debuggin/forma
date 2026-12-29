@@ -147,6 +147,8 @@ impl Sought<'_> {
             (Code::Read(Cpp), _) if used.scope.as_deref() == Some("std") => false,
             (Code::Read(Cpp | Rust), Sort::Function) => !is_member,
             (Code::Read(Cpp), Sort::Type) => !is_member,
+            // A function or a method, and neither is one without a call.
+            (Code::Read(Cpp), Sort::Other) if self.scope.is_some() => used.how != How::Of,
             // In its own type it is called without anything before it. What is not called needs the type.
             (Code::Read(Cpp), Sort::Method) => matches!(used.how, How::Called | How::CalledOf) || is_scoped,
             (Code::Read(Rust), Sort::Method) => used.how == How::CalledOf || is_scoped,
@@ -173,7 +175,8 @@ impl Now {
         let mut now = Self::default();
         let mut texts = Vec::new();
         if codes.keys().any(|code| matches!(code, Code::Read(_))) {
-            for file in seen.files() {
+            // What git ignores is code of others, or made by a build and told of by its compiler.
+            for file in seen.names() {
                 let path = Path::new(file);
                 let is_script = Language::is_script(path) && codes.contains_key(&PYTHON);
                 let code = Code::of(path);

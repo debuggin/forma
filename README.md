@@ -218,8 +218,11 @@ If Forma doesn't know something, it says so on a line of its own:
 
 | The line begins | Meaning |
 |---|---|
+| `called by nothing` | Every file was read and nobody calls it. If some code wasn't read, the line goes on `a compiler has read` |
+| `name also at, by the text alone` | The name appears here in code that no compiler has read in its current state: files that aren't part of any build, files with errors, files that changed a moment ago, lines the build leaves out, or a language without a reader. It could be this function or another one with the same name |
+| `stored, passed or exported, not called` | This code uses the function as a value, so the call may happen elsewhere |
 | `not settled` | This code might refer to the function or type, but no compiler can tell |
-| `not seen` | This code is not indexed, most often because it is not part of any build, or it is in lines that this build leaves out |
+| `not seen` | These lines of the function are left out of this build, or no compiler has read a file you changed |
 | `callers and callees can't be indexed` | No build compiles this file, or the build leaves these lines out |
 | `indexing has not completed` | Forma still has to read this many source files; what follows is what it knew before. A changed file is named only if it can change this answer: it is shown, or it contains the name you asked about |
 | `indexing callers has not completed` | Forma is still loading what it knows about this worktree. The same is said of callees and of uses by name |
@@ -230,8 +233,12 @@ If Forma doesn't know something, it says so on a line of its own:
 If some of the code hasn't been read in its current state, that warning comes first, and what Forma does know follows
 after the words `without that,`.
 
+The names are found by syntax, not by a plain text search. Comments and strings don't count, and neither do places the
+language rules out: in C++, `ship.fare()` can't call a function outside a class. If not everything fits into the reply,
+its last line says for how many functions the callers are missing.
+
 No answer waits for a reader. When files have changed, Forma re-reads them in the background and answers from what it knew
-before, though the hits always come from the files as they are now. The same happens after every answer and, for the folder
+before. A changed file is searched by name until then, and the hits always come from the files as they are now. The same happens after every answer and, for the folder
 an agent works in, at the start of its session, so there is rarely much left to re-read. Halfway through a change, when much of the code
 doesn't compile, it falls back on what it learned the last time it did. That way, `check_change` still lists the callers
 of `price` after you add a parameter, delete the function or remove the whole file. Such results are marked `as it was`,

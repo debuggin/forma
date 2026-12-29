@@ -105,6 +105,12 @@ pub(super) struct Place {
     pub used: Use,
 }
 
+/// A place of a name that may be meant, and whether its file has another function of this name.
+pub(super) struct Stands<'a> {
+    pub place: &'a Place,
+    pub has_own: bool,
+}
+
 /// What an answer is about, as far as it says how its name can be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Sort {
@@ -133,6 +139,9 @@ impl Sought<'_> {
     fn can_be(&self, used: &Use) -> bool {
         use Language::{Cpp, Go, Python, Rust, TypeScript};
         let is_scoped = used.scope.is_some();
+        if used.how == How::Own {
+            return false;
+        }
         if used.how == How::Declared {
             // Without a type around it and without a scope it can still be in a namespace.
             return match self.sort {
@@ -262,14 +271,17 @@ impl Now {
 
     /// Where the name stands and can be the one that is sought, but for its own lines, and those a compiler has told of. Of
     /// two uses on one line the more telling one.
-    pub(super) fn places(&self, sought: Sought, told: &HashSet<(&str, u32)>) -> Vec<&Place> {
+    pub(super) fn places(&self, sought: Sought, told: &HashSet<(&str, u32)>) -> Vec<Stands<'_>> {
         let (home, first, last) = sought.own;
         let all = self.places.get(&(sought.code, sought.code.same(sought.name))).into_iter().flatten();
-        let mut found: Vec<&Place> = all
-            .filter(|one| !(one.file == home && (first..=last).contains(&one.line)))
+        let all = all.filter(|one| !(one.file == home && (first..=last).contains(&one.line)));
+        let own = all.clone().filter(|one| one.used.how == How::Own);
+        let own: HashSet<&str> = own.map(|one| one.file.as_str()).collect();
+        let mut found: Vec<Stands> = all
             .filter(|one| !told.contains(&(one.file.as_str(), one.line)) && sought.can_be(&one.used))
+            .map(|place| Stands { place, has_own: own.contains(place.file.as_str()) })
             .collect();
-        found.dedup_by(|a, b| a.file == b.file && a.line == b.line);
+        found.dedup_by(|a, b| a.place.file == b.place.file && a.place.line == b.place.line);
         found
     }
 }

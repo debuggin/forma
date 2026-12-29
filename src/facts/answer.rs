@@ -3,7 +3,7 @@
 use super::graph::{Edge, Function, Graph, Kind, Lines as Rows, NONE, Open, Use, Way};
 use super::language::Language;
 use super::states::Told;
-use super::words::{Code, Now, Place as Word, Sort, Sought};
+use super::words::{Code, Now, Sort, Sought, Stands};
 use crate::holders::How;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -793,26 +793,31 @@ pub(super) fn sort(language: Option<Language>, name: &str, is_text: bool) -> (So
 }
 
 /// Where a name stands that may be meant or not.
-pub(super) fn by_text(places: &[&Word]) -> String {
-    let mut hows: BTreeMap<How, Vec<(&str, u32)>> = BTreeMap::new();
-    for place in places {
-        hows.entry(place.used.how).or_default().push((&place.file, place.line));
+pub(super) fn by_text(places: &[Stands]) -> String {
+    let mut hows: BTreeMap<How, BTreeMap<(bool, &str, bool), BTreeSet<u32>>> = BTreeMap::new();
+    for Stands { place, has_own } in places {
+        let files = hows.entry(place.used.how).or_default();
+        let file = (is_test(&place.file), place.file.as_str(), *has_own);
+        files.entry(file).or_default().insert(place.line);
     }
-    let hows = hows.iter().map(|(how, places)| {
+    let hows = hows.iter().map(|(how, files)| {
         let how = match how {
             How::Called => "called",
             How::CalledOf => "called as a member",
             How::Of => "a member",
             How::Declared => "declared",
-            How::Named => "named",
+            How::Named | How::Own => "named",
         };
-        format!("{how} at {}", all_places(places))
+        let files = files.iter().map(|((_, file, has_own), lines)| {
+            format!("{file}:{}{}", self::places(lines), if *has_own { " (has its own)" } else { "" })
+        });
+        format!("{how} at {}", files.collect::<Vec<_>>().join(", "))
     });
     format!("name also at, by the text alone: {}", hows.collect::<Vec<_>>().join("; "))
 }
 
 /// What is said of a function no compiler has told of: why, and where its name stands.
-pub(super) fn untold(why: &str, places: &[&Word]) -> String {
+pub(super) fn untold(why: &str, places: &[Stands]) -> String {
     match (why, places) {
         ("", []) => "its name stands nowhere else in code\n".to_string(),
         ("", _) => by_text(places) + "\n",

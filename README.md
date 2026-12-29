@@ -219,7 +219,7 @@ If Forma doesn't know something, it says so on a line of its own:
 | The line begins | Meaning |
 |---|---|
 | `called by nothing` | Every file was read and nobody calls it. If some code wasn't read, the line goes on `a compiler has read` |
-| `name also at, by the text alone` | The name appears here in code that no compiler has read in its current state: files that aren't part of any build, files with errors, files that changed a moment ago, lines the build leaves out, or a language without a reader. It could be this function or another one with the same name |
+| `name also at, by the text alone` | The name appears here in code that no compiler has read in its current state: files that aren't part of any build, files with errors, files that changed a moment ago, lines the build leaves out, or a language without a reader. It could be this function or another one with the same name. `has its own` marks a file with a function of that name in it |
 | `stored, passed or exported, not called` | This code uses the function as a value, so the call may happen elsewhere |
 | `not settled` | This code might refer to the function or type, but no compiler can tell |
 | `not seen` | These lines of the function are left out of this build, or no compiler has read a file you changed |

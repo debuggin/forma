@@ -329,7 +329,9 @@ impl Graph {
         for sought in self.sought_in(changed) {
             let mut places = now.places(sought, told);
             places.retain(|one| {
-                !changes.get(&one.file).is_some_and(|change| change.new.contains(&(one.line as usize)))
+                !changes
+                    .get(&one.place.file)
+                    .is_some_and(|change| change.new.contains(&(one.place.line as usize)))
             });
             let name = sought.name;
             if !places.is_empty() {

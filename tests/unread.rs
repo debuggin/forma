@@ -168,9 +168,14 @@ fn a_name_that_cannot_be_meant_is_not_told() {
     tree.put("b.cpp", other);
     let names = "called by nothing a compiler has read\nname also at, by the text alone: called at b.cpp:1";
     let method = tree.asked("a.cpp", "Ship::fare", 2, 2);
-    assert_eq!(method[0], format!("{names}; called as a member at b.cpp:2; named at b.cpp:5\n"));
+    assert_eq!(
+        method[0],
+        format!(
+            "{names} (has its own); called as a member at b.cpp:2 (has its own); named at b.cpp:5 (has its own)\n"
+        )
+    );
     let function = tree.asked("a.cpp", "fare", 4, 4);
-    assert_eq!(function[0], format!("{names}; named at b.cpp:4,5\n"));
+    assert_eq!(function[0], format!("{names} (has its own); named at b.cpp:4,5 (has its own)\n"));
 }
 
 /// Then its callers are not known in any file, also in those that are read.

@@ -15,6 +15,8 @@ pub enum How {
     /// Only said to be there, and written elsewhere.
     Declared,
     Named,
+    /// The file has a function of this name itself.
+    Own,
 }
 
 /// A name in a place.
@@ -26,7 +28,7 @@ pub struct Use {
 }
 
 /// How the name is used in each of these places, that come in rising order. None in a comment or a text, and where the file
-/// gives the name to something of its own.
+/// gives the name to something of its own that is no function.
 pub fn uses(lang: Lang, text: &[u8], places: &[Range<usize>]) -> Vec<Option<Use>> {
     let named = || Some(Use { how: How::Named, scope: None });
     let (Some(grammar), mut parser) = (grammar(lang), Parser::new()) else {
@@ -64,16 +66,17 @@ pub fn uses(lang: Lang, text: &[u8], places: &[Range<usize>]) -> Vec<Option<Use>
         let line = leaf.start_position().row + 1;
         let name = &text[place.clone()];
         let is_first = found.is_empty() || places[found.len() - 1].end <= begin_of_line(text, place.start);
-        let is_holder = is_first
-            && holders.iter().any(|one| {
-                let before = one.name.as_bytes().strip_suffix(name);
-                one.first == line && before.is_some_and(|before| !before.last().is_some_and(is_part))
-            });
+        let mut here = holders.iter().filter(|one| {
+            let before = one.name.as_bytes().strip_suffix(name);
+            before.is_some_and(|before| !before.last().is_some_and(is_part))
+        });
+        let is_holder = is_first && here.clone().any(|one| one.first == line);
+        let is_function = here.any(|one| one.function && (one.first..=one.last).contains(&line));
         let scope = scope(text, place);
         found.push(if is_prototype(&around) {
             Some(Use { how: How::Declared, scope: scope.or_else(|| type_around(&around, text)) })
         } else if is_holder || is_declared(&around) {
-            None
+            is_function.then_some(Use { how: How::Own, scope })
         } else {
             Some(Use { how: used(&around, text, place), scope })
         });
@@ -210,12 +213,12 @@ mod tests {
     #[test]
     fn a_call_a_member_and_a_declaration_are_told_apart() {
         use How::{Called, CalledOf, Declared, Named, Of};
-        let own = None;
+        let own = Some(How::Own);
         let one = |how| vec![Some(how)];
         for (file, text, how) in [
             ("a.cpp", "int fare(int);\n", one(Declared)),
             ("a.cpp", "int Ship::fare(int n) { return n; }\n", vec![own]),
-            ("a.cpp", "struct S { int fare; void go(int fare); };\n", vec![own, own]),
+            ("a.cpp", "struct S { int fare; void go(int fare); };\n", vec![None, None]),
             (
                 "a.cpp",
                 "int x() { return fare(1) + s.fare(2) + p->fare; }\n",

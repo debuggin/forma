@@ -81,8 +81,14 @@ The project has to be ready for a local build: C++ needs a `compile_commands.jso
 and C# restored projects. For TypeScript and JavaScript, Forma needs Node.js 18 or newer and brings its own copy of the
 TypeScript compiler. If a tool is missing, the build tells you how to install it or where to download it, and so do the
 session hook and any search in the language concerned. Once you have installed it, run `sh deploy/build.sh` and
-`sh deploy/run.sh` again. [deploy/README.md](deploy/README.md#settings) explains which folders Forma skips, how to leave a
-project out, and how to set one up ahead of time with `sh deploy/run.sh add ../harbour`.
+`sh deploy/run.sh` again. [deploy/README.md](deploy/README.md#settings) explains which folders Forma skips and
+how to set a project up ahead of time with `sh deploy/run.sh add ../harbour`.
+
+**Reading a project can run code from it.** To learn what the compiler knows, Forma starts `cargo check` for Rust, which runs
+the project's build scripts and procedural macros, and MSBuild for C# projects that have been restored, which runs the
+targets in their project files. This happens in the background, as soon as an agent starts a session in the repository or
+searches it. If you don't trust a repository, [leave it out](deploy/README.md#leaving-a-project-out) before an agent goes
+there. You can still search it, but without callers.
 
 You can add as many projects as you like, and each gets an index of its own. The path an agent searches decides which
 one answers, so an agent working in one project can look something up in another by naming its path, and otherwise never
@@ -170,7 +176,7 @@ number. It can still ignore it, but at least now it has to do it on purpose.
 |---|---|
 | `grep` | Searches all text files for a regular expression, with the same hits as `rg --engine auto` in ripgrep 16.0.0 |
 | `searches` | Searches and reads files together, including syntax searches with `ast-grep`. Give it the working folder in `path` and a list of shell-style `commands` |
-| `check_change` | Lists changed functions, types and fields that are still used by code the edit didn't touch. Works in every project recorded in `~/.forma/projects` |
+| `check_change` | Lists changed functions, types and fields that are still used by code the edit didn't touch. Works in every project recorded in `~/.forma/projects`, unless you have [left it out](deploy/README.md#leaving-a-project-out) |
 
 Agents get the full list of arguments from the server through MCP. Two things may surprise you: paths must be absolute,
 because the server can't know which folder an agent is working in, and `check_change` can compare with any commit, not
@@ -179,8 +185,9 @@ just the last one, if you pass it as `since`.
 Lines with a hit are printed as `number:text` and the code around them as `number-text`. A hit in code comes with the name
 and line range of the function or type it is in, while logs, JSON, settings and prose are shown as plain numbered lines. A
 reply has at most 30,000 bytes. The lines that were asked for come first, and Forma uses the remaining space for complete
-definitions. If only part of a function is shown, the reply includes a `sed` command for the rest: passed to `searches`, it
-returns the whole function with its callers and calls. Hits that don't fit are counted by file or folder.
+definitions. If only part of a function is shown, and there is room for it, the reply includes a `sed` command. Passed to
+`searches`, it reads the lines of that function, along with its callers and calls as far as they fit. Hits that don't fit are
+counted by file or folder.
 
 An agent can give `searches` several commands in one call, for example:
 

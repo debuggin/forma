@@ -31,7 +31,7 @@ has to be listed to run, because it needs a file of its own. These are the possi
 {
   "cpp": { "program": "/opt/forma/forma-cpp", "commands": "/home/me/harbour/build" },
   "go": { "program": "/opt/forma/forma-go", "environment": { "PATH": "/opt/go/bin:/usr/bin" } },
-  "csharp": { "program": "/opt/forma/forma-csharp", "commands": "/var/forma/csharp", "arguments": ["--others", "third_party"] },
+  "csharp": { "program": "/opt/forma/forma-csharp/forma-csharp", "commands": "/var/forma/csharp", "arguments": ["--others", "third_party"] },
   "rust": { "program": "/opt/forma/forma-rust", "arguments": ["--all-features"] },
   "lua": { "program": "/opt/forma/forma-lua", "arguments": ["scripts/lib,scripts:scripts/jobs"] },
   "python": { "program": "/opt/forma/forma-python", "arguments": ["--pyrefly", "/opt/forma/pyrefly"] },
@@ -46,9 +46,9 @@ has to be listed to run, because it needs a file of its own. These are the possi
 - `program` is required.
 - `commands` applies only to C++ and C#, which need it, and is the folder containing their `compile_commands.json`.
 - `arguments` are passed on to the reader; each reader's README describes the ones it accepts.
-- `environment` is added to the environment of the server.
+- `environment` is added to the environment of the server, and takes precedence over it.
 - `file` applies only to `names` and is the path of its names file within the working tree. If git ignores that file,
-  the copy in the tree named by `built` applies to all worktrees. A file that lies elsewhere is given by its absolute path.
+  a worktree without a copy of its own uses the one in the tree named by `built`. A file that lies elsewhere is given by its absolute path.
 
 Answers never wait for a reader. They use its last results and say what has changed since, while a new run proceeds in the
 background.

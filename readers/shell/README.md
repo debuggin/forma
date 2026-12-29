@@ -24,5 +24,4 @@ The reader never guesses what runs from a word that merely looks like a function
 settled, or not at all if the script doesn't run it. System commands are written as X lines (see
 [FORMAT.md](../FORMAT.md)). Scripts without a file extension and scripts embedded in other files are not read.
 
-`cargo test -p forma-shell` compares the facts about `cases` with the marks in those files. Bash, PowerShell and cmd
-also run the files.
+`cargo test -p forma-shell` compares the facts about `cases` with the marks in those files.

@@ -23,10 +23,11 @@ the reader needs `git`.
 
 ## The names file
 
-The reader has a single unit, a file in your project that says what the project's own interfaces are called. You name it under
-`file` when you list the reader in the project's file, as shown in [Setting them up](../README.md#setting-them-up). `{}` is
-enough if everything goes through widely used interfaces. If the file mentions a function that isn't defined anywhere,
-the reader reports it as `no function`.
+The reader has a single unit, a file in your project that says what the project's own interfaces are called. You name it
+under `file` when you list the reader in the project's file, as shown in [Setting them
+up](../README.md#setting-them-up). `{}` is enough if everything goes through widely used interfaces. The reader also
+checks some of the functions you name: those in `settings.readers`, `symbols`, `root_functions` and `runs`, and those
+under `with` in `calls`. If one of them isn't defined anywhere, it is reported as `no function`.
 
 ```json
 {

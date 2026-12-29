@@ -6,8 +6,9 @@ writes no output files.
 
 The compiler reads every `tsconfig.json` and `jsconfig.json`, along with the configurations they extend and the projects they
 refer to. Those projects don't have to be built; their sources are enough. If two configurations list the same file, it
-belongs to the one deeper in the folder tree. Files that no configuration lists are treated as one more project, with
-JavaScript, JSX and module resolution for bundlers turned on. Scripts without imports or exports share their global names, as
+belongs to the one with the longer path, which is usually the one deeper in the folder tree. Files that no configuration
+lists are treated as one more project, or as one for each TypeScript compiler if the tree contains several. JavaScript, JSX
+and module resolution for bundlers are turned on for them. Scripts without imports or exports share their global names, as
 they do in a browser, so a syntax error in one of them can affect the others.
 
 The reader follows names through imports and re-exports, and records overrides and explicit implementations. A call through an

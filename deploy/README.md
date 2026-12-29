@@ -61,10 +61,18 @@ compilation database, in the usual installation folders, on Windows also where V
 installed, and on macOS in both of Homebrew's folders and wherever `xcrun` says the SDK is. None of this has been tried on
 macOS.
 
-If there are several suitable versions, Forma takes the newest. To choose one yourself, set its location in `forma.env` or
-under `environment` for a reader in the project's file. Variables that are already set in your shell, such as `GOROOT`,
-`DOTNET_ROOT`, `CARGO`, `RUSTC` and `CMAKE_PREFIX_PATH`, come first; if one of them doesn't lead to a suitable tool, Forma
-says so and keeps looking. The same goes for `PYTHON`, which names the interpreter for the scripts.
+If there are several suitable versions, Forma takes the newest. To choose one yourself, set a variable such as `GOROOT`,
+`DOTNET_ROOT`, `CARGO`, `RUSTC` or `CMAKE_PREFIX_PATH`. If it is set in several places, the first of these counts:
+
+1. `environment` in the project's file, which applies only when that reader runs, not to the build
+2. `forma.env`
+3. the shell in which you call the script
+
+A variable from the shell that doesn't lead to a suitable tool is reported and then ignored. One that you have set in the
+first two places is binding: Forma reports the tool as missing instead of taking another.
+
+The scripts themselves run in the Python that `PYTHON` names in the shell. If that one is unsuitable or not set, they look for
+another.
 
 ## Settings
 
@@ -87,9 +95,7 @@ those it ignores. Some languages need preparation:
 The readers for Go and Rust find modules and workspaces by themselves.
 
 When a new language appears in the project, Forma notices it at the start of a session or when a search finds something in it,
-and uses the reader for it without changing the file. To leave a project out, add `"disabled": true` to its file and run
-`sh run.sh anew`. Don't delete the file, or the next session will set the project up again. To bring the project back, remove
-that line and restart the server. A project whose working tree no longer exists is ignored.
+and uses the reader for it without changing the file. A project whose working tree no longer exists is ignored.
 
 For custom arguments, additional folders or registered names, edit the project's file in `~/.forma/projects`, here
 `harbour.json`:
@@ -113,6 +119,19 @@ For custom arguments, additional folders or registered names, edit the project's
 | `disabled` | Set to `true` to leave this project out, including its other working trees |
 
 Paths must be absolute, on Windows in the form `C:/Users/me/harbour`; `~` is not expanded.
+
+### Leaving a project out
+
+Add `"disabled": true` to the project's file and run `sh run.sh anew`. Don't delete the file, or the next session will set the
+project up again. Forma then runs no reader for the project or any of its worktrees. Searches still work there, but don't show
+any callers, and `check_change` refuses to answer. To bring the project back, remove that line and restart the server.
+
+Reading a Rust or C# project [can run code from it](../README.md#your-projects). For a repository you don't trust, create the
+file yourself before an agent starts a session there or searches it. This is all it needs:
+
+```json
+{ "built": "/home/me/unknown", "disabled": true }
+```
 
 Projects know nothing of each other. The path in a query decides which project answers, and the answer contains nothing
 from the others. Only the number of readers that run at once is shared, so that several projects together don't use more

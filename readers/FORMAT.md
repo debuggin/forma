@@ -39,7 +39,7 @@ What isn't known is written down too:
 
 Ids are only ever compared, never parsed or displayed. An id has the form `<language>|<the compiler's own full name>`,
 where the language is `cpp`, `go`, `cs`, `rust`, `lua`, `py`, `ts`, `sh`, `ps` or `bat`. If that name could stand for several
-functions, `@@<file>:<line>` or `@@<file>` is appended.
+functions, `@@` and its location are appended: the file, the line, or both, and in some languages also the column.
 
 - C++: clang's USR and the location of the first declaration.
 - C#: the documentation id and the file, but not the assembly, because a file is often compiled into several programs
@@ -59,7 +59,7 @@ what the name stands for, or `-` if that isn't a function. In a `uses` line, the
 
 | Space | Name | Offered by | Used by |
 |---|---|---|---|
-| c | an exported symbol | C++, Rust | C# (DllImport, LibraryImport), Go (cgo), Rust (extern) |
+| c | an exported symbol | C++, Rust | C# (DllImport, LibraryImport), Go (cgo), Rust (extern); names, with the library, or nothing if it isn't known, in a further field |
 | bound | the text next to which a function is registered: `t.set("name", &f)`, `{"name", f}` | C++ | |
 | lua | a name as a script calls it, including its table; `type:name` for a method of a script object | names | names, Lua |
 | setting | the key, with dots, and `[]` for the items of a list | names, with `-` as the id | names; a further field contains `writes` where a file gives the setting a value |
@@ -70,8 +70,8 @@ The names reader doesn't know the ids that compilers assign. Where an id belongs
 means the function that begins on that line, or else the innermost function around it, or no function at all. In its U
 lines, the name begins with the space, followed by one of these words where it applies: `absent`, nothing offers the
 name; `read`, the name is read from an unknown value but not called; `refused`, the database doesn't accept this SQL.
-`...` stands for a part that is known only at run time. `no function` marks a function that the names file mentions but
-no file defines.
+`...` stands for a part that is known only at run time. `no function` marks a function that the names file mentions but no
+file defines; [names/README.md](names/README.md#the-names-file) says for which entries this is checked.
 
 ## When something has changed
 

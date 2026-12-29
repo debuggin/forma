@@ -1,8 +1,10 @@
 //! Puts into few lines what a graph says of one function.
 
-use super::graph::{Edge, Function, Graph, Kind, Lines as Rows, NONE, Open, Use, Way, Why};
+use super::graph::{Edge, Function, Graph, Kind, Lines as Rows, NONE, Open, Use, Way};
 use super::language::Language;
 use super::states::Told;
+use super::words::{Code, Now, Place as Word};
+use crate::holders::How;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -15,6 +17,16 @@ pub(super) type Place<'a> = (bool, &'a str, u32, u32);
 struct Calls {
     lines: BTreeSet<u32>,
     how: BTreeSet<&'static str>,
+}
+
+/// Who uses a function, as the compilers know it.
+#[derive(Default)]
+struct Users<'a> {
+    callers: BTreeMap<Place<'a>, Calls>,
+    /// Those that only store it, pass it or export it.
+    takers: BTreeMap<Place<'a>, Calls>,
+    /// Callers that are not ours.
+    library: BTreeSet<&'a str>,
 }
 
 /// A function's extent belongs to its file. A call in a macro can be in another.
@@ -147,28 +159,68 @@ impl Graph {
 
     pub(super) fn number(&self, file: &Path) -> Option<u32> {
         let file = file.strip_prefix(&self.root).unwrap_or(file).to_string_lossy().replace('\\', "/");
-        self.files.iter().position(|known| *known == file).map(|at| at as u32)
+        self.numbers.get(&file).copied()
+    }
+
+    pub(super) fn code(&self, file: u32) -> Option<Code> {
+        Code::of(Path::new(self.files.get(file as usize)?))
+    }
+
+    /// The field, property or value that is written in these lines and has this name.
+    pub(super) fn value_at(&self, file: &Path, lines: &Lines) -> Option<u32> {
+        let number = self.number(file)?;
+        let name = word(self.language(number), lines.name.as_deref()?);
+        let here = self.things_in.get(&number)?.iter().copied();
+        only(here.filter(|id| {
+            let it = &self.things[id];
+            !it.is_type
+                && it.whole
+                && (lines.first..=lines.last).contains(&(it.line as usize))
+                && lines.are_of(self.states.state(number, it.told))
+                && word(self.language(number), &it.name) == name
+        }))
+    }
+
+    /// The bare names of a function and of a type, as they are written where they are used.
+    pub(super) fn word_of_function(&self, function: u32) -> &str {
+        let it = &self.functions[function as usize];
+        word(self.language(it.file), &it.name)
+    }
+
+    pub(super) fn word_of_thing(&self, thing: u32) -> &str {
+        let it = &self.things[&thing];
+        word(self.language(it.file), &it.name)
+    }
+
+    /// The files in which a function was used before they changed. What they hold now is not read yet.
+    pub(super) fn used_before(&self, function: u32, now: &Now) -> BTreeSet<&str> {
+        let old = self.uses(function).into_iter().filter(|(edge, _)| !now.is_now(self, edge.file, edge.told));
+        old.filter_map(|(edge, _)| self.files.get(edge.file as usize)).map(String::as_str).collect()
     }
 
     /// Who calls it, what it calls, how far a change reaches, and what of that is not known.
-    pub fn answer(&self, function: u32) -> String {
-        let mut out = String::new();
-        let it = &self.functions[function as usize];
-        self.called_by(&mut out, function);
+    pub fn answer(&self, function: u32, now: &Now) -> String {
+        let mut out = self.called_by(function, now, false);
         self.calls(&mut out, function);
         self.reaches(&mut out, function);
-        self.not_known(&mut out, function, it);
+        self.left_out(&mut out, &self.functions[function as usize]);
         out
     }
 
     /// Who builds and uses a type, and where its fields are written and read; the type ends with the line `last`.
-    pub fn answer_type(&self, id: u32, last: usize) -> String {
+    pub fn answer_type(&self, id: u32, last: usize, now: &Now) -> String {
         let mut out = String::new();
         let it = &self.things[&id];
-        let uses = self.uses_of(id);
-        let of = |way: Way| uses.iter().filter(move |one| one.way == way);
-        self.used(&mut out, "built", of(Way::Builds));
-        self.used(&mut out, "named", of(Way::Names));
+        let code = self.code(it.file);
+        let has_unread = code.is_some_and(|code| now.has_unread(code));
+        let nowhere = if has_unread { "nowhere a compiler has read" } else { "nowhere" };
+        let uses = self.uses_now(id, now);
+        let of = |way: Way| uses.iter().copied().filter(move |one| one.way == way);
+        // Of most languages it is told only that a type is named, also where something of it is built.
+        if of(Way::Builds).next().is_some() || self.language(it.file).is_some_and(Language::tells_who_builds) {
+            self.used(&mut out, "built", nowhere, of(Way::Builds));
+        }
+        self.used(&mut out, "named", nowhere, of(Way::Names));
         // The name of a field after that of its type, when the field is written in the type itself.
         let inside = |field: &'_ str| -> Option<usize> {
             let rest = field.strip_prefix(it.name.as_str())?;
@@ -185,21 +237,57 @@ impl Graph {
             let whole = self.things[field].name.as_str();
             &whole[inside(whole).unwrap_or_default()..]
         };
-        for (name, uses) in fields.map(|field| (name(field), self.uses_of(*field))) {
-            let at = |way: Way| {
-                let of = uses.iter().filter(|one| one.way == way);
-                let of =
-                    of.map(|one| (self.files[one.file as usize].as_str(), one.line)).collect::<BTreeSet<_>>();
-                if of.is_empty() { "nowhere".to_string() } else { format!("at {}", all_places(&of)) }
-            };
-            writeln!(out, " {name}: written {}; read {}", at(Way::Writes), at(Way::Reads)).unwrap();
+        for field in fields {
+            writeln!(out, " {}: {}", name(field), self.written_and_read(*field, now, nowhere)).unwrap();
         }
-        self.unseen_word(&mut out, word(None, &it.name), it.file, (it.line, last as u32), &HashSet::new());
+        let home = (self.files[it.file as usize].as_str(), it.line, last as u32);
+        if let Some(code) = code {
+            let told = uses.iter().map(|one| (self.files[one.file as usize].as_str(), one.line)).collect();
+            let places = now.places(code, word(None, &it.name), home, &told);
+            if !places.is_empty() {
+                writeln!(out, "{}", by_text(&places)).unwrap();
+            }
+        }
         out
     }
 
+    /// Where a field, a property or a value is written and read.
+    pub fn answer_value(&self, id: u32, now: &Now) -> String {
+        let it = &self.things[&id];
+        let code = self.code(it.file);
+        let has_unread = code.is_some_and(|code| now.has_unread(code));
+        let nowhere = if has_unread { "nowhere a compiler has read" } else { "nowhere" };
+        let mut out = format!("{}\n", self.written_and_read(id, now, nowhere));
+        if let Some(code) = code {
+            let uses = self.uses_now(id, now);
+            let told = uses.iter().map(|one| (self.files[one.file as usize].as_str(), one.line)).collect();
+            let home = (self.files[it.file as usize].as_str(), it.line, it.line);
+            let places = now.places(code, self.word_of_thing(id), home, &told);
+            if !places.is_empty() {
+                writeln!(out, "{}", by_text(&places)).unwrap();
+            }
+        }
+        out
+    }
+
+    /// The uses that stand in files as they are now.
+    fn uses_now(&self, thing: u32, now: &Now) -> Vec<&Use> {
+        self.uses_of(thing).iter().filter(|one| now.is_now(self, one.file, one.told)).collect()
+    }
+
+    fn written_and_read(&self, thing: u32, now: &Now, nowhere: &str) -> String {
+        let uses = self.uses_now(thing, now);
+        let at = |way: Way| {
+            let of = uses.iter().filter(|one| one.way == way);
+            let of = of.map(|one| (self.files[one.file as usize].as_str(), one.line));
+            let of: BTreeSet<_> = of.collect();
+            if of.is_empty() { nowhere.to_string() } else { format!("at {}", all_places(&of)) }
+        };
+        format!("written {}; read {}", at(Way::Writes), at(Way::Reads))
+    }
+
     /// The functions of these uses, tests last.
-    fn used<'a>(&'a self, out: &mut String, how: &str, uses: impl Iterator<Item = &'a Use>) {
+    fn used<'a>(&'a self, out: &mut String, how: &str, nowhere: &str, uses: impl Iterator<Item = &'a Use>) {
         let mut users: BTreeMap<(bool, &str, u32), BTreeSet<u32>> = BTreeMap::new();
         for one in uses {
             let file = self.files[one.file as usize].as_str();
@@ -207,7 +295,7 @@ impl Graph {
         }
         let tests = users.keys().filter(|(test, ..)| *test).count();
         match users.len() {
-            0 => writeln!(out, "{how} nowhere the compiler sees").unwrap(),
+            0 => writeln!(out, "{how} {nowhere}").unwrap(),
             all => writeln!(out, "{how} in {}{}:", number(all, "function"), some(tests, ", ", " in tests"))
                 .unwrap(),
         }
@@ -220,8 +308,8 @@ impl Graph {
         self.keys[function as usize].strip_prefix("other:")
     }
 
-    /// The callers of a function by their places, and the names of those that are not ours.
-    fn callers_of(&self, function: u32, references: bool) -> (BTreeMap<Place<'_>, Calls>, BTreeSet<&str>) {
+    /// All uses of a function that a compiler has told of, each with what makes it less than certain.
+    fn uses(&self, function: u32) -> Vec<(Edge, &'static str)> {
         let mut edges: Vec<(Edge, &'static str)> =
             self.callers(function).iter().map(|edge| (*edge, "")).collect();
         for base in self.over(function) {
@@ -240,119 +328,152 @@ impl Graph {
             let which = " (calls one of this name that is not there any more)";
             edges.extend(self.callers(*gone).iter().map(|edge| (*edge, which)));
         }
-        let mut callers: BTreeMap<Place<'_>, Calls> = BTreeMap::new();
-        let mut library = BTreeSet::new();
-        let separate = self.language_of(function) == Some(Language::TypeScript);
-        for (edge, how) in &edges {
-            if (separate && edge.kind == Kind::Names) != references {
-                continue;
-            }
-            let source = &self.functions[edge.source as usize];
+        edges
+    }
+
+    /// Who uses it, as far as a compiler has read the files they stand in as these are now.
+    fn users(&self, function: u32, now: &Now) -> Users<'_> {
+        let mut users = Users::default();
+        for (edge, how) in self.uses(function) {
             if let Some(name) = self.of_others(edge.source) {
-                library.insert(name);
+                users.library.insert(name);
                 continue;
             }
+            if !now.is_now(self, edge.file, edge.told) {
+                continue;
+            }
+            // In a batch file it goes there and does not come back.
+            let is_goto = self.language_of(function) == Some(Language::Batch);
+            let of = if edge.kind == Kind::Names && !is_goto { &mut users.takers } else { &mut users.callers };
+            let source = &self.functions[edge.source as usize];
             let file = self.files[edge.file as usize].as_str();
-            let caller = callers.entry((is_test(file), file, source.first, edge.source)).or_default();
-            caller.lines.insert(edge.line);
-            caller.how.insert(match edge.kind {
-                Kind::Names if !references => self.named_only(function),
+            let user = of.entry((is_test(file), file, source.first, edge.source)).or_default();
+            user.lines.insert(edge.line);
+            user.how.insert(match edge.kind {
+                Kind::Names if is_goto => self.named_only(function),
                 Kind::Lambda => " (it is written there)",
                 Kind::Virtual if how.is_empty() => " (virtual)",
                 _ if how.is_empty() && edge.told != Told::default() => " (as it last compiled)",
                 _ => how,
             });
         }
-        (callers, library)
+        users
     }
 
-    /// Who calls it, in one line: those nearest to it first, and tests last. Nothing when no caller is known.
-    pub fn callers_in_short(&self, function: u32) -> Option<String> {
-        let mut calls = self.short_group(function, false);
-        if self.language_of(function) == Some(Language::TypeScript)
-            && let Some(names) = self.short_group(function, true)
-        {
-            calls = Some(calls.map_or_else(|| names.clone(), |calls| format!("{calls}; {names}")));
-        }
-        calls
+    /// Who calls it, in a line or two: those nearest to it first, and tests last.
+    pub fn callers_in_short(&self, function: u32, now: &Now) -> String {
+        self.called_by(function, now, true)
     }
 
-    fn short_group(&self, function: u32, references: bool) -> Option<String> {
-        let (callers, _) = self.callers_of(function, references);
+    /// Those that use it, each with its lines. In short all stand on one line, and those nearest to it come first.
+    fn list(&self, out: &mut String, how: &str, users: &BTreeMap<Place<'_>, Calls>, home: &str, short: bool) {
         // One that calls it in several files, as a macro can, counts once.
-        let count = callers.keys().map(|(.., id)| *id).collect::<BTreeSet<_>>().len();
-        let home = self.files.get(self.functions[function as usize].file as usize).map_or("", String::as_str);
+        let functions: BTreeSet<(bool, u32)> = users.keys().map(|(test, .., id)| (*test, *id)).collect();
+        if functions.is_empty() {
+            return;
+        }
+        let mut order: Vec<_> = users.iter().collect();
         // So many folders, and then the file itself, are the same.
         let near = |file: &str| home.split('/').zip(file.split('/')).take_while(|(a, b)| a == b).count();
-        let mut nearest: Vec<_> = callers.iter().collect();
-        nearest.sort_by_key(|((test, file, ..), _)| (*test, std::cmp::Reverse(near(file))));
-        let named = nearest.into_iter().map(|((_, file, _, id), calls)| {
-            let (file, caller) = self.location(*id).at(file, &calls.lines);
-            (if file == home { "line " } else { file }, caller)
+        if short {
+            order.sort_by_key(|((test, file, ..), _)| (*test, std::cmp::Reverse(near(file))));
+        }
+        let told = order.into_iter().map(|((_, file, _, id), Calls { lines, how })| {
+            let (file, mut user) = self.location(*id).at(file, lines);
+            user.extend(how.iter().copied());
+            (if short && file == home { "line " } else { file }, user)
         });
-        let named: Vec<String> = files(named)
-            .into_iter()
-            .map(|(file, all)| format!("{file}{}{}", if file == "line " { "" } else { ":" }, all.join(", ")))
-            .collect();
-        let how = if references { "referenced" } else { "called" };
-        (count > 0).then(|| format!("{how} by {count}: {}", named.join("; ")))
+        if short {
+            let named = files(told).into_iter().map(|(file, all)| {
+                format!("{file}{}{}", if file == "line " { "" } else { ":" }, all.join(", "))
+            });
+            writeln!(out, "{how} by {}: {}", functions.len(), named.collect::<Vec<_>>().join("; ")).unwrap();
+        } else {
+            let tests = functions.iter().filter(|(test, _)| *test).count();
+            writeln!(out, "{how} by {}{}:", functions.len(), some(tests, ", ", " in tests")).unwrap();
+            by_file(out, told);
+        }
     }
 
-    fn called_by(&self, out: &mut String, function: u32) {
-        let (callers, library) = self.callers_of(function, false);
-        let functions: BTreeSet<(bool, u32)> = callers.keys().map(|(test, _, _, id)| (*test, *id)).collect();
-        let tests = functions.iter().filter(|(test, _)| *test).count();
-        match functions.len() {
-            0 => out.push_str("called by nothing the compiler sees\n"),
-            _ => writeln!(out, "called by {}{}:", functions.len(), some(tests, ", ", " in tests")).unwrap(),
-        }
-        let callers = callers.iter().map(|((_, file, _, id), Calls { lines, how })| {
-            let (file, mut caller) = self.location(*id).at(file, lines);
-            caller.extend(how.iter().copied());
-            (file, caller)
-        });
-        by_file(out, callers);
-        if self.language_of(function) == Some(Language::TypeScript) {
-            let (names, _) = self.callers_of(function, true);
-            if !names.is_empty() {
-                writeln!(out, "referenced by {} without a call:", names.len()).unwrap();
-                by_file(
-                    out,
-                    names.iter().map(|((_, file, _, id), calls)| self.location(*id).at(file, &calls.lines)),
-                );
-            }
-        }
-        if !library.is_empty() {
-            writeln!(out, " also by {}", others(&library)).unwrap();
-        }
+    /// Who calls it and who only takes it, where that is not settled, and where its name stands in code that is not read.
+    fn called_by(&self, function: u32, now: &Now, short: bool) -> String {
+        let it = &self.functions[function as usize];
+        let (word, language) = (self.word_of_function(function), self.language_of(function));
+        let home = self.files.get(it.file as usize).map_or("", String::as_str);
+        let Users { callers, takers, library } = self.users(function, now);
+
+        let mut more = String::new();
+        self.list(&mut more, "stored, passed or exported, not called,", &takers, home, short);
         // Of C++ nothing is told of what a library asks for; there a type is that of a pointer and not a method's name.
         let types = self.types.get(&function).map_or(&[][..], Vec::as_slice);
-        let for_others: BTreeSet<String> = match self.language_of(function) {
+        let for_others: BTreeSet<String> = match language {
             Some(Language::Cpp) | None => BTreeSet::new(),
             // There the type says no more than that it is a value.
             Some(Language::Python) => types.iter().filter(|name| !name.contains(' ')).cloned().collect(),
             Some(_) => types.iter().cloned().collect(),
         };
-        let through: BTreeSet<(&str, u32)> = self
-            .open
-            .iter()
-            .filter(|call| call.pointer && types.contains(&call.what))
-            .map(|call| (self.files[call.file as usize].as_str(), call.line))
-            .collect();
+        let place = |call: &Open| (self.files[call.file as usize].as_str(), call.line);
+        let through = self.open.iter().filter(|call| call.pointer && types.contains(&call.what));
+        let through: BTreeSet<(&str, u32)> = through.map(place).collect();
         if !through.is_empty() {
-            let how = match self.language_of(function) {
+            let how = match language {
                 Some(Language::Python) => "it is also taken as a value, and may be the one that is called",
                 _ => "may be called through a pointer of its type",
             };
-            writeln!(out, " {how} at {}", all_places(&through)).unwrap();
+            writeln!(more, " {how} at {}", all_places(&through)).unwrap();
         }
         if !for_others.is_empty() {
-            let who = match self.language_of(function) {
+            let who = match language {
                 Some(Language::Python) => "Python or code of others",
                 _ => "code of others",
             };
-            writeln!(out, " {who} may call it as {}", named(&for_others)).unwrap();
+            writeln!(more, " {who} may call it as {}", named(&for_others)).unwrap();
         }
+        let is_named = |call: &&Open| {
+            !call.pointer
+                && self.language(call.file) == language
+                && language.map_or(call.what == word, |language| language.same(&call.what, word))
+        };
+        let open: BTreeSet<(&str, u32)> = self.open.iter().filter(is_named).map(place).collect();
+        if !open.is_empty() {
+            let what = if language == Some(Language::Cpp) {
+                "a template calls something"
+            } else {
+                "something is called that is"
+            };
+            writeln!(more, "not settled: {what} named {word} at {}", all_places(&open)).unwrap();
+        }
+
+        let mut told: HashSet<(&str, u32)> = callers
+            .iter()
+            .chain(&takers)
+            .flat_map(|((_, file, ..), Calls { lines, .. })| lines.iter().map(|line| (*file, *line)))
+            .collect();
+        told.extend(open);
+        let code = self.code(it.file);
+        let places = code.map_or(Vec::new(), |code| now.places(code, word, (home, it.first, it.last), &told));
+
+        let mut out = String::new();
+        self.list(&mut out, "called", &callers, home, short);
+        match (callers.is_empty(), library.is_empty()) {
+            (true, false) => writeln!(out, "called by {}", others(&library)).unwrap(),
+            (false, false) => writeln!(out, " also by {}", others(&library)).unwrap(),
+            (false, true) => {}
+            (true, true) => {
+                let has_unread = code.is_some_and(|code| now.has_unread(code));
+                out += match (has_unread, more.is_empty()) {
+                    (false, true) => "called by nothing",
+                    (false, false) => "called by nothing for certain",
+                    (true, _) => "called by nothing a compiler has read",
+                };
+                out += if has_unread && places.is_empty() { NOWHERE_ELSE } else { "\n" };
+            }
+        }
+        out += &more;
+        if !places.is_empty() {
+            writeln!(out, "{}", by_text(&places)).unwrap();
+        }
+        out
     }
 
     fn calls(&self, out: &mut String, function: u32) {
@@ -502,31 +623,7 @@ impl Graph {
         }
     }
 
-    fn not_known(&self, out: &mut String, function: u32, it: &Function) {
-        let word = word(self.language(it.file), &it.name);
-        let seen: HashSet<(u32, u32)> =
-            self.callers(function).iter().map(|edge| (edge.file, edge.line)).collect();
-        let language = self.language_of(function);
-        let is_named = |call: &&Open| {
-            !call.pointer
-                && self.language(call.file) == language
-                && language.map_or(call.what == word, |language| language.same(&call.what, word))
-        };
-        let templates: BTreeSet<(&str, u32)> = self
-            .open
-            .iter()
-            .filter(is_named)
-            .map(|call| (self.files[call.file as usize].as_str(), call.line))
-            .collect();
-        if !templates.is_empty() {
-            let what = if language == Some(Language::Cpp) {
-                "a template calls something"
-            } else {
-                "something is called that is"
-            };
-            writeln!(out, "not settled: {what} named {word} at {}", all_places(&templates)).unwrap();
-        }
-        self.unseen_word(out, word, it.file, (it.first, it.last), &seen);
+    fn left_out(&self, out: &mut String, it: &Function) {
         let parts = self.skipped.get(&it.file).into_iter().flatten();
         let parts: Vec<String> = parts
             .filter(|(first, last)| *first >= it.first && *last <= it.last)
@@ -534,35 +631,6 @@ impl Graph {
             .collect();
         if !parts.is_empty() {
             writeln!(out, "not seen: lines {} of it are left out of this build", parts.join(", ")).unwrap();
-        }
-    }
-
-    /// Where a name stands in text no reader has understood, but for the lines of its own and those that are known.
-    fn unseen_word(
-        &self,
-        out: &mut String,
-        word: &str,
-        home: u32,
-        lines: (u32, u32),
-        seen: &HashSet<(u32, u32)>,
-    ) {
-        let own = |file: u32, line: u32| file == home && (lines.0..=lines.1).contains(&line);
-        let mut texts: BTreeMap<Why, BTreeSet<(&str, u32)>> = BTreeMap::new();
-        let Some(language) = self.language(home) else { return };
-        for (why, file, line) in self.unseen_places(language, word) {
-            if !own(file, line) && !seen.contains(&(file, line)) {
-                texts.entry(why).or_default().insert((self.files[file as usize].as_str(), line));
-            }
-        }
-        for (why, places) in texts {
-            let why = match why {
-                // Of some the turn has not come.
-                Why::NoReader => "files that are not indexed",
-                Why::Errors => "files read only with errors",
-                Why::LeftOut => "lines this build leaves out",
-                Why::InScript => "scripts of the shell with Python in them",
-            };
-            writeln!(out, "not seen: {word} also stands in {why}: {}", all_places(&places)).unwrap();
         }
     }
 
@@ -661,6 +729,38 @@ impl Graph {
         }
         let name = it.name.replace("(anonymous namespace)::", "");
         last_two(&name).to_string()
+    }
+}
+
+/// Follows after what a compiler knows when it has not read all files.
+const NOWHERE_ELSE: &str = ", and its name stands nowhere in the rest\n";
+
+/// Where a name stands that may be meant or not.
+pub(super) fn by_text(places: &[&Word]) -> String {
+    let mut hows: BTreeMap<How, Vec<(&str, u32)>> = BTreeMap::new();
+    for place in places {
+        hows.entry(place.how).or_default().push((&place.file, place.line));
+    }
+    let hows = hows.iter().map(|(how, places)| {
+        let how = match how {
+            How::Called => "called",
+            How::CalledOf => "called as a member",
+            How::Of => "a member",
+            How::Declared => "declared",
+            How::Named => "named",
+        };
+        format!("{how} at {}", all_places(places))
+    });
+    format!("name also at, by the text alone: {}", hows.collect::<Vec<_>>().join("; "))
+}
+
+/// What is said of a function no compiler has told of: why, and where its name stands.
+pub(super) fn untold(why: &str, places: &[&Word]) -> String {
+    match (why, places) {
+        ("", []) => "its name stands nowhere else in code\n".to_string(),
+        ("", _) => by_text(places) + "\n",
+        (_, []) => format!("{why}; its name stands nowhere else in code\n"),
+        _ => format!("{why}\n{}\n", by_text(places)),
     }
 }
 

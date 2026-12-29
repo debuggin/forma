@@ -14,6 +14,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+aho-corasick = "1"
 anyhow = "1"
 ast-grep-core = "=0.51.3"
 ast-grep-language = "=0.51.3"

@@ -7,7 +7,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
 use axum::response::{IntoResponse, Response};
-use forma::calls::{OPENING, SETUP, TREES, discover, update};
+use forma::calls::{NOT_SET_UP, OPENING, SETUP, TREES, discover, update};
 use forma::facts::{Base, LANGUAGES, Language, Places, Projects, Reader, Trees, start_reader};
 use forma::tools::{INSTRUCTIONS, call, no_answer, paths, tools};
 use rmcp::model::{
@@ -311,9 +311,15 @@ fn begin(discovery: &Value, folders: std::sync::mpsc::Receiver<PathBuf>) -> Resu
     if let Some(python) = std::env::var_os("FORMA_PYTHON") {
         std::thread::spawn(move || {
             for root in folders {
-                if let Err(error) = add(&root, Path::new(&python), &places) {
-                    tracing::error!("{} was not set up: {error:#}", root.display());
+                let failed = add(&root, Path::new(&python), &places).err().map(|error| format!("{error:#}"));
+                if let Some(why) = &failed {
+                    tracing::error!("{} was not set up: {why}", root.display());
                 }
+                let mut not_set_up = NOT_SET_UP.lock().unwrap_or_else(|broken| broken.into_inner());
+                match failed {
+                    Some(why) => not_set_up.insert(root, why),
+                    None => not_set_up.remove(&root),
+                };
             }
         });
     }
@@ -458,8 +464,8 @@ mod tests {
         let text = ask("ticket", "content");
         OPENING.store(true, Ordering::Relaxed);
         let waiting = ask("fare", "content");
-        let notice = "indexing callers has not completed\n";
-        assert_eq!(waiting, plain.replacen('\n', &format!("\n{notice}"), 1));
+        assert_eq!(waiting.lines().nth(1), Some("indexing callers has not completed"), "{waiting}");
+        assert_eq!(waiting.matches("its name stands nowhere else in code\n").count(), 2, "{waiting}");
         assert_eq!(ask("ticket", "content"), text);
         let check = || call("check_change", &Map::new(), &AtomicBool::new(false)).unwrap_err().to_string();
         assert_eq!(check(), "indexing has not completed");

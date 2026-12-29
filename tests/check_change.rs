@@ -9,6 +9,7 @@ use forma::tools::{call, tools};
 use serde_json::json;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 #[test]
 fn a_change_names_the_caller_it_did_not_touch() {
@@ -83,9 +84,17 @@ fn a_change_names_the_caller_it_did_not_touch() {
         TREES.set(Projects { open: vec![Trees::new(base).unwrap()].into(), ..Projects::default() }).is_ok()
     );
 
+    // No question waits while what is known of a tree is loaded.
     let ask = |args: serde_json::Value| {
-        call("check_change", args.as_object().unwrap(), &AtomicBool::new(false))
-            .map_err(|error| format!("{error:#}"))
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let told = call("check_change", args.as_object().unwrap(), &AtomicBool::new(false));
+            let told = told.map_err(|error| format!("{error:#}"));
+            if told != Ok("indexing has not completed\n".to_string()) || Instant::now() > end {
+                return told;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     };
     // The facts are of the edited file, so before the edit it is one that has changed; the reader that would read it is not there.
     let mut before = ask(json!({ "path": root })).unwrap();

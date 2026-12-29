@@ -1,6 +1,6 @@
 //! Give the places first. Spend the rest of the answer on whole definitions and their connections.
 
-use crate::calls::{OPENING, TREES, callers, calls, tied};
+use crate::calls::{TREES, callers, calls, tied};
 use crate::facts::{Language, Written};
 use crate::find::{Counted, Counts, Finder, Found, Line, Place};
 use crate::holders::{Holder, at, known, language};
@@ -260,7 +260,7 @@ impl Answer {
                         body = full(&source, h, group);
                     }
                     if let Some(summary) = callers.get(&(index, h.first, h.last)) {
-                        writeln!(brief, "{summary}").unwrap();
+                        brief += summary;
                     }
                     let complete = group
                         .iter()
@@ -443,7 +443,6 @@ type Callers = HashMap<(usize, usize, usize), String>;
 
 /// Collect the short form in one pass, including the notice about missing facts.
 fn callers_of(files: &[Shown], since: Instant) -> (String, Callers) {
-    let opening = OPENING.load(Ordering::Relaxed) && TREES.get().is_none();
     let mut keys = Vec::new();
     let mut asked = Vec::new();
     for (i, file) in files.iter().enumerate() {
@@ -451,9 +450,6 @@ fn callers_of(files: &[Shown], since: Instant) -> (String, Callers) {
             let Some(holder) = at(&file.holders, line.number).filter(|holder| holder.function) else {
                 continue;
             };
-            if opening && Language::of(&file.file).is_some() {
-                return ("indexing callers has not completed\n".into(), Callers::new());
-            }
             let key = (i, holder.first, holder.last);
             if keys.last() == Some(&key) {
                 continue;

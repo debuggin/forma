@@ -2,6 +2,7 @@
 
 use super::commands::KEPT;
 use super::store::{hex, state};
+use super::words::Code;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
@@ -76,9 +77,11 @@ impl Language {
         })
     }
 
-    /// Whether a change of this file can change what a reader tells.
+    /// Whether a change of this file can change what an answer tells.
     pub(super) fn counts(path: &Path) -> bool {
-        Self::of(path).or_else(|| Self::builds(path)).is_some()
+        matches!(Code::of(path), Some(Code::Read(_)))
+            || Self::builds(path).is_some()
+            || Self::is_script(path)
             || path.to_str().is_some_and(forma_lines::has_names)
     }
 
@@ -129,6 +132,11 @@ impl Language {
     /// Whether its code can be read as it lies there, in any folder and without a build.
     pub(super) fn needs_no_build(self) -> bool {
         matches!(self, Self::Lua | Self::Python | Self::TypeScript) || self.is_shell()
+    }
+
+    /// Whether its reader tells where something of a type is built. That of another language says only that it is named.
+    pub(super) fn tells_who_builds(self) -> bool {
+        matches!(self, Self::Cpp | Self::Python)
     }
 
     /// Whether its functions are called by a command, that is looked up by its whole name.

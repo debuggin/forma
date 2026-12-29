@@ -1,7 +1,7 @@
 //! What a reader told is kept once, taken back when it is told anew, and answered in full.
 
 use forma::facts::{
-    Both, Facts, Graph,
+    Both, Facts, Graph, Now,
     store::{Store, state},
 };
 use std::path::Path;
@@ -52,7 +52,7 @@ fn edge(from: &str, to: &str, kind: &str, file: &str, line: usize) -> String {
 fn asked(graph: &Graph, name: &str) -> String {
     let found = graph.named(name);
     assert_eq!(found.len(), 1, "functions called {name}");
-    graph.answer(found[0])
+    graph.answer(found[0], &Now::default())
 }
 
 const HEADER: (&str, &str) = ("a.h", "void base();\ninline void twice() {\n base();\n}\n");
@@ -65,12 +65,12 @@ fn javascript_tells_a_passed_function_from_a_call_on_the_same_line() {
             + "F\tts|a|offer\ta.js\t1\t1\td\ta.offer\t-\nF\tts|a|send\ta.js\t2\t2\td\ta.send\t-\n\
            E\tts|a|send\tts|a|offer\tnames\ta.js\t2\t-\nU\tts|a|send\ta.js\t2\tpay\nZ\ta.js\twhole\n"),
     );
-    let short = graph.callers_in_short(graph.named("offer")[0]).unwrap();
-    assert_eq!(short, "referenced by 1: line 2-2 a.send @2");
+    let short = graph.callers_in_short(graph.named("offer")[0], &Now::default());
+    let takes = "called by nothing for certain\nstored, passed or exported, not called, by 1";
+    assert_eq!(short, format!("{takes}: line 2-2 a.send @2\n"));
     let answer = asked(&graph, "offer");
     assert!(
-        answer.contains("referenced by 1 without a call:\n a.js:2-2 a.send @2\n")
-            && !answer.contains("called by 1"),
+        answer.starts_with(&format!("{takes}:\n a.js:2-2 a.send @2\n")),
         "{answer}"
     );
     let answer = asked(&graph, "send");
@@ -121,8 +121,8 @@ fn the_range_belongs_to_the_caller_and_the_sites_to_their_own_file() {
         + "E\toutside:a.cpp\tcpp|work\tcall\ta.cpp\t17\t-\nZ\ta.cpp\twhole\n";
     let graph = tree.take(&told);
     let callers = "17 outside any function, 5-10 space::twice @6,9, 12-15 space::via @call.h:2";
-    let short = graph.callers_in_short(graph.named("work")[0]).unwrap();
-    assert_eq!(short, format!("called by 3: line {callers}"));
+    let short = graph.callers_in_short(graph.named("work")[0], &Now::default());
+    assert_eq!(short, format!("called by 3: line {callers}\n"));
     assert!(asked(&graph, "work").starts_with(&format!("called by 3:\n a.cpp:{callers}\n")));
     let changed = graph.untouched("--- a/a.cpp\n+++ b/a.cpp\n@@ -2 +2 @@\n-old\n+new\n", &Both::default());
     assert!(changed.contains(&format!("unchanged:\n a.cpp:{callers}\n")), "{changed}");
@@ -182,8 +182,6 @@ fn what_is_not_settled_or_not_seen_is_named() {
     let work = asked(&graph, "work");
     assert!(work.contains("may be called through a pointer of its type at a.cpp:32"), "{work}");
     assert!(work.contains("not settled: a template calls something named work at a.cpp:33"), "{work}");
-    assert!(work.contains("files that are not indexed: b_linux.cpp:2\n"), "{work}");
-    assert!(work.contains("lines this build leaves out: a.cpp:2\n"), "{work}");
     let user = asked(&graph, "user");
     assert!(user.contains("line 32 calls through void (); it can hold a.cpp:10-20 space::work"), "{user}");
 }
@@ -212,7 +210,7 @@ fn without_a_reader_a_changed_file_is_named() {
     tree.take(&(tree.state("a.cpp") + &function("work", "a.cpp", 1, 1, "d") + "Z\ta.cpp\twhole\n"));
     let facts = Facts::open(Store::open(&tree.store()).unwrap(), &tree.root(), None).unwrap();
     let answer = || facts.answer(&tree.root().join("a.cpp"), 1, 1, Instant::now()).unwrap();
-    assert_eq!(answer(), "called by nothing the compiler sees\n");
+    assert_eq!(answer(), "called by nothing\n");
     std::fs::write(tree.root().join("a.cpp"), "other").unwrap();
     assert!(
         answer().ends_with("indexing has not completed: 1 source left; a.cpp can change this answer\n"),
@@ -259,8 +257,9 @@ fn a_question_looks_at_the_files_once() {
 #[test]
 fn a_type_with_its_builders_and_fields() {
     let tree = Tree::new(&[("a.h", ""), ("a.cpp", "")]);
-    let told = "N\tcpp|T\ta.h\t1\ttype\tspace::T\t-\nN\tcpp|T@size\ta.h\t2\tfield\tspace::T::size\t-\n"
-        .to_string()
+    let told = tree.state("a.h")
+        + &tree.state("a.cpp")
+        + "N\tcpp|T\ta.h\t1\ttype\tspace::T\t-\nN\tcpp|T@size\ta.h\t2\tfield\tspace::T::size\t-\n"
         + "N\tcpp|T@depth\ta.h\t3\tfield\tspace::T::depth\t-\n"
         + &function("make", "a.cpp", 1, 5, "d")
         + "R\tcpp|make\tcpp|T\tbuilds\ta.cpp\t2\nR\tcpp|make\tcpp|T\ttype\ta.cpp\t2\n"
@@ -321,10 +320,9 @@ fn each_language_in_its_own_words() {
         + "Z\td.lua\twhole\n";
     let graph = tree.take(&told);
     let get = asked(&graph, "Box.get");
-    assert!(get.contains("a.go:4-9 deep.use @5 (names it without a call)\n"), "{get}");
+    assert!(get.contains("stored, passed or exported, not called, by 1:\n a.go:4-9 deep.use @5\n"), "{get}");
     assert!(get.contains(" may be called through a pointer of its type at a.go:6\n"), "{get}");
     assert!(get.contains(" code of others may call it as io.Reader.Read\n"), "{get}");
-    assert!(get.contains("not seen: get also stands in files that are not indexed: b.go:2\n"), "{get}");
     let user = asked(&graph, "use");
     assert!(user.contains("line 6 calls through io.Reader.Read; it can hold a.go:1-2 Box.get\n"), "{user}");
     assert!(!user.contains("Writer"), "nothing of ours fits it: {user}");
@@ -347,10 +345,6 @@ fn python_says_what_only_a_run_decides() {
     let work = asked(&graph, "a.work");
     assert!(
         work.contains(" it is also taken as a value, and may be the one that is called at a.py:8\n"),
-        "{work}"
-    );
-    assert!(
-        work.contains("not seen: work also stands in scripts of the shell with Python in them: run.sh:3\n"),
         "{work}"
     );
     let user = asked(&graph, "a.use");
@@ -391,8 +385,8 @@ fn a_command_is_called_by_its_whole_name() {
     );
     let log = asked(&graph, "log::info");
     assert!(log.contains("not settled: something is called that is named log::info at a.sh:2,9\n"), "{log}");
-    assert!(log.contains("not seen: log::info also stands in files that are not indexed: d.sh:1\n"), "{log}");
-    let info = graph.answer(graph.named("info").into_iter().find(|id| graph.short(*id) == "info").unwrap());
+    let info = graph.named("info").into_iter().find(|id| graph.short(*id) == "info").unwrap();
+    let info = graph.answer(info, &Now::default());
     assert!(!info.contains("is named info"), "another function: {info}");
     assert!(
         info.contains(
@@ -443,8 +437,8 @@ fn all_callers_are_named_and_those_of_one_file_stand_together() {
     let answer = asked(&graph, "work");
     let all = format!("called by 16, 1 in tests:\n {named}\n tests/c.cpp:1-9 space::check @3\n");
     assert!(answer.starts_with(&all), "{answer}");
-    let short = graph.callers_in_short(graph.named("work")[0]).unwrap();
-    assert_eq!(short, format!("called by 16: {named}; tests/c.cpp:1-9 space::check @3"));
+    let short = graph.callers_in_short(graph.named("work")[0], &Now::default());
+    assert_eq!(short, format!("called by 16: {named}; tests/c.cpp:1-9 space::check @3\n"));
 }
 
 /// A reader can name a piece it has told before by its hash alone.

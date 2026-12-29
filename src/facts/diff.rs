@@ -1,8 +1,10 @@
 //! What a change has touched and who depends on it without being touched: where an overlooked place would be.
 
-use super::answer::{Location, Place, innermost, word};
-use super::graph::{Graph, Kind, Lines, Why};
+use super::answer::{Location, Place, by_text, innermost, word};
+use super::graph::{Graph, Kind, Lines};
 use super::states::Told;
+use super::words::{Now, Status};
+use crate::holders::How;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -222,7 +224,7 @@ impl Graph {
     /// Which functions, types and fields a diff in git's form has changed that are used where it has changed nothing.
     pub fn untouched(&self, diff: &str, both: &Both) -> String {
         let changes = changes(diff);
-        self.untouched_by(&changes, &self.changed(&changes, both), both)
+        self.untouched_by(&changes, &self.changed(&changes, both), both, &Now::default())
     }
 
     pub(super) fn untouched_by(
@@ -230,6 +232,7 @@ impl Graph {
         changes: &BTreeMap<String, Change>,
         changed: &Changed,
         both: &Both,
+        now: &Now,
     ) -> String {
         // Where a use stands now, unless the change is in its line.
         let place = |source: u32, file: u32, line: u32, told: Told| {
@@ -260,7 +263,7 @@ impl Graph {
         };
         let mut out = String::new();
         let mut open = 0;
-        let mut told: HashSet<(u32, u32)> = HashSet::new();
+        let mut told: HashSet<(&str, u32)> = HashSet::new();
         for (function, state) in &changed.functions {
             let mut callers = self.callers(*function).to_vec();
             for base in self.over(*function) {
@@ -271,7 +274,7 @@ impl Graph {
                 .filter(|edge| edge.source != *function && !is_changed(edge.source, *state))
                 .filter_map(|edge| place(edge.source, edge.file, edge.line, edge.told))
                 .collect();
-            told.extend(places.iter().map(|(_, file, line)| (*file, *line)));
+            told.extend(places.iter().map(|(_, file, line)| (self.files[*file as usize].as_str(), *line)));
             let names = self.language(self.functions[*function as usize].file)
                 == Some(super::Language::TypeScript)
                 && callers.iter().any(|edge| edge.kind == Kind::Names);
@@ -285,7 +288,7 @@ impl Graph {
             let name = super::answer::last_two(&self.things[thing].name);
             open += usize::from(self.tell(&mut out, name, *state, "used", places, here));
         }
-        out += &self.with_errors(changes, changed, &told);
+        out += &self.by_text(changes, changed, &told, now);
         let there = changes.iter().filter(|(_, change)| !change.is_gone).map(|(file, _)| file.as_str());
         let mut silent: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for file in there {
@@ -308,46 +311,38 @@ impl Graph {
         )
     }
 
-    /// Where the names of what was changed stand in files that no compiler has ever read without an error.
-    fn with_errors(
+    /// The names of the changed functions, each once with the language of its file.
+    pub(super) fn names_of(&self, changed: &Changed) -> BTreeSet<(u32, &str)> {
+        let mut seen = HashSet::new();
+        let named = changed.functions.keys().map(|id| {
+            let it = &self.functions[*id as usize];
+            (it.file, word(self.language(it.file), &it.name))
+        });
+        named.filter(|(file, name)| seen.insert((self.code(*file), *name))).collect()
+    }
+
+    /// Where these names stand in code that no compiler has told of, but for what was changed itself.
+    fn by_text(
         &self,
         changes: &BTreeMap<String, Change>,
         changed: &Changed,
-        told: &HashSet<(u32, u32)>,
+        told: &HashSet<(&str, u32)>,
+        now: &Now,
     ) -> String {
-        let names: HashSet<&str> = changed
-            .functions
-            .keys()
-            .map(|id| {
-                let it = &self.functions[*id as usize];
-                word(self.language(it.file), &it.name)
-            })
-            .collect();
-        let mut places = Vec::new();
-        for unseen in &self.unseen {
-            if unseen.why != Why::Errors || self.states.is_kept(unseen.file) {
-                continue;
-            }
-            let Some(language) = self.language(unseen.file) else { continue };
-            let path = &self.files[unseen.file as usize];
-            for (line, text) in (1..).zip(unseen.text.lines()) {
-                let is_touched =
-                    || changes.get(path).is_some_and(|change| change.new.contains(&(line as usize)));
-                let code = text.split(language.comment()).next().unwrap_or_default();
-                let mut words = code.split(|c: char| !(c.is_alphanumeric() || c == '_'));
-                if let Some(name) = words.find(|word| names.contains(word))
-                    && !told.contains(&(unseen.file, line))
-                    && !is_touched()
-                {
-                    places.push(format!("{path}:{line} {name}"));
-                }
+        let mut out = String::new();
+        for (file, name) in self.names_of(changed) {
+            let Some(code) = self.code(file) else { continue };
+            let mut places = now.places(code, name, ("", 0, 0), told);
+            places.retain(|one| {
+                let is_own =
+                    |change: &Change| one.how == How::Declared || change.new.contains(&(one.line as usize));
+                !changes.get(&one.file).is_some_and(is_own)
+            });
+            if !places.is_empty() {
+                writeln!(out, "{name}: {}", by_text(&places)).unwrap();
             }
         }
-        if places.is_empty() {
-            return String::new();
-        }
-        places.sort();
-        format!("not settled: the same names stand in files read only with errors: {}\n", places.join(", "))
+        out
     }
 
     /// The names under which changed functions are exported.
@@ -358,13 +353,13 @@ impl Graph {
     /// Why no unit has read a changed file without an error.
     fn silent(&self, file: &str) -> Option<&'static str> {
         const NOBODY: Option<&str> = Some("not seen: changed, and no compiler has told of them");
-        let Some(file) = self.files.iter().position(|known| known == file) else { return NOBODY };
-        let file = file as u32;
-        let mut here = self.unseen.iter().filter(|one| one.file == file).map(|one| one.why);
-        if here.clone().any(|why| why == Why::Errors) {
-            return Some("with errors for the compiler as it is now, so what is new there is not known");
+        match self.status(file, None) {
+            Status::Errors => {
+                Some("with errors for the compiler as it is now, so what is new there is not known")
+            }
+            Status::Unread => NOBODY,
+            Status::Read(_) => None,
         }
-        if !self.reads.contains_key(&file) || here.any(|why| why == Why::NoReader) { NOBODY } else { None }
     }
 
     fn tell<'a>(

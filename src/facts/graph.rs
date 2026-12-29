@@ -2,12 +2,12 @@
 
 use super::language::Language;
 use super::states::{States, Told, newest};
-use super::store::{Held, Store};
+use super::store::Store;
+use super::words::Status;
 use anyhow::Result;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 pub(super) const NONE: u32 = u32::MAX;
 
@@ -107,27 +107,13 @@ pub(super) struct Use {
     pub told: Told,
 }
 
-/// A file with text that no reader has understood: all of it, or the lines this build leaves out.
-pub(super) struct Unseen {
-    pub file: u32,
-    pub why: Why,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Why {
-    NoReader,
-    Errors,
-    LeftOut,
-    /// A script of the shell with code of Python in it.
-    InScript,
-}
-
 #[derive(Clone, Default)]
 pub(super) struct Unit {
     pub path: String,
     /// Which reader has read it, by its identity.
     pub reader: String,
+    /// It has compiled without an error.
+    pub whole: bool,
     /// How many files it reads.
     pub reads: usize,
 }
@@ -138,6 +124,8 @@ pub struct Graph {
     pub(super) reads: HashMap<u32, Vec<(String, Vec<u32>)>>,
     pub(super) root: PathBuf,
     pub(super) files: Vec<String>,
+    /// The numbers of the files by their paths.
+    pub(super) numbers: HashMap<String, u32>,
     pub(super) functions: Vec<Function>,
     pub(super) keys: Vec<String>,
     /// Sorted by target; `from` holds the same sorted by source.
@@ -161,7 +149,6 @@ pub struct Graph {
     pub(super) things_in: HashMap<u32, Vec<u32>>,
     /// Sorted by thing.
     pub(super) uses: Vec<Use>,
-    pub(super) unseen: Vec<Unseen>,
     pub(super) in_file: HashMap<u32, Vec<u32>>,
     /// By file, the lines in which functions are declared that are written elsewhere, or were written once.
     pub(super) declared: HashMap<u32, Vec<Lines>>,
@@ -203,6 +190,7 @@ impl Graph {
             let unit = Unit {
                 path: one.path.clone(),
                 reader: one.reading.reader.clone(),
+                whole: one.reading.whole,
                 reads: one.reading.states.len(),
             };
             put(&mut units, id, unit, Unit::default());
@@ -486,7 +474,8 @@ impl Graph {
             add(&mut things_in, thing.file, *id);
         }
         things_in.values_mut().for_each(|all| all.sort_unstable_by_key(|id| (things[id].line, *id)));
-        let mut graph = Self {
+        let numbers = (0..).zip(&files).map(|(id, path)| (path.clone(), id)).collect();
+        Ok(Self {
             things,
             things_in,
             uses,
@@ -494,6 +483,7 @@ impl Graph {
             reads,
             root: root.to_path_buf(),
             files,
+            numbers,
             functions,
             keys,
             to,
@@ -506,127 +496,46 @@ impl Graph {
             perhaps,
             before,
             states,
-            unseen: Vec::new(),
             in_file,
             declared,
             skipped,
-        };
-        graph.look_at_unseen(&held, &state_of);
-        Ok(graph)
+        })
     }
 
-    /// Keeps all text no reader has understood, so that a name that stands there is told and not passed over.
-    fn look_at_unseen(&mut self, held: &[Held], state_of: &[(u32, String)]) {
-        let mut whole: HashMap<String, bool> = HashMap::new();
-        for one in held {
-            for (file, _) in one.reading.states.iter().map(|state| &state_of[*state as usize]) {
-                *whole.entry(self.files[*file as usize].clone()).or_default() |= one.reading.whole;
-            }
+    /// What the units have told of a file in this state; when none is given, in any.
+    pub(super) fn status(&self, file: &str, state: Option<&str>) -> Status {
+        let file = self.numbers.get(file);
+        let reads = file.and_then(|file| self.reads.get(file)).into_iter().flatten();
+        let here = reads.filter(|(read, _)| state.is_none_or(|state| state == read));
+        let units = here.flat_map(|(_, units)| units).map(|unit| self.units[*unit as usize].whole);
+        match units.max() {
+            None => Status::Unread,
+            Some(false) => Status::Errors,
+            Some(true) => Status::Read(file.and_then(|file| self.skipped.get(file)).cloned().unwrap_or_default()),
         }
-        let mut known: HashMap<String, u32> =
-            (0..).zip(&self.files).map(|(id, path)| (path.clone(), id)).collect();
-        let mut unseen = Vec::new();
-        let paths = Mutex::new(Vec::new());
-        ignore::WalkBuilder::new(&self.root).hidden(false).threads(8).build_parallel().run(|| {
-            Box::new(|entry| {
-                if let Ok(entry) = entry
-                    && (Language::is_script(entry.path()) || Language::of(entry.path()).is_some())
-                {
-                    paths.lock().unwrap_or_else(|broken| broken.into_inner()).push(entry.into_path());
-                }
-                ignore::WalkState::Continue
-            })
-        });
-        let mut paths = paths.into_inner().unwrap_or_else(|broken| broken.into_inner());
-        paths.sort_unstable();
-        for path in &paths {
-            let is_script = Language::is_script(path);
-            let Ok(relative) = path.strip_prefix(&self.root) else { continue };
-            let relative = relative.to_string_lossy().replace('\\', "/");
-            let language = Language::of(path).map(|_| match whole.get(&relative) {
-                None => Some(Why::NoReader),
-                Some(false) => Some(Why::Errors),
-                Some(true) if known.get(&relative).is_some_and(|file| self.skipped.contains_key(file)) => {
-                    Some(Why::LeftOut)
-                }
-                Some(true) => None,
-            });
-            // Of a script it is told what is not known of itself, and what is of the Python in it.
-            let whys: Vec<Why> =
-                language.flatten().into_iter().chain(is_script.then_some(Why::InScript)).collect();
-            if whys.is_empty() {
-                continue;
-            }
-            let next = self.files.len() as u32;
-            let file = *known.entry(relative.clone()).or_insert_with(|| {
-                self.files.push(relative);
-                next
-            });
-            unseen.extend(whys.into_iter().map(|why| (file, why, path)));
-        }
-        let read = unseen.into_par_iter().filter_map(|(file, why, path)| {
-            let text = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
-            (why != Why::InScript || text.contains("python")).then_some(Unseen { file, why, text })
-        });
-        self.unseen = read.collect();
     }
 
     /// Says why nothing is known of these lines: no reader has understood them. To be asked when none is left to read.
     pub fn why_unknown(&self, file: &Path, first: usize, last: usize) -> Option<&'static str> {
-        let file = self.number(file)?;
-        let mut here = self.unseen.iter().filter(|unseen| unseen.file == file);
-        let why = here.find(|unseen| unseen.why != Why::InScript)?.why;
+        let file = file.strip_prefix(&self.root).unwrap_or(file).to_string_lossy().replace('\\', "/");
         let meets = |(from, to): &(u32, u32)| *from as usize <= last && first <= *to as usize;
-        Some(match why {
-            Why::NoReader => "callers and callees can't be indexed: nothing in this build compiles this file",
-            Why::Errors => {
-                "indexing callers and callees failed: the compiler found errors here and did not come to an end"
+        match self.status(&file, None) {
+            Status::Unread => {
+                Some("callers and callees can't be indexed: nothing in this build compiles this file")
             }
-            Why::LeftOut if self.skipped.get(&file)?.iter().any(meets) => {
-                "callers and callees can't be indexed: this build leaves these lines out"
+            Status::Errors => Some(
+                "indexing callers and callees failed: the compiler found errors here and did not come to an end",
+            ),
+            Status::Read(left_out) if left_out.iter().any(meets) => {
+                Some("callers and callees can't be indexed: this build leaves these lines out")
             }
-            Why::LeftOut | Why::InScript => return None,
-        })
+            Status::Read(_) => None,
+        }
     }
 
     /// Whose code a file has.
     pub(super) fn language(&self, file: u32) -> Option<Language> {
         Language::of(Path::new(self.files.get(file as usize)?))
-    }
-
-    /// The lines of unseen text of one language where this word stands outside of a comment.
-    pub(super) fn unseen_places(&self, language: Language, word: &str) -> Vec<(Why, u32, u32)> {
-        let part = |c: char| c.is_alphanumeric() || c == '_' || c == '-' && language.is_shell();
-        let in_file = |unseen: &Unseen| {
-            let (text, mut places) = (&unseen.text, Vec::new());
-            let (mut line, mut counted) = (1, 0);
-            for (at, _) in text.match_indices(word) {
-                if text[..at].ends_with(part) || text[at + word.len()..].starts_with(part) {
-                    continue;
-                }
-                line += text[counted..at].matches('\n').count() as u32;
-                counted = at;
-                let begins = text[..at].rfind('\n').map_or(0, |end| end + 1);
-                let left_out = || {
-                    let mut parts = self.skipped.get(&unseen.file).into_iter().flatten();
-                    parts.any(|(first, last)| (*first..=*last).contains(&line))
-                };
-                if !text[begins..at].contains(language.comment())
-                    && (unseen.why != Why::LeftOut || left_out())
-                {
-                    places.push((unseen.why, unseen.file, line));
-                }
-            }
-            places
-        };
-        if word.is_empty() {
-            return Vec::new();
-        }
-        let ours = |unseen: &&Unseen| match unseen.why {
-            Why::InScript => language == Language::Python,
-            _ => self.language(unseen.file) == Some(language),
-        };
-        self.unseen.par_iter().filter(ours).flat_map_iter(in_file).collect()
     }
 
     pub(super) fn callers(&self, function: u32) -> &[Edge] {

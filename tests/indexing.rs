@@ -22,6 +22,7 @@ fn tree(folder: &Path, name: &str, build: &str) -> (PathBuf, PathBuf, Trees) {
     std::fs::create_dir(&stores).unwrap();
     let file = root.join("a.cpp");
     std::fs::write(&file, TEXT).unwrap();
+    std::fs::write(root.join("b.cpp"), "// work\nint x = work();\n").unwrap();
     let store = stores.join("base.db");
     let told =
         format!("H\ta.cpp\t{}\nF\tcpp|work\ta.cpp\t1\t3\td\twork\tint ()\nZ\ta.cpp\twhole\n", state(TEXT));
@@ -41,15 +42,20 @@ fn tree(folder: &Path, name: &str, build: &str) -> (PathBuf, PathBuf, Trees) {
 /// All that is said of its function: in full, in short, and of what is known by a name.
 fn told(file: &Path) -> [String; 3] {
     let work = [Written { file, first: 1, last: 3, name: "work" }];
+    let (behind, short) = callers(&work, Instant::now());
     [
         calls(file, 1, 3, Instant::now()).unwrap_or_default(),
-        callers(&work, Instant::now()).0,
+        behind + short[0].as_deref().unwrap_or_default(),
         tied(file, &[1], Instant::now()).unwrap_or_default(),
     ]
 }
 
+/// Where the name stands is told also when nothing else is known.
+const NAMES: &str = "name also at, by the text alone: called at b.cpp:2\n";
+
 fn said(how: &str) -> [String; 3] {
-    ["callers and callees", "callers", "uses by name"].map(|what| format!("indexing {what} {how}\n"))
+    let said = [("callers and callees", NAMES), ("callers", NAMES), ("uses by name", "")];
+    said.map(|(what, names)| format!("indexing {what} {how}\n{names}"))
 }
 
 #[test]
@@ -81,7 +87,8 @@ fn loading_is_told_from_what_failed() {
     assert_eq!(answer, "indexing has not completed\n");
     let_go(held);
     let end = Instant::now() + Duration::from_secs(20);
-    while told(&good)[0] != "called by nothing the compiler sees\n" {
+    let known = format!("called by nothing a compiler has read\n{NAMES}");
+    while told(&good)[0] != known {
         assert!(Instant::now() < end, "{:?}", told(&good));
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -102,7 +109,7 @@ fn loading_is_told_from_what_failed() {
     assert_eq!(told(&bad), failed);
     let_go(held);
     let end = Instant::now() + Duration::from_secs(20);
-    while told(&bad)[0] != "called by nothing the compiler sees\n" {
+    while told(&bad)[0] != known {
         assert!(Instant::now() < end, "{:?}", told(&bad));
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -110,5 +117,15 @@ fn loading_is_told_from_what_failed() {
     let elsewhere = folder.path().join("b.cpp");
     std::fs::write(&elsewhere, TEXT).unwrap();
     let all = format!("indexing callers and callees failed: {broken}\n");
-    assert_eq!(told(&elsewhere), [all, String::new(), String::new()]);
+    let short = format!("indexing callers failed: {broken}\n");
+    assert_eq!(told(&elsewhere), [all, short, String::new()]);
+
+    // A tree that nobody keeps facts of, and in which nobody will.
+    let alone = folder.path().join("alone");
+    std::fs::create_dir_all(alone.join(".git")).unwrap();
+    std::fs::write(alone.join("a.kt"), "fun work() = 1\n").unwrap();
+    let (behind, short) =
+        callers(&[Written { file: &alone.join("a.kt"), first: 1, last: 1, name: "work" }], Instant::now());
+    assert_eq!(behind, format!("indexing callers failed: {broken}\n"));
+    assert_eq!(short[0].as_deref(), Some("its name stands nowhere else in code\n"));
 }

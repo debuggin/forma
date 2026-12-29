@@ -28,8 +28,6 @@ pub(super) struct States {
     /// Of the files with such pieces, those that a unit without errors tells of the newest state.
     whole: HashSet<u32>,
     mixed: HashSet<u32>,
-    /// The files of which there is a last whole reading.
-    kept: HashSet<u32>,
 }
 
 impl States {
@@ -52,7 +50,6 @@ impl States {
                 all.push(sha256.to_string());
             }
         }
-        states.kept = kept.keys().copied().collect();
         for (file, read) in reads {
             let mut all: Vec<String> = read.iter().map(|(state, _)| state.clone()).collect();
             for state in kept.remove(file).unwrap_or_default() {
@@ -143,11 +140,6 @@ impl States {
     /// Whether a unit without errors tells this piece of the newest state. It is known of the mixed files only.
     pub fn is_whole(&self, piece: u32) -> bool {
         self.whole.contains(&piece)
-    }
-
-    /// Whether a last whole reading tells of this file.
-    pub fn is_kept(&self, file: u32) -> bool {
-        self.kept.contains(&file)
     }
 
     /// The state itself, by the SHA-256 of the file.

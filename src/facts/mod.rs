@@ -17,6 +17,7 @@ mod reader;
 mod states;
 pub mod store;
 mod trees;
+mod words;
 
 pub use answer::Lines;
 pub use diff::Both;
@@ -25,18 +26,20 @@ pub use language::{LANGUAGES, Language, Reader};
 pub use places::{Places, start as start_reader};
 pub use reader::Readers;
 pub use trees::{Base, Known, Projects, Trees, working_tree};
+pub use words::Now;
 
 use crate::holders;
 use anyhow::Result;
 use commands::Commands;
 use files::{Files, Seen};
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, RwLock, RwLockReadGuard, Weak};
 use std::time::Instant;
 use store::Store;
+use words::{Code, Names};
 
 /// Gives the bytes of files as they were before a change, of those that were there.
 pub type Old<'a> = dyn Fn(&[&String]) -> HashMap<String, Vec<u8>> + 'a;
@@ -98,6 +101,35 @@ pub struct Written<'a> {
     pub first: usize,
     pub last: usize,
     pub name: &'a str,
+}
+
+/// What the graph has in some lines of a file.
+enum Found {
+    Function(u32),
+    Type(u32),
+    Value(u32),
+    /// No compiler has told of anything there.
+    Nothing,
+}
+
+/// Where the names of these functions stand in a tree of which nothing is known yet. One line for each.
+pub fn by_name(root: &Path, asked: &[Written]) -> Vec<String> {
+    let root = Facts::real(root);
+    let named = |one: &Written| {
+        let (file, code) = (Facts::real(one.file), Code::of(one.file)?);
+        let path = file.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/");
+        Some((code, answer::word(Language::of(one.file), one.name).to_string(), path))
+    };
+    let named: Vec<_> = asked.iter().map(named).collect();
+    let mut names = Names::default();
+    named.iter().flatten().for_each(|(code, name, _)| names.add(*code, name, false));
+    let now = Now::of_unread(&root, &names);
+    let line = |(one, named): (&Written, &Option<(Code, String, String)>)| {
+        let Some((code, name, path)) = named else { return String::new() };
+        let own = (path.as_str(), one.first as u32, one.last as u32);
+        answer::untold("", &now.places(*code, name, own, &HashSet::new()))
+    };
+    asked.iter().zip(&named).map(line).collect()
 }
 
 pub struct Facts {
@@ -254,16 +286,71 @@ impl Facts {
             about.names.extend(of.names);
         }
         let behind = self.renew(&about, since);
-        let graph = self.graph();
-        let told = files.iter().zip(asked).map(|(file, one)| {
-            let state = self.path(file).and_then(|path| self.state(&path));
-            let name = Some(one.name.to_string());
-            let lines = answer::Lines { first: one.first, last: one.last, state, name };
-            graph.callers_in_short(graph.function_at(file, &lines)?)
+        let asked: Vec<Written> =
+            files.iter().zip(asked).map(|(file, one)| Written { file, ..*one }).collect();
+        let (graph, found, now) = self.look_up(&asked);
+        let told = asked.iter().zip(&found).map(|(one, found)| match found {
+            Found::Function(id) => {
+                about.files.extend(graph.used_before(*id, &now).into_iter().map(String::from));
+                Some(graph.callers_in_short(*id, &now))
+            }
+            Found::Value(id) => Some(graph.answer_value(*id, &now)),
+            Found::Type(_) => None,
+            Found::Nothing => self.untold(&graph, one, &now, &behind),
         });
         let told: Vec<Option<String>> = told.collect();
-        let shown: String = told.iter().flatten().map(|one| format!("{one}\n")).collect();
+        let shown: String = told.iter().flatten().map(String::as_str).collect();
         (self.say(&behind, &about, &shown), told)
+    }
+
+    /// What there is of these functions and types, and where their names stand in code that is not read.
+    fn look_up(&self, asked: &[Written]) -> (Arc<Graph>, Vec<Found>, Now) {
+        let graph = self.graph();
+        let mut names = Names::default();
+        let mut found = Vec::new();
+        for one in asked {
+            let state = self.path(one.file).and_then(|path| self.state(&path));
+            let name = Some(one.name.to_string()).filter(|name| !name.is_empty());
+            let lines = answer::Lines { first: one.first, last: one.last, state, name };
+            let here = graph
+                .function_at(one.file, &lines)
+                .map(Found::Function)
+                .or_else(|| graph.type_at(one.file, &lines).map(Found::Type))
+                .or_else(|| graph.value_at(one.file, &lines).map(Found::Value))
+                .unwrap_or(Found::Nothing);
+            let name = match here {
+                Found::Function(id) => graph.word_of_function(id),
+                Found::Type(id) | Found::Value(id) => graph.word_of_thing(id),
+                Found::Nothing => answer::word(Language::of(one.file), one.name),
+            };
+            if let Some(code) = Code::of(one.file).filter(|_| !name.is_empty()) {
+                names.add(code, name, !matches!(here, Found::Nothing));
+            }
+            found.push(here);
+        }
+        let now = Now::new(&graph, self.shared.seen(), &self.built, &names);
+        (graph, found, now)
+    }
+
+    /// What is said of lines of which no compiler has told: why, once all is read, and where the name stands.
+    fn untold(&self, graph: &Graph, one: &Written, now: &Now, behind: &Behind) -> Option<String> {
+        let (code, path) = (Code::of(one.file)?, self.path(one.file)?);
+        let name = answer::word(Language::of(one.file), one.name);
+        if name.is_empty() {
+            return None;
+        }
+        let has_reader = Language::of(one.file).is_some_and(|language| self.reads(language));
+        let why = (has_reader && behind.is_empty())
+            .then(|| graph.why_unknown(one.file, one.first, one.last))
+            .flatten()
+            .unwrap_or("no compiler has told who calls it");
+        let own = (path.as_str(), one.first as u32, one.last as u32);
+        Some(answer::untold(why, &now.places(code, name, own, &HashSet::new())))
+    }
+
+    /// Whether there is a reader for a language. Without any the facts are taken as they are.
+    fn reads(&self, language: Language) -> bool {
+        self.reader.is_none() || self.shared.readers().iter().any(|(known, _)| known.language == language)
     }
 
     /// Who uses what is made in these lines and known by a name, as a table or a setting.
@@ -301,23 +388,23 @@ impl Facts {
             let here = all.iter().find(|one| one.first == first && one.last == last);
             name = here.map(|one| one.name.clone());
         }
-        let about = About::one(file, self.path(file), name.as_deref());
-        let behind = self.renew(&about, since);
-        let Some(language) = Language::of(file) else { return (behind, about, None) };
-        if self.reader.is_some() && !self.shared.readers().iter().any(|(known, _)| known.language == language)
-        {
+        let mut about = About::one(file, self.path(file), name.as_deref());
+        let mut behind = self.renew(&about, since);
+        if Language::of(file).is_some_and(|language| !self.reads(language)) {
             // The search reports the missing tool once, even for hits outside a function.
-            return (Behind::default(), about, None);
+            behind = Behind::default();
         }
-        let graph = self.graph();
-        let state = self.path(file).and_then(|path| self.state(&path));
-        let lines = answer::Lines { first, last, state, name };
-        let function = graph.function_at(file, &lines).map(|function| graph.answer(function));
-        let answer = function.or_else(|| graph.type_at(file, &lines).map(|id| graph.answer_type(id, last)));
-        let answer = answer.or_else(|| {
-            let why = behind.is_empty().then(|| graph.why_unknown(file, first, last)).flatten()?;
-            Some(format!("{why}\n"))
-        });
+        let one = Written { file, first, last, name: name.as_deref().unwrap_or_default() };
+        let (graph, found, now) = self.look_up(std::slice::from_ref(&one));
+        let answer = match found[0] {
+            Found::Function(id) => {
+                about.files.extend(graph.used_before(id, &now).into_iter().map(String::from));
+                Some(graph.answer(id, &now))
+            }
+            Found::Type(id) => Some(graph.answer_type(id, last, &now)),
+            Found::Value(id) => Some(graph.answer_value(id, &now)),
+            Found::Nothing => self.untold(&graph, &one, &now, &behind),
+        };
         (behind, about, answer)
     }
 
@@ -357,7 +444,12 @@ impl Facts {
             both.names.insert(path.clone(), names.collect());
         }
         let changed = graph.changed(&changes, &both);
-        let mut out = graph.untouched_by(&changes, &changed, &both);
+        let mut names = Names::default();
+        for (file, name) in graph.names_of(&changed) {
+            graph.code(file).into_iter().for_each(|code| names.add(code, name, true));
+        }
+        let now = Now::new(&graph, self.shared.seen(), &self.built, &names);
+        let mut out = graph.untouched_by(&changes, &changed, &both, &now);
         if let Some(names) = self.known() {
             out += &names.untouched(&graph, &changes, &graph.exports_in(&changed), old);
         }

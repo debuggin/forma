@@ -3,6 +3,9 @@
 
 mod keys;
 mod sql;
+mod words;
+
+pub use words::{How, uses};
 
 use ast_grep_core::tree_sitter::LanguageExt;
 use ast_grep_language::{Language, SupportLang};
@@ -180,6 +183,16 @@ pub fn language(path: &Path) -> Option<Lang> {
     };
     let lang = Lang::Known(known);
     (kinds(lang).is_some() || matches!(known, SupportLang::Json | SupportLang::Yaml)).then_some(lang)
+}
+
+/// Whether functions can be written in it.
+pub fn has_functions(lang: Lang) -> bool {
+    lang == Lang::Batch || kinds(lang).is_some_and(|kinds| !kinds.functions.is_empty())
+}
+
+/// Whether the syntax tells what a word in it is.
+pub fn has_grammar(lang: Lang) -> bool {
+    grammar(lang).is_some()
 }
 
 fn grammar(lang: Lang) -> Option<tree_sitter::Language> {

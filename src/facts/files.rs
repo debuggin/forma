@@ -261,6 +261,11 @@ impl Seen {
         self.now.iter().filter(|(_, stamp)| !stamp.ignored).map(|(path, _)| path.as_str())
     }
 
+    /// The paths of all files there are now.
+    pub fn files(&self) -> impl Iterator<Item = &str> {
+        self.now.keys().map(String::as_str)
+    }
+
     /// The hash of a file as it is now, if it is there.
     pub fn state(&self, file: &str) -> Option<&str> {
         self.now.get(file).map(|stamp| stamp.sha256.as_str())

@@ -8,7 +8,6 @@ use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard};
-use std::time::Instant;
 
 /// The tree that was built, by whose compile databases all others are read, and the folder the facts are kept in.
 pub struct Base {
@@ -142,10 +141,9 @@ impl Projects {
         self.open().iter().find_map(|trees| trees.tree(file)).map(|(_, root, _)| root)
     }
 
-    /// What there is on a file's tree now. When nobody loads it yet, that begins here, and a question waits for it no longer
-    /// than until then.
-    pub fn known(&self, file: &Path, until: Instant) -> Known {
-        self.open().iter().find_map(|trees| trees.known(file, until)).unwrap_or(Known::NoTree)
+    /// What there is on a file's tree now. When nobody loads it yet, that begins here, and no question waits for it.
+    pub fn known(&self, file: &Path) -> Known {
+        self.open().iter().find_map(|trees| trees.known(file)).unwrap_or(Known::NoTree)
     }
 
     /// Whether some reader lacks what it needs.
@@ -256,7 +254,7 @@ impl Trees {
     }
 
     /// The same without loading them here; another thread does that.
-    fn known(&self, file: &Path, until: Instant) -> Option<Known> {
+    fn known(&self, file: &Path) -> Option<Known> {
         let (home, root, tree) = self.tree(file)?;
         let step = self.step(home, &root, &tree);
         // What has failed is so until another try has come to its end.
@@ -268,17 +266,7 @@ impl Trees {
         } else if let Step::Known(known @ (Known::Loaded(_) | Known::Failed(_))) = step {
             return Some(known);
         }
-        if failed.is_some() {
-            return failed;
-        }
-        tree.wait(Some(until));
-        let state = lock(&tree.state);
-        Some(match (&state.facts, &state.failed) {
-            _ if state.is_loading => Known::Loading,
-            (_, Some(failed)) => Known::Failed(failed.why.clone()),
-            (Some(facts), _) => Known::Loaded(facts.clone()),
-            _ => Known::Loading,
-        })
+        Some(failed.unwrap_or(Known::Loading))
     }
 }
 
@@ -290,7 +278,7 @@ impl Project {
             match self.step(home, &root, &tree) {
                 Step::Known(Known::Loaded(facts)) => return Ok(Some(facts)),
                 Step::Known(Known::Failed(why)) => bail!(why),
-                Step::Known(_) => tree.wait(None),
+                Step::Known(_) => tree.wait(),
                 Step::Ours => self.load(home, &root, &tree),
             }
         }
@@ -467,18 +455,10 @@ fn is_ours(file: &str) -> bool {
 }
 
 impl Tree {
-    /// Waits until nobody loads, or no longer than `until`.
-    fn wait(&self, until: Option<Instant>) {
-        let mut state = lock(&self.state);
-        while state.is_loading {
-            state = match until.map(|until| until.saturating_duration_since(Instant::now())) {
-                None => self.ended.wait(state).unwrap_or_else(|broken| broken.into_inner()),
-                Some(left) if left.is_zero() => return,
-                Some(left) => {
-                    self.ended.wait_timeout(state, left).unwrap_or_else(|broken| broken.into_inner()).0
-                }
-            };
-        }
+    /// Waits until nobody loads.
+    fn wait(&self) {
+        let loads = |state: &mut State| state.is_loading;
+        drop(self.ended.wait_while(lock(&self.state), loads));
     }
 }
 
@@ -575,10 +555,10 @@ mod tests {
         conn.execute_batch("PRAGMA user_version = 0; BEGIN IMMEDIATE").unwrap();
         std::thread::scope(|scope| {
             let loads = scope.spawn(|| projects.of(&slow).unwrap().is_some());
-            while !matches!(projects.known(&slow, Instant::now()), Known::Loading) {}
+            while !matches!(projects.known(&slow), Known::Loading) {}
             // One that comes in has to write itself into the list.
             projects.put(project(folder.path(), "new"));
-            assert!(matches!(projects.known(&quick, Instant::now()), Known::Loaded(_)));
+            assert!(matches!(projects.known(&quick), Known::Loaded(_)));
             assert!(projects.languages(&folder.path().join("new")).is_some());
             assert!(!loads.is_finished());
             conn.execute_batch(&format!("PRAGMA user_version = {}; COMMIT", store::VERSION)).unwrap();

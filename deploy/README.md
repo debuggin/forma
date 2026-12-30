@@ -2,8 +2,9 @@
 
 Forma runs as a single server per machine, shared by all the agents on it. It doesn't run in a container, because it
 reads files where the agents work on them and calls the compilers installed there. The scripts in this folder build the
-server, start it, and register it with your agents. They run on Linux and, in Git Bash, on Windows, and need Python 3.11
-or newer. Nobody has tried them on macOS yet.
+server, start it, and register it with your agents. They run on Linux, macOS and Windows (in Git Bash), and need
+Python 3.11 or newer. The [release archives](https://github.com/debuggin/forma#install-from-a-release) include
+the built programs, `run.sh` and `install.sh`. Use `build.sh` only in a source checkout.
 
 | Script | What it does |
 |---|---|
@@ -63,8 +64,7 @@ a reader whose tools are missing if none of your projects needs it and no earlie
 Unpack the LLVM archive in your home directory or in `/opt`, and keep the name of its folder. An installer that contains only
 the compiler may lack the libraries. Forma looks for tools next to the compilers on your `PATH` and in the project's
 compilation database, in the usual installation folders, on Windows also where Visual Studio and the SDK say they are
-installed, and on macOS in both of Homebrew's folders and wherever `xcrun` says the SDK is. None of this has been tried on
-macOS.
+installed, and on macOS in both of Homebrew's folders and wherever `xcrun` says the SDK is.
 
 If there are several suitable versions, Forma takes the newest. To choose one yourself, set a variable such as `GOROOT`,
 `DOTNET_ROOT`, `CARGO`, `RUSTC` or `CMAKE_PREFIX_PATH`. If it is set in several places, the first of these counts:
@@ -200,7 +200,8 @@ taskkill //F //PID "$(cat ~/.forma/forma.pid)"    # Windows, in the shell of Git
 To check from elsewhere whether the server is up, send it any request without the token. The answer is a 401, whatever
 the address, and on purpose nothing more: whoever has no token learns nothing except that the server is there.
 
-To install a new version, run `build.sh` and then `run.sh`. The running server finishes the requests it has already
+To install a new version, unpack its archive into `~/.forma` or run `build.sh` in a source checkout. Then run
+`run.sh` from the corresponding `deploy` folder. The running server finishes the requests it has already
 accepted and exits, the new one takes its place, and the previous programs are moved to a folder named `old`. If the new
 server doesn't start, `run.sh` says why, restores and starts the old one, and leaves the programs that failed in a
 folder named `failed`.
@@ -268,4 +269,4 @@ The agents connect to their MCP servers before the hook has finished, so the fir
 | `agy -p` | No |
 
 To be certain, run `run.sh` first. Every later session has Forma from the start. The hook was tried with Codex and
-Antigravity on Windows, not yet on Linux.
+Antigravity on Windows. The release tests on all three systems use a test client in place of an agent account.

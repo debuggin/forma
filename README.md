@@ -4,6 +4,8 @@
 [![Linux x64 tests on main](https://github.com/debuggin/forma/actions/workflows/linux-x64.yml/badge.svg?branch=main)](https://github.com/debuggin/forma/actions/workflows/linux-x64.yml)
 [![Linux arm64 tests on main](https://github.com/debuggin/forma/actions/workflows/linux-arm64.yml/badge.svg?branch=main)](https://github.com/debuggin/forma/actions/workflows/linux-arm64.yml)
 [![macOS Intel tests on main](https://github.com/debuggin/forma/actions/workflows/macos.yml/badge.svg?branch=main)](https://github.com/debuggin/forma/actions/workflows/macos.yml)
+[![Release and its tests](https://github.com/debuggin/forma/actions/workflows/release.yml/badge.svg?event=push)](https://github.com/debuggin/forma/actions/workflows/release.yml)
+[![Latest version](https://img.shields.io/github/v/release/debuggin/forma)](https://github.com/debuggin/forma/releases/latest)
 [![MIT licence](https://img.shields.io/github/license/debuggin/forma)](LICENSE)
 
 Forma is a code search server for AI agents that also shows them what a change could break. Agents grep as they always
@@ -51,21 +53,49 @@ and the agent's change has to fit it.
 
 ## Start it
 
-You need Git, Rust 1.96 or newer, a C compiler and its development headers, Python 3.11 or newer and OpenSSL, which comes
-with Git Bash. Windows and Linux have been tried. On macOS the scripts look in Homebrew's folders and use the SDK
-selected by Xcode. **macOS is untried.** There is deliberately no Dockerfile, because Forma has to run where your
-agents' working copies and your compilers are.
+You need Git, Python 3.11 or newer and OpenSSL. Run these commands in a shell on Linux or macOS, or in Git Bash
+on Windows. Git Bash comes with OpenSSL. On Linux, Forma uses `ps` to check which process it is about to stop.
+If `ps` is missing, install it (`procps` on Debian and Ubuntu).
 
-On a Mac with Apple silicon, build Forma from source as well, as [deploy/README.md](deploy/README.md#build) explains;
-we don't test it there.
+Forma runs on the machine with your working copies and compilers.
 
-On Windows, run all of these commands in Git Bash:
+### Install from a release
+
+Download the archive for your machine from the [latest release](https://github.com/debuggin/forma/releases/latest).
+Compare its SHA-256 hash with the line for that file in `SHA256SUMS`.
+
+| System | Archive ends in |
+|---|---|
+| Windows x64 | `-windows-x64.tar.gz` |
+| Linux x64 or Arm64 | `-linux-x64.tar.gz` or `-linux-arm64.tar.gz` |
+| macOS on Intel | `-macos-x64.tar.gz` |
+
+On a Mac with Apple silicon, [build Forma from source](#build-from-source); we don't test it there.
+
+In the download folder, use the name of the archive in place of `FILE.tar.gz`.
+
+```sh
+mkdir -p ~/.forma
+tar -xzf FILE.tar.gz -C ~/.forma
+cd ~/.forma
+```
+
+### Build from source
+
+For a source build you also need Rust 1.96 or newer, a C compiler and its development headers.
+[The build instructions](deploy/README.md#build) list the tools for the optional readers.
 
 ```sh
 git clone https://github.com/debuggin/forma.git && cd forma
-
 sh deploy/build.sh                             # takes several minutes
-openssl rand -hex 32 > ~/.forma/token.txt
+```
+
+### Start the server
+
+After either installation, stay in that folder. Generate a token on the first install only.
+
+```sh
+test -f ~/.forma/token.txt || openssl rand -hex 32 > ~/.forma/token.txt
 sh deploy/run.sh
 ```
 
@@ -88,9 +118,9 @@ background. All worktrees of a repository share one project.
 
 The project has to be ready for a local build: C++ needs a `compile_commands.json`, Rust a `Cargo.lock`, Go its modules,
 and C# restored projects. For TypeScript and JavaScript, Forma needs Node.js 18 or newer and brings its own copy of the
-TypeScript compiler. If a tool is missing, the build tells you how to install it or where to download it, and so do the
-session hook and any search in the language concerned. Once you have installed it, run `sh deploy/build.sh` and
-`sh deploy/run.sh` again. [deploy/README.md](deploy/README.md#settings) explains which folders Forma skips and
+TypeScript compiler. If a tool is missing, the session hook and searches in that language tell you how to get it.
+After installing it, run `sh deploy/run.sh anew`. If you built from source and the build skipped a reader,
+run `sh deploy/build.sh` first. [deploy/README.md](deploy/README.md#settings) explains which folders Forma skips and
 how to set a project up ahead of time with `sh deploy/run.sh add ../harbour`.
 
 **Reading a project can run code from it.** To learn what the compiler knows, Forma starts `cargo check` for Rust, which runs

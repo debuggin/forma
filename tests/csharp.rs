@@ -44,10 +44,14 @@ struct Cases {
 /// The made-up projects, built, with their command lines kept.
 fn built() -> Cases {
     let folder = tempfile::tempdir().unwrap();
-    let (root, commands) = (folder.path().join("tree"), folder.path().join("commands"));
+    // Exercise two spellings even when Windows hasn't given us a short name for the temp folder.
+    let root = folder.path().join(".").join("tree");
     copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("readers/csharp/cases"), &root);
     std::fs::write(root.join(".gitignore"), "bin/\nobj/\n").unwrap();
     run(Command::new("git").arg("-C").arg(&root).args(["init", "-q"]));
+    // The reader records full paths. Use the server's spelling when moving them to another tree.
+    let root = forma::facts::working_tree(&root).unwrap();
+    let commands = root.parent().unwrap().join("commands");
     let version = run(Command::new("dotnet").arg("--version").current_dir(&root));
     let framework = format!("-p:CasesFramework=net{}.0", version.split('.').next().unwrap());
     let build = ["build", "app/app.csproj", "-nologo", "--disable-build-servers", &framework];
@@ -197,11 +201,10 @@ fn another_tree_is_read_with_the_files_it_has() {
     let other = cases.commands.join("other");
     copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("readers/csharp/cases"), &other);
     let kept = std::fs::read_to_string(cases.commands.join("compile_commands.json")).unwrap();
-    let slashes = |path: &Path| path.to_string_lossy().replace('\\', "/");
     let mut commands: Vec<serde_json::Value> = serde_json::from_str(&kept).unwrap();
     for command in &mut commands {
-        command["file"] =
-            command["file"].as_str().unwrap().replace(&slashes(&cases.root), &slashes(&other)).into();
+        let project = Path::new(command["file"].as_str().unwrap()).strip_prefix(&cases.root).unwrap();
+        command["file"] = other.join(project).to_string_lossy().replace('\\', "/").into();
         for word in command["arguments"].as_array_mut().unwrap() {
             *word = word
                 .as_str()

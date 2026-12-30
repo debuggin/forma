@@ -9,6 +9,9 @@ import sys
 import tarfile
 import tomllib
 
+sys.path.insert(0, str(Path("deploy").resolve()))
+import forma_tools
+
 platform = sys.argv[1]
 version = tomllib.loads(Path("Cargo.toml").read_text("utf-8"))["package"]["version"]
 if os.getenv("TAG") and os.environ["TAG"] != f"v{version}":
@@ -90,7 +93,11 @@ os.environ.update(FORMA_CPP=str(new / ("forma-cpp" + exe)),
                   FORMA_CSHARP=str(new / "forma-csharp" / ("forma-csharp" + exe)),
                   FORMA_PYREFLY=str(new / ("pyrefly" + exe)),
                   FORMA_TEST_PROGRAM=str(new / ("forma" + exe)))
-run("cargo", "test", "--locked", "--test", "cpp", "--test", "csharp", "--", "--ignored")
+# The .NET launcher needs the SDK's root even when dotnet is on PATH, just as at server startup.
+reader_env, missing = forma_tools.runtime(forma_tools.Tools(os.environ.copy()), ["csharp"])
+if missing:
+    sys.exit(missing["csharp"])
+run("cargo", "test", "--locked", "--test", "cpp", "--test", "csharp", "--", "--ignored", env=reader_env)
 run("cargo", "test", "--locked", "-p", "forma-python", "--", "--ignored")
 run("go", "-C", "readers/go", "test")
 # The first test needs the original npm layout, the second the bundled compiler.

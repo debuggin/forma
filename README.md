@@ -1,8 +1,9 @@
 # Forma
 
-[![Linux tests on main](https://github.com/debuggin/forma/actions/workflows/linux.yml/badge.svg?branch=main)](https://github.com/debuggin/forma/actions/workflows/linux.yml)
-[![Windows tests on main](https://github.com/debuggin/forma/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/debuggin/forma/actions/workflows/windows.yml)
-[![macOS tests on main](https://github.com/debuggin/forma/actions/workflows/macos.yml/badge.svg?branch=main)](https://github.com/debuggin/forma/actions/workflows/macos.yml)
+[![Windows x64 tests on main](https://github.com/debuggin/forma/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/debuggin/forma/actions/workflows/windows.yml)
+[![Linux x64 tests on main](https://github.com/debuggin/forma/actions/workflows/linux-x64.yml/badge.svg?branch=main)](https://github.com/debuggin/forma/actions/workflows/linux-x64.yml)
+[![Linux arm64 tests on main](https://github.com/debuggin/forma/actions/workflows/linux-arm64.yml/badge.svg?branch=main)](https://github.com/debuggin/forma/actions/workflows/linux-arm64.yml)
+[![macOS Intel tests on main](https://github.com/debuggin/forma/actions/workflows/macos.yml/badge.svg?branch=main)](https://github.com/debuggin/forma/actions/workflows/macos.yml)
 [![MIT licence](https://img.shields.io/github/license/debuggin/forma)](LICENSE)
 
 Forma is a code search server for AI agents that also shows them what a change could break. Agents grep as they always
@@ -54,6 +55,9 @@ You need Git, Rust 1.96 or newer, a C compiler and its development headers, Pyth
 with Git Bash. Windows and Linux have been tried. On macOS the scripts look in Homebrew's folders and use the SDK
 selected by Xcode. **macOS is untried.** There is deliberately no Dockerfile, because Forma has to run where your
 agents' working copies and your compilers are.
+
+On a Mac with Apple silicon, build Forma from source as well, as [deploy/README.md](deploy/README.md#build) explains;
+we don't test it there.
 
 On Windows, run all of these commands in Git Bash:
 

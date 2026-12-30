@@ -48,8 +48,8 @@ Built into the readers
   (https://llvm.org)
 - Go: golang.org/x/tools, x/mod and x/sync by the Go authors, under a BSD
   licence (https://go.dev)
-- C#: nothing. It uses Roslyn, under MIT (https://github.com/dotnet/roslyn), as
-  it comes with the .NET SDK on the machine
+- C#: the SDK's Roslyn libraries, under MIT (https://github.com/dotnet/roslyn),
+  are copied next to the reader
 
 Started beside it, unchanged, and not part of it
 - Pyrefly 1.5.3 by Meta Platforms, under MIT

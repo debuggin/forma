@@ -105,4 +105,5 @@ Lua and the scripts are marked in the cases themselves, and those for `names` ar
 | Go | `go test` in `readers/go` |
 | Python | `cargo test -p forma-python -- --ignored`, with `FORMA_PYREFLY` set and Python in the PATH, since the test runs the code |
 | TypeScript, JavaScript | `node readers/typescript/test.cjs <folder of the typescript package>` |
+| Svelte | `node readers/typescript/svelte.test.cjs <folder of the installed reader>` |
 | Rust, Lua, shell, names | `cargo test --workspace` |

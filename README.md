@@ -1,5 +1,8 @@
 # Forma
 
+[![Tests on main](https://github.com/debuggin/forma/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/debuggin/forma/actions/workflows/test.yml)
+[![MIT licence](https://img.shields.io/github/license/debuggin/forma)](LICENSE)
+
 Forma is a code search server for AI agents that also shows them what a change could break. Agents grep as they always
 have and get the same hits, grouped by function. Forma fills the remaining space with complete definitions and
 shows callers and calls where the compiler knows them. It speaks
@@ -269,10 +272,18 @@ language's reader is missing, search still works, and Forma tells you what to in
 
 ## Build and test
 
-`cargo test --workspace --locked` runs all tests that need nothing but Rust, a C compiler and Git. The tests that need
-another compiler are listed in [readers/README.md](readers/README.md#tests), and `python -m unittest discover -s deploy`
-tests tool discovery, setup and startup. `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo fmt
---check` must both pass cleanly.
+`cargo test --workspace --locked` runs the tests that need only Rust, a C compiler and Git. The tests that need
+another compiler are listed in [readers/README.md](readers/README.md#tests). Run `python -m unittest discover -s deploy`
+for tool discovery, setup and startup. Set `FORMA_TEST_PROGRAM` to the built server beside its readers to include the
+test that starts Forma and asks it who calls a TypeScript function. `cargo clippy --workspace --all-targets --locked
+-- -D warnings` and `cargo fmt --all --check` must both pass cleanly.
+
+Every push to `main` runs these checks, builds the archives and tries out each one in a fresh home. For a release,
+set the version in the root package in [Cargo.toml](Cargo.toml) according to [Semantic Versioning](https://semver.org/)
+and write the changes for users in [RELEASE.md](RELEASE.md). Run **Release** by hand on `main` with the proposed
+tag (`v` followed by that version) to try everything without publishing. Pushing the matching tag runs the same
+checks and publishes the tested files with their SHA-256 checksums. The server reports its version at startup and
+in the MCP `initialize` reply.
 
 ## Origin and licence
 

@@ -1,0 +1,77 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    strategy: &platforms
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, platform: windows-x64 }
+          - { os: ubuntu-24.04, platform: linux-x64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { os: macos-26, platform: macos-arm64 }
+          - { os: macos-26-intel, platform: macos-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      # The C parser records its source paths from Cargo's registry in the binary.
+      CARGO_HOME: ${{ github.workspace }}/target/cargo
+      CMAKE_EXPORT_COMPILE_COMMANDS: 'ON'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+      - run: cargo fmt --all --check
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - run: cargo build --workspace --locked --all-targets
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build the release, test the readers and installer, and pack
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          . deploy/python.sh
+          "$python" .github/pack.py ${{ matrix.platform }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: forma-${{ matrix.platform }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  install:
+    needs: build
+    strategy: *platforms
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: forma-${{ matrix.platform }}
+      - name: Install, ask the installed program and uninstall
+        shell: bash
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} trial-${{ matrix.platform }}.py forma-*-${{ matrix.platform }}.tar.gz

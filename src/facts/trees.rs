@@ -1,7 +1,7 @@
 //! Each working tree of a repository has facts of its own, in one store with all others. A new one begins with those of the
 //! base tree. What is another there is taken from any tree that has read the same, and only the rest is read.
 
-use super::commands::{DATABASE, KEPT, Seen, seen};
+use super::commands::{DATABASE, KEPT, Seen, in_tree, seen};
 use super::store::{self, Store};
 use super::{Facts, LANGUAGES, Language, Places, Reader, Readers};
 use anyhow::{Context, Result, bail};
@@ -327,7 +327,7 @@ impl Project {
         let log = PathBuf::from(format!("{}-wal", home.store.display()));
         let mut files = vec![home.store.clone(), log];
         for from in self.readers(home).into_iter().filter_map(|reader| reader.database) {
-            files.extend(from.strip_prefix(&home.root).ok().map(|rest| root.join(rest).join(DATABASE)));
+            files.extend(in_tree(&from, &home.root, root).map(|folder| folder.join(DATABASE)));
             files.push(from.join(DATABASE));
         }
         files.iter().map(|file| seen(file).ok()).collect()

@@ -95,7 +95,7 @@ class Discovery(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()) as said:
             env, missing = tools.runtime(tools.Tools(inherited), ["csharp", "go"])
         self.assertEqual(missing, {})
-        self.assertEqual(env["DOTNET_ROOT"], str(stable.parent))
+        self.assertEqual(env["DOTNET_ROOT"], str(stable.resolve().parent))
         self.assertNotIn("GOROOT", env)
         self.assertIn(str(go.parent), env["PATH"])
         self.assertEqual(len(said.getvalue().splitlines()), 2)
@@ -292,6 +292,12 @@ class Discovery(unittest.TestCase):
             tools.prepare(self.env)
         listed.assert_not_called()
 
+    def test_database_knows_the_tree_by_either_name(self):
+        other = self.root / ".." / self.root.name
+        for root, source in [(self.root, other), (other, self.root)]:
+            self.file(self.root / "out/compile_commands.json", json.dumps([{"file": str(source / "a.cpp")}]))
+            self.assertEqual(tools.database(root), root / "out")
+
     def test_add_finds_the_build_and_preserves_explicit_settings(self):
         self.tool("go", "go version go1.27.4", "go/bin")
         self.tool("dotnet", "11.0.101 [sdk]", "dotnet")
@@ -305,12 +311,12 @@ class Discovery(unittest.TestCase):
             settings = json.loads(project.read_text("utf-8"))
             readers = settings["readers"]
             self.assertEqual(set(readers), languages)
-            self.assertEqual(Path(readers["cpp"]["commands"]), self.root / "out")
+            self.assertEqual(Path(readers["cpp"]["commands"]), self.root.resolve() / "out")
             self.assertIn("commands", run.call_args.args[0])
             self.assertEqual(readers["python"]["arguments"][0], "--pyrefly")
             readers["go"]["environment"] = {"PATH": "own"}
             self.file(project, json.dumps(settings))
-            tools.add(self.root, self.place, self.env)
+            tools.add(self.root / ".." / self.root.name, self.place, self.env)
             self.assertEqual(json.loads(project.read_text("utf-8"))["readers"]["go"], readers["go"])
             self.assertEqual(len(list(self.projects.glob("*.json"))), 1)
 

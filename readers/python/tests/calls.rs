@@ -32,7 +32,7 @@ def watch(frame, event, _):
         pair = name(frame.f_back), name(frame)
         if all(pair) and not pair[1].startswith("outside:"):
             seen.add(pair)
-sys.path.insert(0, sys.argv[1])
+sys.path.insert(0, root)
 sys.setprofile(watch)
 runpy.run_module("shop.use", run_name="__main__")
 sys.setprofile(None)
@@ -88,7 +88,8 @@ fn every_call_is_one_that_python_makes() {
     }
 
     let program = if cfg!(windows) { "python" } else { "python3" };
-    let run = Command::new(program).args(["-B", "-c", WATCH]).arg(&root).output().unwrap();
+    // Give Python a second name for the folder even where the temporary path is already its real name.
+    let run = Command::new(program).args(["-B", "-c", WATCH]).arg(root.join("shop/..")).output().unwrap();
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
     // Python knows a function by the line of its first decorator, and several of one name by nothing else.
     let mut by_place: BTreeMap<(String, String), Vec<Extent>> = BTreeMap::new();

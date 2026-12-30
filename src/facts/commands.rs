@@ -6,6 +6,7 @@
 //! What a build makes is ignored by git and most often lies only in the tree that was built. The reader of C++ looks for it
 //! in the tree it reads and then there, so that it tells the same in every tree; for the others the paths go on leading there.
 
+use super::Facts;
 use super::store::state;
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, HashMap};
@@ -45,11 +46,15 @@ pub(super) struct Commands {
     by: (String, Arc<HashMap<String, String>>),
 }
 
+/// Where another tree would keep its own database, if the build folder is in the tree.
+pub(super) fn in_tree(from: &Path, built: &Path, root: &Path) -> Option<PathBuf> {
+    Facts::real(from).strip_prefix(built).ok().map(|rest| root.join(rest))
+}
+
 impl Commands {
     pub fn new(from: &Path, built: &Path, root: &Path, copy: PathBuf, is_all: bool) -> Result<Self> {
         let (from, built, root) = (from.to_path_buf(), built.to_path_buf(), root.to_path_buf());
-        let own =
-            from.strip_prefix(&built).ok().filter(|_| is_all && root != built).map(|rest| root.join(rest));
+        let own = if is_all && root != built { in_tree(&from, &built, &root) } else { None };
         let mut commands = Self {
             from,
             own,
@@ -124,19 +129,35 @@ fn by_unit(text: &str, tree: &Path) -> Result<BTreeMap<String, (Vec<serde_json::
     let root = slashes(tree).trim_end_matches('/').to_string() + "/";
     // A source can have several.
     let mut all: BTreeMap<String, Vec<serde_json::Value>> = BTreeMap::new();
-    for command in commands {
+    let mut folders = HashMap::new();
+    for mut command in commands {
         let file = command["file"].as_str().unwrap_or_default().replace('\\', "/");
-        if file.get(..root.len()).is_some_and(|start| start.eq_ignore_ascii_case(&root)) {
-            all.entry(file[root.len()..].to_string()).or_default().push(command);
-        }
+        let here = file.get(..root.len()).is_some_and(|start| start.eq_ignore_ascii_case(&root));
+        let unit =
+            if here && !file.contains("/../") {
+                file[root.len()..].to_string()
+            } else {
+                // The build may know the tree by another name. Ask the disk once per folder, even
+                // when a source is missing, and give the reader the same paths as the server.
+                let path = Path::new(&file);
+                let Some(other) = path.ancestors().skip(1).find(|part| {
+                    *folders.entry(part.to_path_buf()).or_insert_with(|| Facts::real(part) == tree)
+                }) else {
+                    continue;
+                };
+                let rest = path.strip_prefix(other)?;
+                if rest.components().any(|c| c == std::path::Component::ParentDir) {
+                    continue;
+                }
+                rename(&mut command, other, tree);
+                slashes(rest)
+            };
+        all.entry(unit).or_default().push(command);
     }
     let with_state = |(unit, commands): (String, Vec<serde_json::Value>)| {
         let mut plain = commands.clone();
         for command in &mut plain {
-            if let Some(folder) = command["directory"].as_str() {
-                command["directory"] = replaced(folder, &slashes(tree), "", None).into();
-            }
-            move_to(command, tree, Path::new(""), None);
+            rename(command, tree, Path::new(""));
         }
         let plain: Vec<String> = plain.iter().map(ToString::to_string).collect();
         (unit, (commands, state(plain.join("\n"))))
@@ -150,23 +171,36 @@ fn kept(root: &Path) -> Vec<String> {
     walk.flatten().skip(1).map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
 }
 
+/// Another name for the same tree also applies to the working directory.
+fn rename(command: &mut serde_json::Value, from: &Path, to: &Path) {
+    if let Some(folder) = command["directory"].as_str() {
+        command["directory"] = if Path::new(folder) == from {
+            slashes(to)
+        } else {
+            replaced(folder, &slashes(from), &slashes(to), None, false)
+        }
+        .into();
+    }
+    move_to(command, from, to, None);
+}
+
 /// Makes a command of one tree one of another. Given the parts of the tree that move, all others stay.
 fn move_to(command: &mut serde_json::Value, from: &Path, to: &Path, parts: Option<&Vec<String>>) {
     let (from, to) = (slashes(from), slashes(to));
     for key in ["file", "command", "output"] {
         if let Some(text) = command[key].as_str() {
-            command[key] = replaced(text, &from, &to, parts).into();
+            command[key] = replaced(text, &from, &to, parts, key == "command").into();
         }
     }
     if let Some(words) = command.get_mut("arguments").and_then(|words| words.as_array_mut()) {
         for word in words {
-            *word = replaced(word.as_str().unwrap_or_default(), &from, &to, parts).into();
+            *word = replaced(word.as_str().unwrap_or_default(), &from, &to, parts, false).into();
         }
     }
 }
 
 /// A text in which the paths of one tree lead to another.
-fn replaced(text: &str, from: &str, to: &str, parts: Option<&Vec<String>>) -> String {
+fn replaced(text: &str, from: &str, to: &str, parts: Option<&Vec<String>>, line: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     // Paths come with either slash and, on Windows, in any case.
@@ -180,10 +214,37 @@ fn replaced(text: &str, from: &str, to: &str, parts: Option<&Vec<String>>) -> St
             })
         });
         out.push_str(&rest[..at]);
+        // A short name can expand to several words. Only a command line needs quotes, never
+        // an argument that the build already gave us on its own.
+        if moves && line && to.contains(char::is_whitespace) && !quoted(&out) {
+            let end = after.find(char::is_whitespace).unwrap_or(after.len());
+            out.push('"');
+            out.push_str(to);
+            out.push_str(&after[..end]);
+            out.push('"');
+            rest = &after[end..];
+            continue;
+        }
         out.push_str(if moves { to } else { &rest[at..at + from.len()] });
         rest = after;
     }
     out + rest
+}
+
+/// Whether a path at this point in the command line is already in quotes.
+fn quoted(before: &str) -> bool {
+    let mut quote = None;
+    let mut chars = before.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' && quote != Some('\'') {
+            chars.next();
+        } else if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && (c == '"' || (cfg!(unix) && c == '\'')) {
+            quote = Some(c);
+        }
+    }
+    quote.is_some()
 }
 
 /// Where a path that is written with forward slashes begins in a text.
@@ -238,9 +299,46 @@ mod tests {
         assert_eq!(all[0]["command"], "cc -I/two/build/made -I/two\\src\\x -I/two/src2 /two/src/a.cpp");
     }
     #[test]
+    fn expanding_a_short_name_keeps_each_compiler_argument_whole() {
+        let mut command = serde_json::json!({
+            "file": "/short/a.cpp",
+            "command": r#"cc -I/short/inc -I"/short/other inc" /short/a.cpp"#,
+        });
+        rename(&mut command, Path::new("/short"), Path::new("/long name"));
+        assert_eq!(command["file"], "/long name/a.cpp");
+        assert_eq!(
+            command["command"],
+            r#"cc -I"/long name/inc" -I"/long name/other inc" "/long name/a.cpp""#
+        );
+        move_to(&mut command, Path::new("/long name"), Path::new("/other"), None);
+        assert_eq!(command["command"], r#"cc -I"/other/inc" -I"/other/other inc" "/other/a.cpp""#);
+    }
+
+    #[test]
+    fn commands_under_another_name_of_the_tree_are_the_same() {
+        let folder = tempfile::tempdir().unwrap();
+        let tree = folder.path().join("tree");
+        std::fs::create_dir(&tree).unwrap();
+        let real = Facts::real(&tree);
+        let commands = |root: &Path| {
+            let name = slashes(root);
+            let text = serde_json::json!([{
+                "directory": format!("{name}/build"),
+                "file": format!("{name}/src/a.cpp"),
+                "arguments": ["cc", format!("-I{name}/include"), format!("{name}/src/a.cpp")],
+            }, { "file": format!("{name}-other/src/a.cpp") }]);
+            by_unit(&text.to_string(), &real).unwrap()
+        };
+        let expected = commands(&real);
+        assert_eq!(expected.keys().collect::<Vec<_>>(), ["src/a.cpp"]);
+        assert_eq!(commands(&tree.join("../tree")), expected);
+    }
+
+    #[test]
     fn a_tree_goes_by_its_own_database_and_for_the_rest_by_that_of_the_build() {
         let folder = tempfile::tempdir().unwrap();
-        let (built, own) = (folder.path().join("built"), folder.path().join("own"));
+        let real = Facts::real(folder.path());
+        let (built, own) = (real.join("built"), real.join("own"));
         let write = |tree: &Path, sources: &[(&str, &str)]| {
             let one = slashes(tree);
             let commands: Vec<serde_json::Value> = sources
@@ -255,7 +353,7 @@ mod tests {
                 .unwrap();
         };
         write(&built, &[("a.cpp", ""), ("b.cpp", ""), ("c.cpp", "")]);
-        let from = built.join("build");
+        let from = folder.path().join("built/../built/build");
         let open = |root: &Path, copy: &str| {
             Commands::new(&from, &built, root, folder.path().join(copy), true).unwrap()
         };

@@ -386,8 +386,10 @@ def program(place, key):
 
 def database(root):
     # Build directories are often ignored by git. Prefer the latest database for this tree.
+    tree = root.resolve()
     for path in sorted(root.rglob("compile_commands.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True):
-        if any(Path(c.get("file", "")).is_relative_to(root) for c in commands(path.parent)):
+        files = (Path(c["file"]) for c in commands(path.parent) if c.get("file"))
+        if any(file.is_absolute() and file.resolve().is_relative_to(tree) for file in files):
             return path.parent
     return root / "build"
 
@@ -433,7 +435,7 @@ def main_tree(root):
 
 
 def add(root, place, env, *, automatic=False, known=()):
-    here = root
+    here = root.resolve()
     root = main_tree(here)
     folder = Path(env["FORMA_PROJECTS"])
     for path, project in projects(env, include_disabled=True):

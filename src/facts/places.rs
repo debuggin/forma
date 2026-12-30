@@ -3,6 +3,8 @@
 
 use super::files::Stale;
 use std::collections::HashMap;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -261,7 +263,7 @@ fn end_with_this_program() {
 /// The same where there are no jobs: readers, and what they start, stand in a group of processes, led by one that only
 /// waits for this program to be gone and then ends all of them.
 #[cfg(unix)]
-static GROUP: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+static GROUP: std::sync::OnceLock<Option<(i32, UnixStream)>> = std::sync::OnceLock::new();
 
 #[cfg(unix)]
 fn end_with_this_program() {
@@ -276,34 +278,40 @@ fn end_with_this_program() {
 
 #[cfg(unix)]
 #[allow(unsafe_code)]
-fn watched() -> std::io::Result<i32> {
-    use std::os::fd::{AsRawFd, IntoRawFd};
+fn watched() -> std::io::Result<(i32, UnixStream)> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
     // The system closes this program's end when it is gone, however that comes about.
-    let (gone, here) = std::io::pipe()?;
+    let (gone, mut here) = UnixStream::pair()?;
     // SAFETY: the new process makes only calls that are allowed after a fork of a program with threads.
     let group = unsafe { libc::fork() };
     if group < 0 {
         return Err(std::io::Error::last_os_error());
     }
     if group == 0 {
-        // SAFETY: as above; the byte lives through the call.
+        // SAFETY: only this thread remains. The child uses only its end of the connection and
+        // calls _exit without dropping the other handles. The byte lives through both calls.
         unsafe {
+            // We never exec. Keeping even a close-on-exec pipe for git would leave the server
+            // waiting for the end of its output. Free a slot for /dev/fd where it is needed.
+            let fd = gone.as_raw_fd();
             libc::close(here.as_raw_fd());
-            if libc::setpgid(0, 0) != 0 {
+            close_fds::close_open_fds(0, &[fd]);
+            let mut byte = 0_u8;
+            if libc::setpgid(0, 0) != 0 || libc::write(fd, (&raw const byte).cast(), 1) != 1 {
                 libc::_exit(1);
             }
-            let mut byte = 0_u8;
-            while libc::read(gone.as_raw_fd(), (&raw mut byte).cast(), 1) < 0
+            while libc::read(fd, (&raw mut byte).cast(), 1) < 0
                 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
             {}
             libc::kill(0, libc::SIGKILL);
             libc::_exit(0);
         }
     }
-    // SAFETY: a plain call. Both sides do it, so that the group is there for whoever comes first.
-    unsafe { libc::setpgid(group, group) };
-    let _ = here.into_raw_fd();
-    Ok(group)
+    // Let readers join only when the leader has made the group.
+    drop(gone);
+    here.read_exact(&mut [0])?;
+    Ok((group, here))
 }
 
 /// Starts a reader, tied to this program. One that nobody waits for gives way to the work of others: its priority is a
@@ -319,7 +327,7 @@ pub fn start(command: &mut Command, is_asked: bool) -> std::io::Result<Child> {
 #[cfg(unix)]
 #[allow(unsafe_code)]
 pub fn start(command: &mut Command, is_asked: bool) -> std::io::Result<Child> {
-    if let Some(Some(group)) = GROUP.get() {
+    if let Some(Some((group, _))) = GROUP.get() {
         std::os::unix::process::CommandExt::process_group(command, *group);
     }
     let child = command.spawn()?;

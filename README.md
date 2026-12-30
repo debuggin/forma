@@ -1,6 +1,8 @@
 # Forma
 
-[![Tests on main](https://github.com/debuggin/forma/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/debuggin/forma/actions/workflows/test.yml)
+[![Linux tests on main](https://github.com/debuggin/forma/actions/workflows/linux.yml/badge.svg?branch=main)](https://github.com/debuggin/forma/actions/workflows/linux.yml)
+[![Windows tests on main](https://github.com/debuggin/forma/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/debuggin/forma/actions/workflows/windows.yml)
+[![macOS tests on main](https://github.com/debuggin/forma/actions/workflows/macos.yml/badge.svg?branch=main)](https://github.com/debuggin/forma/actions/workflows/macos.yml)
 [![MIT licence](https://img.shields.io/github/license/debuggin/forma)](LICENSE)
 
 Forma is a code search server for AI agents that also shows them what a change could break. Agents grep as they always

@@ -44,7 +44,6 @@ pyrefly = {
     "windows-x64": "79500236ecce3e7100c6a5aa17a657f97e584b02393edce4b7d4a502f9692d85",
     "linux-x64": "249cd42414923d4bf3df7db7f2f1d6bb7b2fd4d101389a1bf50844b10bd21f4f",
     "linux-arm64": "935e4189a97ae137746fe92c4e60099a4cc3dd3c09aa4a6bb4e1ac3a48c64d2b",
-    "macos-arm64": "2b56872d1041d012c9cb996559035c2a33a7a08b9667e8ac456c552b385b490f",
     "macos-x64": "7063d85e94203a1469f00fbcd2b2f8a6843eefffc11245e3a529a9a84017b00a",
 }
 name = f"pyrefly-{platform.split('-')[0]}-{cpu}" + (".zip" if exe else ".tar.gz")
@@ -54,15 +53,12 @@ run(new / ("pyrefly" + exe), "--version")
 
 env = os.environ.copy()
 if sys.platform == "darwin":
-    # LLVM publishes no Intel Mac archive. Use MacPorts' static libraries with Xcode on both Macs.
-    llvm, clang = {
-        "x86_64": ("c1b5b097a38e88428b87fd9a47513a7aa7e23bf9da25d76fd2c9283c77bbf2fc",
-                   "222fa7ddbd7501b477a2b083fc3f5b6360c894520f2d71fe6fedc0807ff3f5e7"),
-        "arm64": ("556880fe8b8036a7d4f93ca00910a81f24f65d0735060f70923e9f934a07fb92",
-                  "551544514cdff2be6f167c3cc3b0ef3e94a28a0bfbddf21c04f34ad7982166bd"),
-    }[cpu]
-    for package, variant, digest in [("llvm", "", llvm), ("clang", "+analyzer", clang)]:
-        url = f"https://packages.macports.org/{package}-23/{package}-23-23.1.6_1{variant}.darwin_25.{cpu}.tbz2"
+    # LLVM publishes no Intel Mac archive. Use MacPorts' static libraries with Xcode.
+    for package, variant, digest in [
+        ("llvm", "", "c1b5b097a38e88428b87fd9a47513a7aa7e23bf9da25d76fd2c9283c77bbf2fc"),
+        ("clang", "+analyzer", "222fa7ddbd7501b477a2b083fc3f5b6360c894520f2d71fe6fedc0807ff3f5e7"),
+    ]:
+        url = f"https://packages.macports.org/{package}-23/{package}-23-23.1.6_1{variant}.darwin_25.x86_64.tbz2"
         run(tar, "-xf", fetch(url, digest), "-C", work, "./opt/local/libexec/llvm-23")
     zstd = subprocess.check_output(["brew", "--prefix", "zstd"], text=True).strip()
     env.update(LLVM_ROOT=str(work / "opt/local/libexec/llvm-23"), CC="clang", CXX="clang++",

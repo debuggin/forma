@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+import venv
 from pathlib import Path
 from unittest import mock
 
@@ -239,16 +240,46 @@ class Hook(unittest.TestCase):
         with mock.patch("os.getcwd", side_effect=FileNotFoundError):
             self.assertEqual(self.against(401, 500)[0], "")
 
-    def test_put_after_a_move_changes_the_hook_and_out_takes_it(self):
-        wanted = json.loads((Path(__file__).resolve().parent / "hooks.json").read_text("utf-8"))["Codex"]
+    def test_codex_runs_the_replacement_hook_with_the_chosen_python(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="hook trial "))).resolve()
+        token = folder / "token.txt"
+        token.write_text("trial-token", "utf-8")
+        server = agents.Server(Path(__file__).parent, "forma", "", token, token, "", "")
+        hooks = agents.Hooks(lambda name: server.hooks("Codex", name, folder))
+        file = folder / "hooks.json"
+        other = {"hooks": [{"type": "command", "command": "python other.py"}]}
+        old = '"old folder/python" "old folder/hooks/forma_start.py" "old program" "old folder" session'
+        earlier = {"hooks": [{"type": "command", "command": old, "timeout": 60}]}
+        file.write_text(json.dumps({"hooks": {"SessionStart": [other, earlier]}}), "utf-8")
 
-        def hooks(folder):
-            return agents.Hooks(lambda name: json.loads(json.dumps(wanted).replace("${FORMA_CREDENTIALS}", folder)))
-
-        other = json.dumps({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "python other.py"}]}]}})
-        there = hooks("/b/two").put(hooks("/a/one").put(other, "forma"), "forma")
-        self.assertEqual((there.count("forma_start.py"), "/a/one" in there), (1, False))
-        self.assertEqual(json.loads(hooks("/b/two").take(there, "forma")), json.loads(other))
+        # Report what the shell actually started, without starting a server or an agent.
+        script = folder / "hooks/forma_start.py"
+        script.parent.mkdir()
+        script.write_text("import json, sys\nprint(json.dumps([sys.executable, *sys.argv[1:]]))", "utf-8")
+        venv.create(folder / "chosen python", with_pip=False)
+        python = folder / "chosen python" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        program = (folder / "my program").as_posix()
+        self.enterContext(mock.patch.dict(os.environ, FORMA_PROGRAM=program, FORMA_CREDENTIALS=folder.as_posix()))
+        self.enterContext(mock.patch("sys.executable", str(python)))
+        self.enterContext(mock.patch("sys.stdout", new_callable=io.StringIO))
+        self.assertTrue(agents.change("put", file, hooks, server, ""))
+        self.assertFalse(agents.change("put", file, hooks, server, ""))
+        kept, installed = json.loads(file.read_text("utf-8"))["hooks"]["SessionStart"]
+        self.assertEqual(kept, other)
+        command = installed["hooks"][0]["command"]
+        if os.name == "nt":
+            shells = [["pwsh", "-NoProfile", "-Command", command], f'cmd.exe /c "{command}"']
+        else:
+            shells = [["/bin/sh", "-c", command]]
+        for shell in shells:
+            with self.subTest(shell=shell):
+                run = subprocess.run(shell, cwd=folder, input=b"{}", capture_output=True)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                executable, *args = json.loads(run.stdout)
+                self.assertEqual(Path(executable), python)
+                self.assertEqual(args, [program, folder.as_posix(), "session"])
+        self.assertTrue(agents.change("out", file, hooks, server, ""))
+        self.assertEqual(json.loads(file.read_text("utf-8")), {"hooks": {"SessionStart": [other]}})
 
 
 class Build(unittest.TestCase):

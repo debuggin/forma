@@ -260,9 +260,11 @@ class Hook(unittest.TestCase):
         server = agents.Server(Path(__file__).parent, "forma", "", token, token, "", "")
         hooks = agents.Hooks(lambda name: server.hooks("Codex", name, folder))
         file = folder / "hooks.json"
-        other = {"hooks": [{"type": "command", "command": "python other.py"}]}
+        other = {"hooks": [{"type": "command", "command": 'cmd.exe /d /c call "python" "other.py"'}]}
         old = '"old folder/python" "old folder/hooks/forma_start.py" "old program" "old folder" session'
         earlier = {"hooks": [{"type": "command", "command": old, "timeout": 60}]}
+        drive = {"hooks": [{"type": "command", "command": "C:" + old}]}
+        self.assertEqual(hooks.sign(drive), hooks.sign(earlier))
         file.write_text(json.dumps({"hooks": {"SessionStart": [other, earlier]}}), "utf-8")
 
         # Report what the shell actually started, without starting a server or an agent.

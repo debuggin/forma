@@ -232,8 +232,10 @@ class Hooks:
         does = []
         for one in entry.get("hooks", []):
             # Of a command its program file: the first word that is no option of the interpreter.
-            # The drive of a quoted interpreter can stand outside the quotes.
-            words = one.get("args") or re.findall(r'(?:[A-Za-z]:|//)?"[^"]*"|\S+', one.get("command", ""))[1:]
+            # Codex on Windows now starts Python through cmd. Earlier entries left the drive
+            # outside the quotes. Both must be recognized by the script when replacing a hook.
+            command = re.sub(r'(?i)^(?:\S*[/\\])?cmd\.exe /d /c call ', '', one.get("command", ""))
+            words = one.get("args") or re.findall(r'(?:[A-Za-z]:|//)?"[^"]*"|\S+', command)[1:]
             words = [word.strip('"') for word in words if not word.startswith("-")]
             # A hook of somebody else may be of a type that has neither.
             what = one.get("url") or (words[0] if words else one.get("command", ""))
@@ -599,10 +601,12 @@ class Server:
         filled = {"name": name, "server": self.url.removesuffix("/mcp"), "token": self.token}
         python = Path(sys.executable).as_posix()
         filled |= {"hooks": (folder / "hooks").as_posix(), "python": python}
-        # PowerShell reads a leading quoted path as a string. Leaving C: or // outside the
-        # quotes starts a command and also works in Codex's fallback shell, cmd.exe.
-        prefix = 2 if os.name == "nt" else 0
-        filled["codex_python"] = f'{python[:prefix]}"{python[prefix:]}"'
+        filled["codex_python"] = f'"{python}"'
+        if agent == "Codex" and os.name == "nt":
+            # PowerShell treats a leading quoted path as a string. Python 3.12's venv launcher
+            # splits a partly quoted path at the first space. CALL keeps the whole path quoted
+            # in both PowerShell and cmd, and /d leaves the user's AutoRun command alone.
+            filled["codex_python"] = f'{os.environ["COMSPEC"]} /d /c call "{python}"'
 
         def value(found):
             needed, word = found.groups()

@@ -33,6 +33,11 @@ are to lie in a folder of their own, give that folder to `build.sh` instead, the
 Run everything on the system where the agents and the code are. If your agents run on Windows, that means Windows, even
 if Docker and much else runs in WSL.
 
+A program in WSL, or in a container of a Docker that runs there, normally can't reach Forma on Windows at `127.0.0.1`,
+because WSL has a `127.0.0.1` of its own. On Windows 11 22H2 or newer, the two are the same with
+`networkingMode=mirrored` under `[wsl2]` in the file `.wslconfig` in your Windows user folder, once WSL has been
+restarted.
+
 ## Build
 
 ```sh
@@ -96,6 +101,10 @@ The readers for Go and Rust find modules and workspaces by themselves.
 
 When a new language appears in the project, Forma notices it at the start of a session or when a search finds something in it,
 and uses the reader for it without changing the file. A project whose working tree no longer exists is ignored.
+
+A project's file can name a reader that hasn't been built on this machine. That is on purpose: because Forma knows which
+reader the project needs, it can say what is missing and how to install it. Until then, searches work there as
+everywhere else, only without callers for that language.
 
 For custom arguments, additional folders or registered names, edit the project's file in `~/.forma/projects`, here
 `harbour.json`:
@@ -187,6 +196,9 @@ output, and `forma.pid`, with its process ID. To stop the server, end that proce
 kill "$(cat ~/.forma/forma.pid)"                  # Linux
 taskkill //F //PID "$(cat ~/.forma/forma.pid)"    # Windows, in the shell of Git, whose kill doesn't know it
 ```
+
+To check from elsewhere whether the server is up, send it any request without the token. The answer is a 401, whatever
+the address, and on purpose nothing more: whoever has no token learns nothing except that the server is there.
 
 To install a new version, run `build.sh` and then `run.sh`. The running server finishes the requests it has already
 accepted and exits, the new one takes its place, and the previous programs are moved to a folder named `old`. If the new

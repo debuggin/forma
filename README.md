@@ -115,6 +115,9 @@ by hand for a single project, put this into a file named `.mcp.json` in the proj
     "headers": { "Authorization": "Bearer <token>" } } } }
 ```
 
+If Forma takes the place of another index or graph of the code, [docs/migrating.md](docs/migrating.md) says how to keep what
+was written into the old one, and how to check that no answer is lost.
+
 ## Why Forma exists
 
 I have a lot of AI coding agents working on my code, and they all find their way around it with grep. So an agent

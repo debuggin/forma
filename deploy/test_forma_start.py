@@ -1,5 +1,6 @@
 """python deploy/test_forma_start.py    on any system; nothing outside a temporary folder is touched"""
 
+import contextlib
 import http.server
 import io
 import json
@@ -95,6 +96,21 @@ class Settings(unittest.TestCase):
         self.assertEqual((found["FORMA_TOKEN"], found["FORMA_LISTEN"]), ("secret", "127.0.0.1:8771"))
 
 
+@contextlib.contextmanager
+def serving(server, stop=None):
+    """Stop serving before the socket closes, even when the hook or an assertion fails."""
+    with server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"127.0.0.1:{server.server_port}"
+        finally:
+            if stop is not None:
+                stop.set()
+            server.shutdown()
+            thread.join()
+
+
 class Hook(unittest.TestCase):
     def test_the_session_can_start_the_server_while_discovery_is_still_running(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -182,16 +198,14 @@ class Hook(unittest.TestCase):
             def log_message(self, *_):
                 pass
 
-        with http.server.HTTPServer(("127.0.0.1", 0), Server) as server, tempfile.TemporaryDirectory() as folder:
-            threading.Thread(target=server.serve_forever, daemon=True).start()
+        with serving(http.server.HTTPServer(("127.0.0.1", 0), Server)) as address, tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "token.txt").write_text("secret", "utf-8")
             words = ["forma_start.py", f"{folder}/forma", folder]
-            listen = {"FORMA_LISTEN": f"127.0.0.1:{server.server_port}"}
+            listen = {"FORMA_LISTEN": address}
             with mock.patch.dict(os.environ, listen), mock.patch("sys.stdout", new_callable=io.StringIO) as out:
                 for more in (["session"], []):
                     with mock.patch("sys.argv", words + more):
                         self.assertEqual(forma_start.main(), 0)
-            server.shutdown()
         self.assertEqual((told, out.getvalue()), ([("/update", "Bearer secret", os.getcwd())], ""))
 
     def against(self, get, post):
@@ -210,19 +224,16 @@ class Hook(unittest.TestCase):
             def log_message(self, *_):
                 pass
 
-        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server) as server, tempfile.TemporaryDirectory() as folder:
-            server.daemon_threads = True
-            threading.Thread(target=server.serve_forever, daemon=True).start()
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+        with serving(server, stop) as address, tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "token.txt").write_text("secret", "utf-8")
-            listen = mock.patch.dict(os.environ, FORMA_LISTEN=f"127.0.0.1:{server.server_port}")
+            listen = mock.patch.dict(os.environ, FORMA_LISTEN=address)
             words = mock.patch("sys.argv", ["forma_start.py", f"{folder}/forma", folder, "session"])
             ours = mock.patch.object(forma_start, "running", lambda *_: 1)
             with listen, words, ours, mock.patch("sys.stdout", new_callable=io.StringIO) as out:
                 begun = time.monotonic()
                 self.assertEqual(forma_start.main(), 0)
                 took = time.monotonic() - begun
-            stop.set()
-            server.shutdown()
         return out.getvalue(), took
 
     def test_a_server_that_never_answers_holds_up_no_session(self):
@@ -237,8 +248,10 @@ class Hook(unittest.TestCase):
         self.assertIn("with 500", self.against(401, 500)[0])
 
     def test_a_folder_that_is_gone_is_not_told(self):
-        with mock.patch("os.getcwd", side_effect=FileNotFoundError):
-            self.assertEqual(self.against(401, 500)[0], "")
+        # On Windows Path.resolve() itself can ask for the working directory during startup.
+        with mock.patch("os.getcwd", side_effect=FileNotFoundError), mock.patch("urllib.request.urlopen") as send:
+            self.assertIsNone(forma_start.tell_folder("http://127.0.0.1/mcp", "secret"))
+            send.assert_not_called()
 
     def test_codex_runs_the_replacement_hook_with_the_chosen_python(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="hook trial "))).resolve()

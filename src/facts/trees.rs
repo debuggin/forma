@@ -754,6 +754,26 @@ mod tests {
         }
     }
 
+    /// Where the system can only be asked anew about all folders at once, as on macOS, what it had not told yet is lost.
+    #[test]
+    fn a_tree_that_goes_while_nobody_is_told_leaves_when_the_next_folder_is_watched() {
+        let (folder, next) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for one in [&folder, &next] {
+            build(one.path());
+        }
+        let (projects, others) = (Projects::default(), Projects::default());
+        projects.put(project(folder.path(), "one"));
+        others.put(project(next.path(), "one"));
+        let root = plain(&folder.path().join("one").canonicalize().unwrap());
+        until(|| matches!(projects.known(&root), Known::Loaded(_)));
+        gone::miss(&root);
+        std::fs::remove_dir_all(&root).unwrap();
+        let trees = &projects.open()[0];
+        assert!(lock(&trees.open).contains_key(&root));
+        until(|| matches!(others.known(&next.path().join("one")), Known::Loaded(_)));
+        until(|| !lock(&trees.open).contains_key(&root));
+    }
+
     #[test]
     fn who_loads_does_not_wait_for_who_writes() {
         let folder = tempfile::tempdir().unwrap();

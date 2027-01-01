@@ -11,8 +11,7 @@ use std::sync::{Mutex, MutexGuard, Weak};
 /// has it may be waiting for that thread.
 static WATCHER: Mutex<Option<RecommendedWatcher>> = Mutex::new(None);
 
-/// The trees that are watched: the folder they stand in once, for as long as there are any in it. Whoever has this waits for
-/// nothing.
+/// The trees whose end is told. The folder that several stand in is watched once. Whoever has this waits for nothing.
 static TREES: Mutex<Vec<(PathBuf, Weak<Project>)>> = Mutex::new(Vec::new());
 
 /// Has the project let go of a tree as soon as its folder is gone. Where the system doesn't tell, that is found out when
@@ -46,6 +45,16 @@ pub(super) fn watch(root: &Path, project: &Weak<Project>) {
         forget(root, project);
         tracing::warn!("nobody tells when {} is gone: {error}", root.display());
     }
+    drop(watcher);
+    // What went before this is not told any more. On macOS that holds for all folders: each new one has the system begin
+    // anew, and what it had not told yet is lost.
+    look(|_| true);
+}
+
+/// From now on nobody tells of the folder this tree stands in.
+#[cfg(test)]
+pub(super) fn miss(root: &Path) {
+    let _ = lock(&WATCHER).as_mut().unwrap().unwatch(root.parent().unwrap());
 }
 
 /// The project has let go of this tree.
@@ -59,11 +68,15 @@ fn told(event: notify::Result<Event>) {
     if !matches!(event.kind, EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))) {
         return;
     }
-    let is_told = |root: &Path| event.paths.iter().any(|path| root.starts_with(path));
+    look(|root| event.paths.iter().any(|path| root.starts_with(path)));
+}
+
+/// Has the projects let go of those of these trees that are gone.
+fn look(is_meant: impl Fn(&Path) -> bool) {
     let mut gone = Vec::new();
     lock(&TREES).retain(|(root, project)| {
         let Some(project) = project.upgrade() else { return false };
-        let is_gone = is_told(root) && !project.is_there(root);
+        let is_gone = is_meant(root) && !project.is_there(root);
         if is_gone {
             gone.push((root.clone(), project));
         }

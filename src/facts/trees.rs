@@ -1,13 +1,19 @@
 //! Each working tree of a repository has facts of its own, in one store with all others. A new one begins with those of the
 //! base tree. What is another there is taken from any tree that has read the same, and only the rest is read.
+//!
+//! The facts on a tree are in memory while somebody has them: whoever has asked about the tree, until that program ends; a
+//! question or an update while it runs; and what is still being read. When the last one lets go they leave the memory at
+//! once, and the next question brings them back from the store. A tree whose folder is gone has nobody any more.
 
 use super::commands::{DATABASE, KEPT, Seen, in_tree, seen};
+use super::common::Common;
 use super::store::{self, Store};
-use super::{Facts, LANGUAGES, Language, Places, Reader, Readers};
+use super::{Facts, LANGUAGES, Language, Places, Reader, Readers, gone};
+use crate::askers::Asker;
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, Weak};
 
 /// The tree that was built, by whose compile databases all others are read, and the folder the facts are kept in.
 pub struct Base {
@@ -31,6 +37,8 @@ struct Home {
     root: PathBuf,
     repository: Option<PathBuf>,
     store: PathBuf,
+    /// What all its trees share in memory.
+    common: Arc<Common>,
     /// Nobody can open a store in the moment in which another makes it, or is the last to close it. So this one is made
     /// before anybody asks, and stays open.
     _open: Mutex<Store>,
@@ -41,7 +49,7 @@ impl Home {
         std::fs::create_dir_all(folder)?;
         let store = folder.join(STORE);
         let open = Mutex::new(Store::open(&store)?);
-        Ok(Self { root, repository, store, _open: open })
+        Ok(Self { root, repository, store, common: Arc::default(), _open: open })
     }
 }
 
@@ -146,6 +154,24 @@ impl Projects {
         self.open().iter().find_map(|trees| trees.known(file)).unwrap_or(Known::NoTree)
     }
 
+    /// This one has asked about the tree a file is in: from now on it is kept.
+    pub fn keep(&self, file: &Path, asker: Asker) {
+        for trees in self.open() {
+            if let Some(found) = trees.tree(file) {
+                return trees.keep(&found, asker);
+            }
+        }
+    }
+
+    /// This one asks no more.
+    pub fn let_go(&self, asker: Asker) {
+        for trees in self.open() {
+            let stays = lock(&trees.kept).remove(&asker);
+            // Others may keep theirs while these are given up.
+            drop(stays);
+        }
+    }
+
     /// Whether some reader lacks what it needs.
     pub fn lacks(&self) -> bool {
         self.open().iter().any(|trees| !trees.languages().missing.is_empty())
@@ -172,6 +198,9 @@ pub struct Project {
     homes: Vec<Home>,
     places: Places,
     open: Mutex<HashMap<PathBuf, Arc<Tree>>>,
+    /// Who keeps which trees.
+    kept: Mutex<HashMap<Asker, HashMap<PathBuf, Stay>>>,
+    this: Weak<Project>,
 }
 
 /// The languages that are read, and what others lack. More can come while the server runs.
@@ -183,7 +212,7 @@ struct Languages {
 
 /// The facts on one tree, once somebody has asked for them. Nobody holds the lock while he loads them.
 #[derive(Default)]
-struct Tree {
+pub(super) struct Tree {
     state: Mutex<State>,
     /// Told whenever a loading has ended.
     ended: Condvar,
@@ -191,9 +220,37 @@ struct Tree {
 
 #[derive(Default)]
 struct State {
+    /// How many keep the facts, and these for as long as there are any.
+    stays: usize,
     facts: Option<Arc<Facts>>,
+    /// The same facts also when only those have them who still work with them.
+    last: Weak<Facts>,
     is_loading: bool,
     failed: Option<Failed>,
+}
+
+/// Somebody keeps the facts on a tree in memory, also those that are being loaded.
+struct Stay(Arc<Tree>);
+
+impl Stay {
+    fn new(tree: &Arc<Tree>) -> Self {
+        let mut state = lock(&tree.state);
+        state.stays += 1;
+        state.facts = state.last.upgrade();
+        drop(state);
+        Self(tree.clone())
+    }
+}
+
+impl Drop for Stay {
+    fn drop(&mut self) {
+        let mut state = lock(&self.0.state);
+        state.stays -= 1;
+        let facts = if state.stays == 0 { state.facts.take() } else { None };
+        // They are given up when nobody waits for the lock.
+        drop(state);
+        drop(facts);
+    }
 }
 
 /// Why a loading failed, and how all it depends on was when it began. While that is the same it is not tried again.
@@ -221,7 +278,10 @@ impl Drop for Loading<'_> {
         let mut state = lock(&self.tree.state);
         state.is_loading = false;
         match &self.done {
-            Ok(facts) => (state.facts, state.failed) = (Some(facts.clone()), None),
+            Ok(facts) => {
+                (state.last, state.failed) = (Arc::downgrade(facts), None);
+                state.facts = (state.stays > 0).then(|| facts.clone());
+            }
             Err(failed) => state.failed = Some(failed.clone()),
         }
         self.tree.ended.notify_all();
@@ -249,14 +309,19 @@ impl Trees {
         let places = base.places.apart();
         let readers = std::mem::take(&mut base.readers);
         let languages = RwLock::new(Languages { readers, missing: BTreeMap::new() });
-        let trees = Self(Arc::new(Project { base, languages, homes, places, open: Mutex::default() }));
+        let (open, kept) = (Mutex::default(), Mutex::default());
+        let new =
+            |this: &Weak<Project>| Project { base, languages, homes, places, open, kept, this: this.clone() };
+        let trees = Self(Arc::new_cyclic(new));
         trees.tidy();
         Ok(trees)
     }
 
     /// The same without loading them here; another thread does that.
     fn known(&self, file: &Path) -> Option<Known> {
-        let (home, root, tree) = self.tree(file)?;
+        let found = self.tree(file)?;
+        self.keep(&found, Asker::now());
+        let (home, root, tree) = found;
         let step = self.step(home, &root, &tree);
         // What has failed is so until another try has come to its end.
         let failed = lock(&tree.state).failed.as_ref().map(|failed| Known::Failed(failed.why.clone()));
@@ -275,6 +340,8 @@ impl Project {
     /// The facts on the tree or named folder a file is in. None when it is in none of them.
     pub fn of(&self, file: &Path) -> Result<Option<Arc<Facts>>> {
         let Some((home, root, tree)) = self.tree(file) else { return Ok(None) };
+        // Whoever waits finds what another one has loaded.
+        let _stay = Stay::new(&tree);
         loop {
             match self.step(home, &root, &tree) {
                 Step::Known(Known::Loaded(facts)) => return Ok(Some(facts)),
@@ -285,15 +352,40 @@ impl Project {
         }
     }
 
+    /// From now on this one keeps the facts on a tree.
+    fn keep(&self, (_, root, tree): &(&Home, PathBuf, Arc<Tree>), asker: Asker) {
+        let mut kept = lock(&self.kept);
+        // One that has ended since is let go of before or after this, and never comes back.
+        if asker.is_alive() {
+            let stay = kept.entry(asker).or_default().entry(root.clone()).or_insert_with(|| Stay::new(tree));
+            // The folder has gone and come again since.
+            if !Arc::ptr_eq(&stay.0, tree) {
+                *stay = Stay::new(tree);
+            }
+        }
+    }
+
+    /// The folder of this tree is gone, and with it all that somebody has kept of it.
+    pub(super) fn leave(&self, root: &Path) {
+        let tree = lock(&self.open).remove(root);
+        let stays: Vec<Stay> = lock(&self.kept).values_mut().filter_map(|trees| trees.remove(root)).collect();
+        drop((tree, stays));
+    }
+
+    /// Whether a tree that was opened is still there.
+    pub(super) fn is_there(&self, root: &Path) -> bool {
+        root.exists() && (self.homes.iter().any(|home| home.root == *root) || root.join(".git").exists())
+    }
+
     fn step(&self, home: &Home, root: &Path, tree: &Tree) -> Step {
         let all = self.readers(home).len();
-        let is_whole = |facts: &&Arc<Facts>| facts.shared.readers().len() == all;
+        let is_whole = |facts: &Arc<Facts>| facts.shared.readers().len() == all;
         let failed = lock(&tree.state).failed.clone();
         // The disk is asked before the lock is taken.
         let is_same = failed.as_ref().is_some_and(|failed| failed.on == self.depends(home, root));
         let mut state = lock(&tree.state);
-        if let Some(facts) = state.facts.as_ref().filter(is_whole) {
-            return Step::Known(Known::Loaded(facts.clone()));
+        if let Some(facts) = state.last.upgrade().filter(is_whole) {
+            return Step::Known(Known::Loaded(facts));
         }
         if state.is_loading {
             return Step::Known(Known::Loading);
@@ -310,13 +402,13 @@ impl Project {
         let on = self.depends(home, root);
         let broken = Failed { on, why: "loading what is known of this tree broke off".to_string() };
         let mut loading = Loading { tree, done: Err(broken.clone()) };
-        let known = lock(&tree.state).facts.clone();
+        let known = lock(&tree.state).last.upgrade();
         let done = match known {
             Some(known) => {
                 let more = self.readers(home).into_iter().skip(known.shared.readers().len());
                 known.shared.add_readers(more, &home.root, &self.folder(root)).map(|()| known)
             }
-            None => self.begin(home, root).map(Arc::new),
+            None => self.begin(home, root).map(Facts::shared),
         };
         loading.done = done.map_err(|error| Failed { why: format!("{error:#}"), ..broken });
     }
@@ -369,17 +461,15 @@ impl Project {
             let own = repository(&root)?;
             self.homes.iter().find(|home| home.repository.as_ref() == Some(&own))
         })?;
-        let is_there = |root: &PathBuf| {
-            root.exists() && (self.homes.iter().any(|home| home.root == *root) || root.join(".git").exists())
-        };
+        let known = lock(&self.open).get(&root).cloned();
+        if let Some(tree) = known {
+            return Some((home, root, tree));
+        }
+        // The system tells when a folder goes, but not of every disk.
         let mut gone: Vec<PathBuf> = lock(&self.open).keys().cloned().collect();
-        gone.retain(|root| !is_there(root));
-        let tree = {
-            let mut open = lock(&self.open);
-            // A tree that is gone takes its facts with it.
-            gone.iter().for_each(|root| drop(open.remove(root)));
-            open.entry(root.clone()).or_default().clone()
-        };
+        gone.retain(|root| !self.is_there(root));
+        gone.iter().for_each(|root| self.leave(root));
+        let tree = lock(&self.open).entry(root.clone()).or_default().clone();
         Some((home, root, tree))
     }
 
@@ -388,6 +478,7 @@ impl Project {
         let is_base = root == home.root;
         let folder = self.folder(root);
         std::fs::create_dir_all(&folder)?;
+        gone::watch(root, &self.this);
         // Of itself the first tree has no name in the store.
         let store = if is_base {
             Store::open(&home.store)?
@@ -399,6 +490,7 @@ impl Project {
             }
             store
         };
+        let store = store.sharing(&home.common);
         let readers = self.readers(home);
         let (built, places) = (home.root.clone(), self.places.clone());
         let names = self.base.names.clone().filter(|_| is_built);
@@ -548,6 +640,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let trees = project(folder.path(), "one");
         let (home, root, tree) = trees.tree(&folder.path().join("one")).unwrap();
+        let _stay = Stay::new(&tree);
         let step = || trees.step(home, &root, &tree);
         assert!(matches!(step(), Step::Ours));
         assert!(matches!(step(), Step::Known(Known::Loading)), "another one asks meanwhile");
@@ -568,7 +661,8 @@ mod tests {
         projects.put(project(folder.path(), "slow"));
         projects.put(project(folder.path(), "quick"));
         let [slow, quick] = ["slow", "quick"].map(|name| folder.path().join(name));
-        assert!(projects.of(&quick).unwrap().is_some());
+        // Somebody has asked about this one.
+        until(|| matches!(projects.known(&quick), Known::Loaded(_)));
         // As if another were just making the tables of its store: whoever loads from it waits for that.
         let conn = Connection::open(folder.path().join("slow-stores").join(STORE)).unwrap();
         conn.execute_batch("PRAGMA user_version = 0; BEGIN IMMEDIATE").unwrap();
@@ -583,6 +677,63 @@ mod tests {
             conn.execute_batch(&format!("PRAGMA user_version = {}; COMMIT", store::VERSION)).unwrap();
             assert!(loads.join().unwrap());
         });
+    }
+
+    fn is_in_memory(trees: &Trees, root: &Path) -> bool {
+        lock(&trees.open).get(root).is_some_and(|tree| lock(&tree.state).last.strong_count() > 0)
+    }
+
+    fn until(done: impl Fn() -> bool) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !done() {
+            assert!(std::time::Instant::now() < end, "it did not come about");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_tree_is_in_memory_while_somebody_has_it() {
+        let folder = tempfile::tempdir().unwrap();
+        build(folder.path());
+        let projects = Projects::default();
+        projects.put(project(folder.path(), "one"));
+        let (trees, root) = (&projects.open()[0], plain(&folder.path().join("one").canonicalize().unwrap()));
+        // The server has it read for itself.
+        let facts = trees.of(&root).unwrap().unwrap();
+        assert!(is_in_memory(trees, &root));
+        drop(facts);
+        until(|| !is_in_memory(trees, &root));
+        // Somebody asks, and has it from then on.
+        until(|| matches!(projects.known(&root), Known::Loaded(_)));
+        assert!(is_in_memory(trees, &root));
+        // A question that runs has it to its end.
+        let facts = trees.of(&root).unwrap().unwrap();
+        projects.let_go(Asker::UNSEEN);
+        assert!(is_in_memory(trees, &root));
+        // Whoever comes meanwhile gets the same.
+        assert!(Arc::ptr_eq(&facts, &trees.of(&root).unwrap().unwrap()));
+        drop(facts);
+        until(|| !is_in_memory(trees, &root));
+    }
+
+    #[test]
+    fn a_tree_whose_folder_goes_leaves_the_memory_at_once() {
+        let folder = tempfile::tempdir().unwrap();
+        build(folder.path());
+        let projects = Projects::default();
+        projects.put(project(folder.path(), "one"));
+        let trees = &projects.open()[0];
+        // Another tree of the same repository, which nobody opens a further one after.
+        let root = plain(&folder.path().canonicalize().unwrap()).join("other");
+        let own = folder.path().join("one/.git/worktrees/other");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("commondir"), "../..").unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join(".git"), format!("gitdir: {}", own.display())).unwrap();
+        until(|| matches!(projects.known(&root), Known::Loaded(_)));
+        let last = lock(&lock(&trees.open)[&root].state).last.clone();
+        std::fs::remove_dir_all(&root).unwrap();
+        until(|| last.strong_count() == 0 && !lock(&trees.open).contains_key(&root));
     }
 
     #[test]

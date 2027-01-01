@@ -142,7 +142,7 @@ fn side(text: Option<&str>) -> (usize, usize) {
 impl Graph {
     /// In which state of its file a fact was read.
     fn state(&self, file: u32, told: Told, both: &Both) -> State {
-        let path = &self.files[file as usize];
+        let path = self.path(file);
         let Some(read) = self.states.state(file, told) else { return State::Now };
         match (both.now.get(path), both.was.get(path)) {
             (Some(now), _) if now == read => State::Now,
@@ -156,11 +156,10 @@ impl Graph {
     pub(super) fn between(&self, changes: &BTreeMap<String, Change>, both: &Both) -> Vec<String> {
         let is_between = |path: &&String| {
             let Some(file) = self.number(Path::new(path)) else { return false };
-            let functions = self.in_file.get(&file).into_iter().flatten();
-            let things = self.things_in.get(&file).into_iter().flatten();
-            let mut told = functions
-                .map(|id| self.functions[*id as usize].told)
-                .chain(things.map(|id| self.things[id].told));
+            let functions = self.functions_in(file).into_iter();
+            let things = self.things_in(file).into_iter();
+            let mut told =
+                functions.map(|id| self.function(id).told).chain(things.map(|id| self.thing(id).told));
             told.any(|told| self.state(file, told, both) == State::Between)
         };
         changes.keys().filter(is_between).cloned().collect()
@@ -172,15 +171,13 @@ impl Graph {
         let mut changed = Changed::default();
         for (path, change) in changes {
             let Some(file) = self.number(Path::new(path)) else { continue };
+            let functions: Vec<Lines> = self.written(file).chain(self.declared(file)).collect();
+            let things = self.things_in(file);
+            let language = self.language(file);
             for state in [State::Now, State::Was, State::Between] {
                 let is_named = |name: &str| both.names.get(path).is_some_and(|names| names.contains(name));
-                let language = self.language(file);
-                let declared = self.declared.get(&file).into_iter().flatten().copied();
-                let here: Vec<Lines> = self
-                    .written(file)
-                    .chain(declared)
-                    .filter(|one| self.state(file, one.told, both) == state)
-                    .collect();
+                let of_state = |one: &&Lines| self.state(file, one.told, both) == state;
+                let here: Vec<Lines> = functions.iter().filter(of_state).copied().collect();
                 let around = |lines: &BTreeSet<usize>| -> Vec<&Lines> {
                     lines.iter().filter_map(|line| innermost(&here, *line)).collect()
                 };
@@ -197,21 +194,20 @@ impl Graph {
                     }
                     State::Between => here
                         .iter()
-                        .filter(|one| is_named(word(language, &self.functions[one.function as usize].name)))
+                        .filter(|one| is_named(word(language, self.function(one.function).name)))
                         .collect(),
                 };
                 for one in found {
                     // As it is now counts more than as it was.
                     changed.functions.entry(one.function).or_insert(state);
                 }
-                let things = self.things_in.get(&file).into_iter().flatten().copied();
-                let things = things.filter(|id| {
-                    let it = &self.things[id];
+                let things = things.iter().copied().filter(|id| {
+                    let it = self.thing(*id);
                     self.state(file, it.told, both) == state
                         && match state {
                             State::Now => change.new.contains(&(it.line as usize)),
                             State::Was => change.old.contains(&(it.line as usize)),
-                            State::Between => is_named(word(language, &it.name)),
+                            State::Between => is_named(word(language, it.name)),
                         }
                 });
                 changed.things.extend(things.map(|id| (id, state)));
@@ -235,7 +231,7 @@ impl Graph {
     ) -> String {
         // Where a use stands now, unless the change is in its line.
         let place = |source: u32, file: u32, line: u32, told: Told| {
-            let Some(change) = changes.get(&self.files[file as usize]) else {
+            let Some(change) = changes.get(self.path(file)) else {
                 return Some((source, file, line));
             };
             let at = line as usize;
@@ -251,7 +247,7 @@ impl Graph {
         // The call and the function it stands in may have been read from different files or states.
         let here = |source: u32| {
             let mut at = self.location(source);
-            let it = &self.functions[source as usize];
+            let it = self.function(source);
             if let Some(change) = changes.get(at.file)
                 && self.state(it.file, it.told, both) == State::Was
             {
@@ -264,27 +260,26 @@ impl Graph {
         let mut open = 0;
         let mut told: HashSet<(&str, u32)> = HashSet::new();
         for (function, state) in &changed.functions {
-            let mut callers = self.callers(*function).to_vec();
+            let mut callers = self.callers(*function);
             for base in self.over(*function) {
-                callers.extend(self.callers(base).iter().filter(|edge| edge.kind == Kind::Virtual));
+                callers.extend(self.callers(base).into_iter().filter(|edge| edge.kind == Kind::Virtual));
             }
             let places: BTreeSet<(u32, u32, u32)> = callers
                 .iter()
                 .filter(|edge| edge.source != *function && !is_changed(edge.source, *state))
                 .filter_map(|edge| place(edge.source, edge.file, edge.line, edge.told))
                 .collect();
-            told.extend(places.iter().map(|(_, file, line)| (self.files[*file as usize].as_str(), *line)));
-            let names = self.language(self.functions[*function as usize].file)
-                == Some(super::Language::TypeScript)
+            told.extend(places.iter().map(|(_, file, line)| (self.path(*file), *line)));
+            let names = self.language(self.function(*function).file) == Some(super::Language::TypeScript)
                 && callers.iter().any(|edge| edge.kind == Kind::Names);
             let how = if names { "used" } else { "called" };
             let name = self.location(*function).full();
             open += usize::from(self.tell(&mut out, &name, *state, how, places, here));
         }
         for (thing, state) in &changed.things {
-            let uses = self.uses_of(*thing).iter().filter(|one| !is_changed(one.source, *state));
+            let uses = self.uses_of(*thing).into_iter().filter(|one| !is_changed(one.source, *state));
             let places = uses.filter_map(|one| place(one.source, one.file, one.line, one.told)).collect();
-            let name = super::answer::last_two(&self.things[thing].name);
+            let name = super::answer::last_two(self.thing(*thing).name);
             open += usize::from(self.tell(&mut out, name, *state, "used", places, here));
         }
         out += &self.by_text(changes, changed, &told, now);
@@ -300,10 +295,13 @@ impl Graph {
         }
         // The same one can be known as it was and as it is.
         let functions = changed.functions.keys().map(|id| {
-            let it = &self.functions[*id as usize];
-            (self.language(it.file), it.name.as_str())
+            let it = self.function(*id);
+            (self.language(it.file), it.name)
         });
-        let things = changed.things.keys().map(|id| (self.things[id].file, self.things[id].name.as_str()));
+        let things = changed.things.keys().map(|id| {
+            let it = self.thing(*id);
+            (it.file, it.name)
+        });
         let all = functions.collect::<BTreeSet<_>>().len() + things.collect::<BTreeSet<_>>().len();
         format!(
             "changed: {all} functions, types and fields; {open} of them are used where nothing is changed\n{out}"
@@ -389,8 +387,8 @@ impl Graph {
         // Those of one function stand together, tests last.
         let mut places: BTreeMap<Place<'_>, BTreeSet<u32>> = BTreeMap::new();
         for (source, file, line) in ours {
-            let file = self.files[file as usize].as_str();
-            let first = self.functions[source as usize].first;
+            let file = self.path(file);
+            let first = self.function(source).first;
             places.entry((super::answer::is_test(file), file, first, source)).or_default().insert(line);
         }
         let places = places.iter().map(|((_, file, _, source), lines)| here(*source).at(file, lines));

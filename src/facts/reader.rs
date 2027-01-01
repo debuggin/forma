@@ -6,7 +6,7 @@ use super::language::{Language, Reader};
 use super::made::Made;
 use super::places::{self, Claim, Ours, Place, Places, Reading};
 use super::store::Store;
-use super::{Failed, Shared, Unread};
+use super::{Facts, Failed, Shared, Unread};
 use anyhow::{Context, Result, anyhow};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -20,7 +20,10 @@ use std::time::{Duration, Instant};
 /// While many units are read, what is new comes into the answers this often.
 const SHOWN: Duration = Duration::from_secs(30);
 
-pub(super) type Order = Vec<Stale>;
+type Units = Vec<Stale>;
+
+/// The units to read, and the facts they are read for: these stay until all is read.
+pub(super) type Order = (Units, Option<Arc<Facts>>);
 
 /// The readers of the languages of one tree.
 pub struct Readers {
@@ -186,7 +189,8 @@ fn together(mut sources: Vec<Source>) -> HashMap<String, (usize, usize)> {
 
 impl Readers {
     pub(super) fn serve(&self, mut store: Store, shared: &Shared, orders: &Receiver<Order>) {
-        let mut open = Order::new();
+        let mut open = Units::new();
+        let mut facts = None;
         let mut batches = HashMap::new();
         let turn = self.places.turn();
         let mut running: Vec<Running> = Vec::new();
@@ -199,17 +203,19 @@ impl Readers {
             tracing::error!("{} has not its own place in the store: {error:#}", shared.root.display());
         }
         loop {
-            let mut new = Order::new();
+            let mut new = Units::new();
             if open.is_empty() && running.is_empty() && elsewhere.is_empty() {
                 batches = HashMap::new();
                 // The graph has what answers need. Give back the store's page cache between readings.
                 let _ = store.conn.execute_batch("PRAGMA shrink_memory");
+                // If nobody else has them, the orders end with this.
+                drop(facts.take());
                 match orders.recv() {
-                    Ok(order) => new.extend(order),
+                    Ok((units, of)) => (new, facts) = (units, of),
                     Err(_) => return,
                 }
             }
-            new.extend(orders.try_iter().flatten());
+            new.extend(orders.try_iter().flat_map(|(units, _)| units));
             let before = read.len();
             // What another tree has read stands in the store now, unless it could not be read.
             let mut at = 0;
@@ -220,7 +226,7 @@ impl Readers {
                     at += 1;
                 }
             }
-            let (gone, new): (Order, Order) = new.into_iter().partition(|unit| unit.is_gone);
+            let (gone, new): (Units, Units) = new.into_iter().partition(|unit| unit.is_gone);
             for unit in gone {
                 match store.forget(&unit.unit) {
                     Ok(()) => read.push(unit),
@@ -258,7 +264,7 @@ impl Readers {
                 }
                 unread.is_asked
             };
-            let wait = |open: &Order| turn.wait(open.len(), lock(shared).is_asked);
+            let wait = |open: &Units| turn.wait(open.len(), lock(shared).is_asked);
             wait(&open);
             while let Some((place, count)) =
                 open.first().and_then(|unit| self.places.take_in(&turn, unit.first))
@@ -450,7 +456,7 @@ impl Readers {
 }
 
 impl Running {
-    fn collect(&mut self, store: &mut Store, read: &mut Order, ended: bool) -> Result<()> {
+    fn collect(&mut self, store: &mut Store, read: &mut Units, ended: bool) -> Result<()> {
         let mut file = File::open(&self.out)?;
         let end = file.metadata()?.len();
         if end <= self.taken {
@@ -485,7 +491,7 @@ impl Running {
 
     /// Keeps what was read, and returns the units that were not, each with the reason. One without a reason is to be read
     /// again: the program went down before it came to it.
-    fn take(&mut self, store: &mut Store, read: &mut Order) -> Result<Vec<(Open, Option<anyhow::Error>)>> {
+    fn take(&mut self, store: &mut Store, read: &mut Units) -> Result<Vec<(Open, Option<anyhow::Error>)>> {
         let ended = self.child.wait()?;
         let list = self.out.with_extension("list");
         if ended.success() || self.out.exists() {

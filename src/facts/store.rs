@@ -13,12 +13,14 @@
 //! down for each tree what is not there any more: the functions that nobody tells of now, and the calls that have lost their
 //! target while the text they stand in is the same.
 
+use super::common::{Common, sweeps};
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::BufRead;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Raised when the tables change. The facts can be read anew at any time, so an older store is made afresh.
@@ -93,6 +95,8 @@ pub struct Store {
     before: Option<String>,
     /// How many readings of this tree hold each piece. Counted when it is first asked for.
     counts: Option<Counts>,
+    /// What the graphs of all trees of this store share.
+    pub(super) common: Arc<Common>,
 }
 
 /// By the number of the piece.
@@ -167,7 +171,18 @@ impl Store {
             }
             tx.commit()?;
         }
-        Ok(Self { conn, path: tree.to_string(), before: before.map(String::from), counts: None })
+        Ok(Self {
+            conn,
+            path: tree.to_string(),
+            before: before.map(String::from),
+            counts: None,
+            common: Arc::default(),
+        })
+    }
+
+    /// The same store, whose graphs share what they have in common with those of another tree of it.
+    pub(super) fn sharing(self, common: &Arc<Common>) -> Self {
+        Self { common: common.clone(), ..self }
     }
 
     /// Deletes a store whose tables have such a version.
@@ -474,6 +489,7 @@ fn now() -> i64 {
 
 /// Deletes what no reading tells any more.
 fn sweep(tx: &Transaction) -> Result<()> {
+    sweeps(tx)?;
     let (mut told, mut read) = (Counts::new(), Counts::new());
     let mut find = tx.prepare("SELECT pieces, states FROM readings")?;
     let mut rows = find.query([])?;

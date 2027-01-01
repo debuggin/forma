@@ -296,13 +296,8 @@ impl Now {
     /// Whether what was told in this state of a file holds for the file as it is now.
     pub(super) fn is_now(&self, graph: &Graph, file: u32, told: Told) -> bool {
         let (Some(seen), Some(state)) = (&self.seen, graph.states.state(file, told)) else { return true };
-        match graph.files.get(file as usize).map(|path| seen.state(path)) {
-            // It is gone.
-            Some(None) => false,
-            // What another program holds has no state.
-            Some(Some(now)) => now.is_empty() || now == state,
-            None => true,
-        }
+        // One that is gone has none, and one that another program holds an empty one.
+        seen.state(graph.path(file)).is_some_and(|now| now.is_empty() || now == state)
     }
 
     pub(super) fn has_unread(&self, code: Code) -> bool {

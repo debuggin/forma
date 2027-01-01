@@ -1,12 +1,15 @@
 //! Puts into few lines what a graph says of one function.
 
-use super::graph::{Edge, Function, Graph, Kind, Lines as Rows, NONE, Open, Use, Way};
+use super::common::{OTHER, of};
+use super::graph::{Edge, Function, Graph, Kind, Lines as Rows, Open, Use, Way};
 use super::language::Language;
 use super::states::Told;
 use super::words::{Code, Now, Sort, Sought, Stands};
 use crate::holders::How;
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::hash::{DefaultHasher, Hasher};
 use std::path::Path;
 
 /// By what the callers are sorted: tests last, then file, line and number of the function.
@@ -93,18 +96,18 @@ impl Graph {
     /// The function that is written in these lines of a file and ends with them.
     pub fn function_at(&self, file: &Path, lines: &Lines) -> Option<u32> {
         let file = self.number(file)?;
-        let here = self.in_file.get(&file)?.iter().copied();
-        let here = here.filter(|id| !self.functions[*id as usize].flags.contains(['l', 'i']));
+        let here = self.functions_in(file).into_iter();
+        let here = here.filter(|id| !self.function(*id).flags.has("li"));
         let (now, before): (Vec<u32>, Vec<u32>) =
-            here.partition(|id| lines.are_of(self.states.state(file, self.functions[*id as usize].told)));
+            here.partition(|id| lines.are_of(self.states.state(file, self.function(*id).told)));
         let ends_here = now.into_iter().filter(|id| {
-            let it = &self.functions[*id as usize];
+            let it = self.function(*id);
             it.last as usize == lines.last && it.first as usize >= lines.first
         });
-        let found = ends_here.min_by_key(|id| self.functions[*id as usize].first);
+        let found = ends_here.min_by_key(|id| self.function(*id).first);
         found.or_else(|| {
             only(before.into_iter().filter(|id| {
-                Some(word(self.language(file), &self.functions[*id as usize].name))
+                Some(word(self.language(file), self.function(*id).name))
                     == lines.name.as_deref().map(|name| word(self.language(file), name))
             }))
         })
@@ -113,14 +116,17 @@ impl Graph {
     /// The type that is written in these lines of a file.
     pub fn type_at(&self, file: &Path, lines: &Lines) -> Option<u32> {
         let file = self.number(file)?;
-        let here = self.things_in.get(&file)?.iter().copied();
-        let here = here.filter(|id| self.things[id].is_type && self.things[id].whole);
+        let here = self.things_in(file).into_iter();
+        let here = here.filter(|id| {
+            let it = self.thing(*id);
+            it.is_type && it.whole
+        });
         let (now, before): (Vec<u32>, Vec<u32>) =
-            here.partition(|id| lines.are_of(self.states.state(file, self.things[id].told)));
+            here.partition(|id| lines.are_of(self.states.state(file, self.thing(*id).told)));
         let mut now = now.into_iter();
-        now.find(|id| (lines.first..=lines.last).contains(&(self.things[id].line as usize))).or_else(|| {
+        now.find(|id| (lines.first..=lines.last).contains(&(self.thing(*id).line as usize))).or_else(|| {
             only(before.into_iter().filter(|id| {
-                Some(word(None, &self.things[id].name)) == lines.name.as_deref().map(|name| word(None, name))
+                Some(word(None, self.thing(*id).name)) == lines.name.as_deref().map(|name| word(None, name))
             }))
         })
     }
@@ -133,10 +139,10 @@ impl Graph {
 
     /// The lines of the functions with a name that are written in a file.
     pub(super) fn written(&self, file: u32) -> impl Iterator<Item = Rows> {
-        self.in_file.get(&file).into_iter().flatten().filter_map(|id| {
-            let it = &self.functions[*id as usize];
-            let rows = Rows { function: *id, first: it.first, last: it.last, told: it.told };
-            (!it.flags.contains(['l', 'i'])).then_some(rows)
+        self.functions_in(file).into_iter().filter_map(|id| {
+            let it = self.function(id);
+            let rows = Rows { function: id, first: it.first, last: it.last, told: it.told };
+            (!it.flags.has("li")).then_some(rows)
         })
     }
 
@@ -146,65 +152,62 @@ impl Graph {
             let before = whole.strip_suffix(name);
             before.is_some_and(|before| before.is_empty() || before.ends_with([':', '.']))
         };
-        let all = self.in_file.values().flatten().copied();
-        let mut found: Vec<u32> = all
-            .filter(|id| {
-                let it = &self.functions[*id as usize];
-                ends(&it.name) && !it.flags.contains(['l', 'i'])
-            })
-            .collect();
-        found.sort_unstable();
+        let [mut found, _] = self.all_named();
+        found.retain(|id| {
+            let it = self.function(*id);
+            ends(it.name) && !it.flags.has("li")
+        });
         found
     }
 
     pub(super) fn number(&self, file: &Path) -> Option<u32> {
         let file = file.strip_prefix(&self.root).unwrap_or(file).to_string_lossy().replace('\\', "/");
-        self.numbers.get(&file).copied()
+        self.number_of(&file)
     }
 
     pub(super) fn code(&self, file: u32) -> Option<Code> {
-        Code::of(Path::new(self.files.get(file as usize)?))
+        Code::of(Path::new(self.path(file)))
     }
 
     /// The field, property or value that is written in these lines and has this name.
     pub(super) fn value_at(&self, file: &Path, lines: &Lines) -> Option<u32> {
         let number = self.number(file)?;
         let name = word(self.language(number), lines.name.as_deref()?);
-        let here = self.things_in.get(&number)?.iter().copied();
+        let here = self.things_in(number).into_iter();
         only(here.filter(|id| {
-            let it = &self.things[id];
+            let it = self.thing(*id);
             !it.is_type
                 && it.whole
                 && (lines.first..=lines.last).contains(&(it.line as usize))
                 && lines.are_of(self.states.state(number, it.told))
-                && word(self.language(number), &it.name) == name
+                && word(self.language(number), it.name) == name
         }))
     }
 
     /// The bare names of a function and of a type, as they are written where they are used.
     pub(super) fn word_of_function(&self, function: u32) -> &str {
-        let it = &self.functions[function as usize];
-        word(self.language(it.file), &it.name)
+        let it = self.function(function);
+        word(self.language(it.file), it.name)
     }
 
     pub(super) fn word_of_thing(&self, thing: u32) -> &str {
-        let it = &self.things[&thing];
-        word(self.language(it.file), &it.name)
+        let it = self.thing(thing);
+        word(self.language(it.file), it.name)
     }
 
     /// Whether a compiler has told of a type of this name.
     pub(super) fn has_type(&self, language: Option<Language>, name: &str) -> bool {
-        let is_it = |id: &u32| self.things[id].is_type && self.word_of_thing(*id) == name;
-        self.things_in.iter().any(|(file, all)| self.language(*file) == language && all.iter().any(is_it))
+        let mut of_name = self.words.types.of(name);
+        of_name.any(|id| self.language(self.thing(id).file) == language && self.word_of_thing(id) == name)
     }
 
     /// Whose name is to be sought for a function. `text` is what its own text calls it, with the type it stands in.
     pub(super) fn sought<'a>(&'a self, function: u32, text: Option<&'a str>) -> Option<Sought<'a>> {
-        let it = &self.functions[function as usize];
+        let it = self.function(function);
         let (sort, scope) = match self.language(it.file) {
             // Its key tells a type from a namespace: c:@N@harbour@S@Ship@F@fare.
             Some(Language::Cpp) => {
-                let key = self.keys[function as usize].split("@F").next().unwrap_or_default();
+                let key = self.key(function).split("@F").next().unwrap_or_default();
                 let mut parts = key.rsplit('@');
                 let (last, kind) = (parts.next(), parts.next().unwrap_or_default());
                 match last {
@@ -213,16 +216,16 @@ impl Graph {
                     last => (Sort::Function, last.filter(|_| kind == "N")),
                 }
             }
-            language => sort(language, text.unwrap_or(&it.name), text.is_some()),
+            language => sort(language, text.unwrap_or(it.name), text.is_some()),
         };
-        let own = (self.files[it.file as usize].as_str(), it.first, it.last);
+        let own = (self.path(it.file), it.first, it.last);
         Some(Sought { code: self.code(it.file)?, name: self.word_of_function(function), sort, scope, own })
     }
 
     /// The files in which a function was used before they changed. What they hold now is not read yet.
     pub(super) fn used_before(&self, function: u32, now: &Now) -> BTreeSet<&str> {
         let old = self.uses(function).into_iter().filter(|(edge, _)| !now.is_now(self, edge.file, edge.told));
-        old.filter_map(|(edge, _)| self.files.get(edge.file as usize)).map(String::as_str).collect()
+        old.map(|(edge, _)| self.path(edge.file)).collect()
     }
 
     /// Who calls it, what it calls, how far a change reaches, and what of that is not known.
@@ -230,19 +233,19 @@ impl Graph {
         let mut out = self.called_by(function, text, now, false);
         self.calls(&mut out, function);
         self.reaches(&mut out, function);
-        self.left_out(&mut out, &self.functions[function as usize]);
+        self.left_out(&mut out, &self.function(function));
         out
     }
 
     /// Who builds and uses a type, and where its fields are written and read; the type ends with the line `last`.
     pub fn answer_type(&self, id: u32, last: usize, now: &Now) -> String {
         let mut out = String::new();
-        let it = &self.things[&id];
+        let it = self.thing(id);
         let code = self.code(it.file);
         let has_unread = code.is_some_and(|code| now.has_unread(code));
         let nowhere = if has_unread { "nowhere a compiler has read" } else { "nowhere" };
         let uses = self.uses_now(id, now);
-        let of = |way: Way| uses.iter().copied().filter(move |one| one.way == way);
+        let of = |way: Way| uses.iter().filter(move |one| one.way == way);
         // Of most languages it is told only that a type is named, also where something of it is built.
         if of(Way::Builds).next().is_some() || self.language(it.file).is_some_and(Language::tells_who_builds)
         {
@@ -251,26 +254,27 @@ impl Graph {
         self.used(&mut out, "named", nowhere, of(Way::Names));
         // The name of a field after that of its type, when the field is written in the type itself.
         let inside = |field: &'_ str| -> Option<usize> {
-            let rest = field.strip_prefix(it.name.as_str())?;
+            let rest = field.strip_prefix(it.name)?;
             let own = rest.trim_start_matches([':', '.']);
             (own.len() < rest.len() && parts(own).len() == 1).then_some(field.len() - own.len())
         };
-        let fields = self.things_in[&it.file].iter().filter(|field| {
-            let field = &self.things[field];
+        let mut fields = self.things_in(it.file);
+        fields.retain(|field| {
+            let field = self.thing(*field);
             (it.line as usize..=last).contains(&(field.line as usize))
                 && !field.is_type
-                && inside(&field.name).is_some()
+                && inside(field.name).is_some()
         });
-        let name = |field: &u32| {
-            let whole = self.things[field].name.as_str();
+        let name = |field: u32| {
+            let whole = self.thing(field).name;
             &whole[inside(whole).unwrap_or_default()..]
         };
         for field in fields {
-            writeln!(out, " {}: {}", name(field), self.written_and_read(*field, now, nowhere)).unwrap();
+            writeln!(out, " {}: {}", name(field), self.written_and_read(field, now, nowhere)).unwrap();
         }
-        let own = (self.files[it.file as usize].as_str(), it.line, last as u32);
+        let own = (self.path(it.file), it.line, last as u32);
         if let Some(code) = code {
-            let told = uses.iter().map(|one| (self.files[one.file as usize].as_str(), one.line)).collect();
+            let told = uses.iter().map(|one| (self.path(one.file), one.line)).collect();
             let name = self.word_of_thing(id);
             let places = now.places(Sought { code, name, sort: Sort::Type, scope: None, own }, &told);
             if !places.is_empty() {
@@ -282,15 +286,15 @@ impl Graph {
 
     /// Where a field, a property or a value is written and read.
     pub fn answer_value(&self, id: u32, now: &Now) -> String {
-        let it = &self.things[&id];
+        let it = self.thing(id);
         let code = self.code(it.file);
         let has_unread = code.is_some_and(|code| now.has_unread(code));
         let nowhere = if has_unread { "nowhere a compiler has read" } else { "nowhere" };
         let mut out = format!("{}\n", self.written_and_read(id, now, nowhere));
         if let Some(code) = code {
             let uses = self.uses_now(id, now);
-            let told = uses.iter().map(|one| (self.files[one.file as usize].as_str(), one.line)).collect();
-            let own = (self.files[it.file as usize].as_str(), it.line, it.line);
+            let told = uses.iter().map(|one| (self.path(one.file), one.line)).collect();
+            let own = (self.path(it.file), it.line, it.line);
             let name = self.word_of_thing(id);
             let places = now.places(Sought { code, name, sort: Sort::Other, scope: None, own }, &told);
             if !places.is_empty() {
@@ -301,15 +305,17 @@ impl Graph {
     }
 
     /// The uses that stand in files as they are now.
-    fn uses_now(&self, thing: u32, now: &Now) -> Vec<&Use> {
-        self.uses_of(thing).iter().filter(|one| now.is_now(self, one.file, one.told)).collect()
+    fn uses_now(&self, thing: u32, now: &Now) -> Vec<Use> {
+        let mut uses = self.uses_of(thing);
+        uses.retain(|one| now.is_now(self, one.file, one.told));
+        uses
     }
 
     fn written_and_read(&self, thing: u32, now: &Now, nowhere: &str) -> String {
         let uses = self.uses_now(thing, now);
         let at = |way: Way| {
             let of = uses.iter().filter(|one| one.way == way);
-            let of = of.map(|one| (self.files[one.file as usize].as_str(), one.line));
+            let of = of.map(|one| (self.path(one.file), one.line));
             let of: BTreeSet<_> = of.collect();
             if of.is_empty() { nowhere.to_string() } else { format!("at {}", all_places(&of)) }
         };
@@ -320,7 +326,7 @@ impl Graph {
     fn used<'a>(&'a self, out: &mut String, how: &str, nowhere: &str, uses: impl Iterator<Item = &'a Use>) {
         let mut users: BTreeMap<(bool, &str, u32), BTreeSet<u32>> = BTreeMap::new();
         for one in uses {
-            let file = self.files[one.file as usize].as_str();
+            let file = self.path(one.file);
             users.entry((is_test(file), file, one.source)).or_default().insert(one.line);
         }
         let tests = users.keys().filter(|(test, ..)| *test).count();
@@ -335,28 +341,28 @@ impl Graph {
 
     /// The name of a function that is not ours but calls ours, like a container that calls an allocator. It has no place.
     pub(super) fn of_others(&self, function: u32) -> Option<&str> {
-        self.keys[function as usize].strip_prefix("other:")
+        self.key(function).strip_prefix(OTHER)
     }
 
     /// All uses of a function that a compiler has told of, each with what makes it less than certain.
     fn uses(&self, function: u32) -> Vec<(Edge, &'static str)> {
         let mut edges: Vec<(Edge, &'static str)> =
-            self.callers(function).iter().map(|edge| (*edge, "")).collect();
+            self.callers(function).into_iter().map(|edge| (edge, "")).collect();
         for base in self.over(function) {
             edges.extend(
                 self.callers(base)
-                    .iter()
+                    .into_iter()
                     .filter(|e| e.kind == Kind::Virtual)
-                    .map(|edge| (*edge, " (virtual)")),
+                    .map(|edge| (edge, " (virtual)")),
             );
         }
         for declared in self.perhaps.get(&function).into_iter().flatten() {
             let which = " (or another program's function of this name)";
-            edges.extend(self.callers(*declared).iter().map(|edge| (*edge, which)));
+            edges.extend(self.callers(*declared).into_iter().map(|edge| (edge, which)));
         }
         for gone in self.before.get(&function).into_iter().flatten() {
             let which = " (calls one of this name that is not there any more)";
-            edges.extend(self.callers(*gone).iter().map(|edge| (*edge, which)));
+            edges.extend(self.callers(*gone).into_iter().map(|edge| (edge, which)));
         }
         edges
     }
@@ -364,6 +370,8 @@ impl Graph {
     /// Who uses it, as far as a compiler has read the files they stand in as these are now.
     fn users(&self, function: u32, now: &Now) -> Users<'_> {
         let mut users = Users::default();
+        // In a batch file it goes there and does not come back.
+        let is_goto = self.language_of(function) == Some(Language::Batch);
         for (edge, how) in self.uses(function) {
             if let Some(name) = self.of_others(edge.source) {
                 users.library.insert(name);
@@ -372,12 +380,10 @@ impl Graph {
             if !now.is_now(self, edge.file, edge.told) {
                 continue;
             }
-            // In a batch file it goes there and does not come back.
-            let is_goto = self.language_of(function) == Some(Language::Batch);
             let of =
                 if edge.kind == Kind::Names && !is_goto { &mut users.takers } else { &mut users.callers };
-            let source = &self.functions[edge.source as usize];
-            let file = self.files[edge.file as usize].as_str();
+            let source = self.function(edge.source);
+            let file = self.path(edge.file);
             let user = of.entry((is_test(file), file, source.first, edge.source)).or_default();
             user.lines.insert(edge.line);
             user.how.insert(match edge.kind {
@@ -428,24 +434,26 @@ impl Graph {
 
     /// Who calls it and who only takes it, where that is not settled, and where its name stands in code that is not read.
     fn called_by(&self, function: u32, text: Option<&str>, now: &Now, short: bool) -> String {
-        let it = &self.functions[function as usize];
+        let it = self.function(function);
         let (word, language) = (self.word_of_function(function), self.language_of(function));
-        let home = self.files.get(it.file as usize).map_or("", String::as_str);
+        let home = self.path(it.file);
         let Users { callers, takers, library } = self.users(function, now);
 
         let mut more = String::new();
         self.list(&mut more, "stored, passed or exported, not called,", &takers, home, short);
         // Of C++ nothing is told of what a library asks for; there a type is that of a pointer and not a method's name.
-        let types = self.types.get(&function).map_or(&[][..], Vec::as_slice);
+        let types = self.types(function);
         let for_others: BTreeSet<String> = match language {
             Some(Language::Cpp) | None => BTreeSet::new(),
             // There the type says no more than that it is a value.
-            Some(Language::Python) => types.iter().filter(|name| !name.contains(' ')).cloned().collect(),
-            Some(_) => types.iter().cloned().collect(),
+            Some(Language::Python) => {
+                types.iter().filter(|name| !name.contains(' ')).map(ToString::to_string).collect()
+            }
+            Some(_) => types.iter().map(ToString::to_string).collect(),
         };
-        let place = |call: &Open| (self.files[call.file as usize].as_str(), call.line);
-        let through = self.open.iter().filter(|call| call.pointer && types.contains(&call.what));
-        let through: BTreeSet<(&str, u32)> = through.map(place).collect();
+        let place = |call: &Open| (self.path(call.file), call.line);
+        let through = self.open(|pointer, what| pointer && types.contains(&what));
+        let through: BTreeSet<(&str, u32)> = through.iter().map(place).collect();
         if !through.is_empty() {
             let how = match language {
                 Some(Language::Python) => "it is also taken as a value, and may be the one that is called",
@@ -460,12 +468,12 @@ impl Graph {
             };
             writeln!(more, " {who} may call it as {}", named(&for_others)).unwrap();
         }
-        let is_named = |call: &&Open| {
-            !call.pointer
-                && self.language(call.file) == language
-                && language.map_or(call.what == word, |language| language.same(&call.what, word))
+        let is_named = |pointer, what: &str| {
+            !pointer && language.map_or(what == word, |language| language.same(what, word))
         };
-        let open: BTreeSet<(&str, u32)> = self.open.iter().filter(is_named).map(place).collect();
+        let mut open = self.open(is_named);
+        open.retain(|call| self.language(call.file) == language);
+        let open: BTreeSet<(&str, u32)> = open.iter().map(place).collect();
         if !open.is_empty() {
             let what = if language == Some(Language::Cpp) {
                 "a template calls something"
@@ -510,27 +518,26 @@ impl Graph {
 
     fn calls(&self, out: &mut String, function: u32) {
         // Those of one line by their names, for the numbers are others after each reading.
+        let it = self.function(function);
         let mut callees: BTreeMap<(u32, &str, u32), BTreeSet<Kind>> = BTreeMap::new();
         let (mut quiet, mut handed) = (BTreeSet::new(), BTreeSet::new());
         for edge in self.callees(function) {
-            let target = &self.functions[edge.target as usize];
-            let it = &self.functions[function as usize];
-            let own = target.flags.contains('l')
+            let target = self.function(edge.target);
+            let own = target.flags.has("l")
                 && target.file == it.file
                 && (it.first..=it.last).contains(&target.first);
             if target.name.is_empty() || own {
                 continue;
             }
-            if target.flags.contains('l') {
+            if target.flags.has("l") {
                 handed.insert(edge.target);
                 continue;
             }
-            if edge.kind == Kind::Ends || target.flags.contains(['i', '=']) || is_coroutine_part(&target.name)
-            {
+            if edge.kind == Kind::Ends || target.flags.has("i=") || is_coroutine_part(target.name) {
                 quiet.insert(edge.target);
                 continue;
             }
-            callees.entry((edge.line, target.name.as_str(), edge.target)).or_default().insert(edge.kind);
+            callees.entry((edge.line, target.name, edge.target)).or_default().insert(edge.kind);
         }
         // One line for each callee, in the order in which the code calls them.
         let mut seen: Vec<(u32, BTreeSet<Kind>)> = Vec::new();
@@ -582,18 +589,17 @@ impl Graph {
             )
             .unwrap();
         }
-        let here = self.open.partition_point(|call| call.source < function);
         let mut told = BTreeSet::new();
-        for call in self.open[here..].iter().take_while(|call| call.source == function) {
-            let reached = self.of_type.get(&call.what).map_or(&[][..], Vec::as_slice);
+        for call in self.open_of(function) {
+            let reached: Vec<u32> = self.of_type(call.what).collect();
             let (language, pointer) = (self.language_of(function), call.pointer);
             let ours = match language {
                 Some(Language::Cpp | Language::TypeScript) | None => true,
                 // What a library's interface or function type leads to is ours only when a function of ours is told to fit.
                 _ if pointer => !reached.is_empty(),
-                _ => self.is_a_name(language, &call.what),
+                _ => self.is_a_name(language, call.what),
             };
-            if !ours || !told.insert((call.pointer, &call.what)) {
+            if !ours || !told.insert((call.pointer, call.what)) {
                 continue;
             }
             if !pointer {
@@ -616,22 +622,20 @@ impl Graph {
         let mut seen: HashSet<u32> = HashSet::from([function]);
         let mut next = vec![function];
         while let Some(id) = next.pop() {
-            let mut callers: Vec<u32> = self.callers(id).iter().map(|edge| edge.source).collect();
+            let mut callers = Vec::new();
+            self.each_call_of(id, |edge| callers.push(edge.source));
             for base in self.over(id) {
-                callers.extend(
-                    self.callers(base).iter().filter(|e| e.kind == Kind::Virtual).map(|edge| edge.source),
-                );
+                self.each_call_of(base, |edge| {
+                    callers.extend((edge.kind == Kind::Virtual).then_some(edge.source));
+                });
             }
-            for declared in self.perhaps.get(&id).into_iter().flatten() {
-                callers.extend(self.callers(*declared).iter().map(|edge| edge.source));
-            }
-            for gone in self.before.get(&id).into_iter().flatten() {
-                callers.extend(self.callers(*gone).iter().map(|edge| edge.source));
+            for other in [&self.perhaps, &self.before].into_iter().filter_map(|all| all.get(&id)).flatten() {
+                self.each_call_of(*other, |edge| callers.push(edge.source));
             }
             next.extend(callers.into_iter().filter(|caller| seen.insert(*caller)));
         }
         seen.remove(&function);
-        let ours = seen.iter().filter(|id| !self.functions[**id as usize].name.is_empty());
+        let ours = seen.iter().filter(|id| !self.function(**id).name.is_empty());
         let mut parts: BTreeMap<String, usize> = BTreeMap::new();
         let (mut all, mut tests) = (0, 0);
         for id in ours {
@@ -655,7 +659,7 @@ impl Graph {
         }
     }
 
-    fn left_out(&self, out: &mut String, it: &Function) {
+    fn left_out(&self, out: &mut String, it: &Function<'_>) {
         let parts = self.skipped.get(&it.file).into_iter().flatten();
         let parts: Vec<String> = parts
             .filter(|(first, last)| *first >= it.first && *last <= it.last)
@@ -676,31 +680,26 @@ impl Graph {
     }
 
     fn language_of(&self, function: u32) -> Option<Language> {
-        self.language(self.functions[function as usize].file)
+        self.language(self.function(function).file)
     }
 
     /// Whether any function of the language has this name.
     fn is_a_name(&self, language: Option<Language>, name: &str) -> bool {
-        self.in_file
-            .iter()
-            .filter(|(file, _)| self.language(**file) == language)
-            .flat_map(|(_, functions)| functions)
-            .any(|id| {
-                let own = word(language, &self.functions[*id as usize].name);
-                language.map_or(own == name, |language| language.same(own, name))
-            })
+        let is_it = |own: &str| language.map_or(own == name, |language| language.same(own, name));
+        let mut of_name = self.words.functions.of(name);
+        of_name.any(|id| self.language_of(id) == language && is_it(self.word_of_function(id)))
     }
 
     /// The name under which a function is exported from its library.
     pub(super) fn exported(&self, function: u32) -> Option<&str> {
-        let it = &self.functions[function as usize];
-        it.flags.contains('c').then(|| word(None, &it.name))
+        let it = self.function(function);
+        it.flags.has("c").then(|| word(None, it.name))
     }
 
     /// Where the function is that is exported under this name.
     pub(super) fn export(&self, name: &str) -> Option<String> {
-        let mut all = (0..self.functions.len() as u32).filter(|id| self.exported(*id) == Some(name));
-        let id = all.find(|id| self.functions[*id as usize].flags.contains('d'))?;
+        let is_it = |id: &u32| self.exported(*id) == Some(name) && self.function(*id).flags.has("d");
+        let id = self.words.exported.of(name).filter(is_it).min()?;
         Some(self.location(id).full())
     }
 
@@ -717,7 +716,7 @@ impl Graph {
         let rows: Vec<usize> = lines.iter().map(|line| *line as usize).collect();
         let mut uses = BTreeMap::<_, BTreeSet<u32>>::new();
         for (id, line) in self.functions_at(Path::new(file), &rows).into_iter().zip(lines) {
-            let first = id.map(|id| self.functions[id as usize].first);
+            let first = id.map(|id| self.function(id).first);
             uses.entry((first, id)).or_default().insert(*line);
         }
         let labels = uses.iter().map(|((_, id), lines)| match id {
@@ -728,36 +727,35 @@ impl Graph {
     }
 
     pub(super) fn location(&self, function: u32) -> Location<'_> {
-        let it = &self.functions[function as usize];
+        let it = self.function(function);
         Location { file: self.file_of(function), first: it.first, last: it.last, name: self.short(function) }
     }
 
     fn file_of(&self, function: u32) -> &str {
-        let file = self.functions[function as usize].file;
-        if file == NONE { "" } else { &self.files[file as usize] }
+        self.path(self.function(function).file)
     }
 
     /// Everything it overrides, up to the first declaration.
     pub(super) fn over(&self, function: u32) -> BTreeSet<u32> {
-        closure(&self.bases, function)
+        closure(|id| self.bases(id), function)
     }
 
     /// Everything that overrides it.
     fn under(&self, function: u32) -> BTreeSet<u32> {
-        closure(&self.overriders, function)
+        closure(|id| self.overriders(id), function)
     }
 
     /// The name with the type it stands in.
     pub fn short(&self, function: u32) -> String {
-        let it = &self.functions[function as usize];
+        let it = self.function(function);
         if it.name.is_empty() {
             return "outside any function".to_string();
         }
-        if it.flags.contains('l') {
+        if it.flags.has("l") {
             return "a lambda".to_string();
         }
         if self.language_of(function).is_some_and(Language::is_shell) {
-            return it.name.clone();
+            return it.name.to_string();
         }
         let name = it.name.replace("(anonymous namespace)::", "");
         last_two(&name).to_string()
@@ -869,13 +867,56 @@ fn unsettled(language: Option<Language>) -> &'static str {
     }
 }
 
-fn closure(next: &std::collections::HashMap<u32, Vec<u32>>, from: u32) -> BTreeSet<u32> {
+fn closure<I: Iterator<Item = u32>>(next: impl Fn(u32) -> I, from: u32) -> BTreeSet<u32> {
     let mut found = BTreeSet::new();
     let mut open = vec![from];
     while let Some(id) = open.pop() {
-        open.extend(next.get(&id).into_iter().flatten().filter(|id| found.insert(**id)));
+        open.extend(next(id).filter(|id| found.insert(*id)));
     }
     found
+}
+
+/// The functions and types by their bare names, and the functions by those under which others find them in a library.
+#[derive(Default)]
+pub(super) struct Words {
+    functions: Index,
+    types: Index,
+    exported: Index,
+}
+
+impl Words {
+    pub fn of(graph: &Graph) -> Self {
+        let [functions, types] = graph.all_named();
+        let exported = functions.par_iter().filter_map(|id| Some((graph.exported(*id)?, *id)));
+        Self {
+            exported: Index::new(exported),
+            functions: Index::new(functions.par_iter().map(|id| (graph.word_of_function(*id), *id))),
+            types: Index::new(types.par_iter().map(|id| (graph.word_of_thing(*id), *id))),
+        }
+    }
+}
+
+/// Numbers by the hash of a name, sorted. Small and capital letters count as the same, since some languages take them so:
+/// whoever finds one here looks at its name.
+#[derive(Default)]
+struct Index(Box<[(u32, u32)]>);
+
+impl Index {
+    fn new<'a>(all: impl ParallelIterator<Item = (&'a str, u32)>) -> Self {
+        let mut all: Vec<(u32, u32)> = all.map(|(name, id)| (Self::hash(name), id)).collect();
+        all.par_sort_unstable();
+        Self(all.into())
+    }
+
+    fn hash(name: &str) -> u32 {
+        let mut hasher = DefaultHasher::new();
+        name.bytes().for_each(|one| hasher.write_u8(one.to_ascii_lowercase()));
+        hasher.finish() as u32
+    }
+
+    fn of(&self, name: &str) -> impl Iterator<Item = u32> {
+        of(&self.0, Self::hash(name), |one| one.0).iter().map(|one| one.1)
+    }
 }
 
 /// The bare name, as it is written where it is called.
@@ -968,4 +1009,18 @@ pub(super) fn number(count: usize, what: &str) -> String {
 
 pub(super) fn some(count: usize, before: &str, after: &str) -> String {
     if count == 0 { String::new() } else { format!("{before}{count}{after}") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_found_however_a_language_writes_it() {
+        let index = Index::new(vec![("Load", 7), ("load", 3), ("Loads", 5)].into_par_iter());
+        for name in ["Load", "load", "LOAD"] {
+            assert_eq!(index.of(name).collect::<Vec<u32>>(), [3, 7], "{name}");
+        }
+        assert_eq!(index.of("Loa").count(), 0);
+    }
 }

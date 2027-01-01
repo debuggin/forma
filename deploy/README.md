@@ -157,8 +157,15 @@ in that project say so, and the others work as usual.
 defaults to `127.0.0.1:8771`. Anything else you put there goes into the environment of the server and its readers.
 `${NAME}` refers to a value set on an earlier line.
 
-The server keeps what it knows about a worktree in memory, from the first query about it until the worktree is deleted
-or the server stops. For a large C++ codebase that is about 0.35 GB per worktree; twenty of them took 7.5 GB.
+The server keeps what it knows about a worktree in memory while somebody works with it: from the first query or the start
+of a session there until every program that asked about it has ended, or the worktree is deleted. After that, the next query
+loads it again from the store. What several worktrees of a repository have in common is in memory once.
+As an example: with a repository of about 1,300 C++ sources and some smaller ones, the server took about 50 MB before
+anybody asked, 1 GB for 12 worktrees in use at the same time, and 3.9 GB for 122.
+
+The server sees which program is at the other end of a connection only on Windows and Linux, and only if that program runs
+on the same machine. On macOS, or if the query comes from WSL or another machine, it keeps the worktree until the worktree
+is deleted or the server stops.
 
 A worktree that you have built has a `compile_commands.json` of its own, in the same place as in the tree named by `built`,
 and its C++ sources are read with that one. Sources it doesn't list, and worktrees without one, go by the file of the tree in

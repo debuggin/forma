@@ -5,6 +5,7 @@
 //! the compilers: that somebody has looked at a file for names doesn't mean that its calls are known. No answer waits for
 //! a reading; the last one is used, and what has changed since is said.
 
+use super::Facts;
 use super::answer::Lines;
 use super::answer::{is_test, named, number, places, some};
 use super::diff::Change;
@@ -13,6 +14,7 @@ use super::graph::Graph;
 use super::language::Reader;
 use super::places::{self, Places};
 use super::store::state;
+use super::texts::shared;
 use crate::holders::{Holder, at, holders, language};
 use anyhow::{Context, Result, bail};
 use forma_lines::has_names;
@@ -57,7 +59,7 @@ impl Space {
     }
 }
 
-type Name = (Space, String);
+type Name = (Space, Arc<str>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Way {
@@ -91,29 +93,30 @@ struct Open {
 /// One reading of a tree.
 #[derive(Default)]
 pub(super) struct Names {
-    files: Vec<String>,
+    files: Vec<Arc<str>>,
     names: Vec<Name>,
     entries: Vec<Entry>,
     of_name: HashMap<Name, Vec<u32>>,
-    in_file: HashMap<String, Vec<u32>>,
+    in_file: HashMap<Arc<str>, Vec<u32>>,
     /// Those that stand for a function in this file, wherever the name is given.
-    begin_in: HashMap<String, Vec<u32>>,
+    begin_in: HashMap<Arc<str>, Vec<u32>>,
     open: Vec<Open>,
     /// Each file that was read, with the hash of its bytes.
-    read: HashMap<String, String>,
+    read: HashMap<Arc<str>, Arc<str>>,
 }
 
 /// Numbers for texts, in the order in which they come.
 #[derive(Default)]
-struct Numbers(HashMap<String, u32>, Vec<String>);
+struct Numbers(HashMap<Arc<str>, u32>, Vec<Arc<str>>);
 
 impl Numbers {
     fn of(&mut self, text: &str) -> u32 {
         if let Some(known) = self.0.get(text) {
             return *known;
         }
-        self.1.push(text.to_string());
-        self.0.insert(text.to_string(), self.1.len() as u32 - 1);
+        let text = shared(text);
+        self.1.push(text.clone());
+        self.0.insert(text, self.1.len() as u32 - 1);
         self.1.len() as u32 - 1
     }
 }
@@ -130,7 +133,7 @@ impl Names {
             match fields[..] {
                 ["G", space, name, kind, id, file, at, ..] => {
                     let Some(space) = Space::of(space) else { continue };
-                    let name = (space, name.to_string());
+                    let name = (space, shared(name));
                     let number = *known.entry(name.clone()).or_insert_with(|| {
                         names.names.push(name);
                         names.names.len() as u32 - 1
@@ -163,7 +166,7 @@ impl Names {
                     names.open.push(Open { space, name: name.to_string(), file, line, is_absent });
                 }
                 ["H", file, sha256] => {
-                    names.read.insert(file.to_string(), sha256.to_string());
+                    names.read.insert(shared(file), shared(sha256));
                 }
                 ["Z", _, state] => is_whole = state == "whole",
                 _ => {}
@@ -211,7 +214,7 @@ impl Names {
     }
 
     /// The files it depends on, with their states then.
-    pub fn files(&self) -> &HashMap<String, String> {
+    pub fn files(&self) -> &HashMap<Arc<str>, Arc<str>> {
         &self.read
     }
 
@@ -223,8 +226,10 @@ impl Names {
     fn changed(&self, files: &Seen) -> BTreeMap<String, String> {
         let state = |file: &str| files.state(file).unwrap_or_default().to_string();
         let other = self.read.iter().map(|(file, then)| (file, state(file), then));
-        let mut changed: BTreeMap<String, String> =
-            other.filter(|(_, now, then)| now != *then).map(|(file, now, _)| (file.clone(), now)).collect();
+        let mut changed: BTreeMap<String, String> = other
+            .filter(|(_, now, then)| **now != ***then)
+            .map(|(file, now, _)| (file.to_string(), now))
+            .collect();
         for file in files.names().filter(|file| has_names(file) && !self.read.contains_key(*file)) {
             changed.insert(file.to_string(), state(file));
         }
@@ -245,7 +250,7 @@ struct Made {
 #[derive(Default)]
 struct Past {
     /// By file and the hash of its bytes.
-    made: HashMap<(String, String), Vec<Made>>,
+    made: HashMap<(Arc<str>, Arc<str>), Vec<Made>>,
     offered: HashSet<Name>,
 }
 
@@ -335,8 +340,8 @@ impl Watch {
         lock(&self.state).is_asked = true;
     }
 
-    /// Has the names read again when files have changed. No answer waits for it.
-    pub fn renew(&self, files: &Seen) {
+    /// Has the names read again when files have changed. No answer waits for it. The facts it is done for stay until then.
+    pub fn renew(&self, files: &Seen, facts: Option<Arc<Facts>>) {
         let mut state = lock(&self.state);
         let changed = state.names.changed(files);
         state.changed = Arc::new(changed);
@@ -366,6 +371,7 @@ impl Watch {
                     state.failed = Some(((*on).clone(), why));
                 }
             }
+            drop((state, facts));
         });
     }
 
@@ -457,18 +463,18 @@ impl Known {
             // The columns of a table are told in one row with it.
             let (whole, column) = match name.split_once('.').filter(|_| *space == Space::Sql) {
                 Some((table, column)) => (table, Some(column)),
-                None => (name.as_str(), None),
+                None => (&**name, None),
             };
-            let group = groups.entry((*space, whole.to_string())).or_default();
+            let group = groups.entry((*space, shared(whole))).or_default();
             group.0.insert(entry.way);
             group.1.extend(column);
         }
         // Who reads a setting also names the groups it stands in.
-        let inner: Vec<String> =
+        let inner: Vec<Arc<str>> =
             groups.keys().filter(|name| name.0 == Space::Setting).map(|name| name.1.clone()).collect();
         let holds = |name: &Name| {
             let within =
-                |other: &String| other.strip_prefix(&name.1).is_some_and(|rest| rest.starts_with('.'));
+                |other: &Arc<str>| other.strip_prefix(&*name.1).is_some_and(|rest| rest.starts_with('.'));
             name.0 == Space::Setting && inner.iter().any(within)
         };
         groups.retain(|name, _| !holds(name));
@@ -521,7 +527,7 @@ impl Known {
         let export = graph
             .function_at(Path::new(file), &Lines { first, last, state: None, name: None })
             .and_then(|id| graph.exported(id));
-        meant.extend(export.map(|name| (Space::C, name.to_string())));
+        meant.extend(export.map(|name| (Space::C, name.into())));
         meant
     }
 
@@ -587,7 +593,7 @@ impl Known {
             Space::Setting | Space::Sql | Space::File => {
                 let mine = |entry: &&Entry| self.names.file(entry.file) == own && inside(entry.line);
                 let mut names = vec![name.clone()];
-                names.extend(columns.iter().map(|column| (space, format!("{text}.{column}"))));
+                names.extend(columns.iter().map(|column| (space, format!("{text}.{column}").into())));
                 // Of a table only who has to do with the same columns; a row of its own for each would say little.
                 let of = if columns.is_empty() { &names[..] } else { &names[1..] };
                 let others = of.iter().flat_map(|name| self.names.entries_of(name));
@@ -678,7 +684,7 @@ impl Known {
         old: &super::Old,
     ) -> String {
         let names = &self.names;
-        let mut touched: BTreeSet<Name> = exports.iter().map(|name| (Space::C, name.to_string())).collect();
+        let mut touched: BTreeSet<Name> = exports.iter().map(|name| (Space::C, (*name).into())).collect();
         // By file, the changed lines as the last reading counts them.
         let mut lines: HashMap<&str, BTreeSet<usize>> = HashMap::new();
         let mut unknown = BTreeSet::new();
@@ -687,17 +693,17 @@ impl Known {
             names.read.contains_key(file)
                 && (names.in_file.contains_key(file)
                     || names.begin_in.contains_key(file)
-                    || past.made.keys().any(|(known, _)| known == file))
+                    || past.made.keys().any(|(known, _)| **known == *file))
         };
         let with_names: Vec<&String> = changes.keys().filter(|file| is_named(file)).collect();
         let mut before = if with_names.is_empty() { HashMap::new() } else { old(&with_names) };
         for (file, change) in changes {
             // Of a file that others start, all of it counts for them; of any other only that it is gone.
             if change.is_gone || starts(file) {
-                touched.insert((Space::File, file.clone()));
+                touched.insert((Space::File, file.as_str().into()));
             }
             // One that is not read for names, or that is new, has nothing that others could know yet.
-            let Some(then) = names.read.get(file) else { continue };
+            let Some(then) = names.read.get(file.as_str()) else { continue };
             if !is_named(file) {
                 continue;
             }
@@ -710,9 +716,11 @@ impl Known {
             for (bytes, here, near) in versions {
                 let Some(bytes) = bytes else { continue };
                 let hash = state(&bytes);
-                let is_last = *then == hash;
+                let is_last = **then == *hash;
                 let made = if is_last { Some(names.made_in(file)) } else { None };
-                let Some(made) = made.or_else(|| past.made.get(&(file.clone(), hash)).cloned()) else {
+                let Some(made) =
+                    made.or_else(|| past.made.get(&(file.as_str().into(), hash.into())).cloned())
+                else {
                     continue;
                 };
                 is_known = true;
@@ -750,13 +758,13 @@ impl Known {
             .filter_map(|name| name.1.split_once('.').filter(|_| name.0 == Space::Sql))
             .map(|(table, _)| table.to_string())
             .collect();
-        for name in touched.iter().filter(|name| !(whole(name) && tables.contains(&name.1))) {
+        for name in touched.iter().filter(|name| !(whole(name) && tables.contains(&*name.1))) {
             let mut rows = self.rows(name, |entry| {
                 (entry.way != Way::Offers || name.0 == Space::Sql)
                     && !is_touched(names.file(entry.file), entry.line)
             });
             if name.0 == Space::File {
-                rows.retain(|(_, file), _| *file != name.1);
+                rows.retain(|(_, file), _| **file != *name.1);
             }
             if rows.is_empty() {
                 continue;
@@ -797,7 +805,7 @@ impl Known {
         let mut gone: BTreeMap<Name, BTreeSet<String>> = BTreeMap::new();
         for open in self.names.open.iter().filter(|open| open.is_absent && open.space != Space::File) {
             let file = self.names.file(open.file);
-            let name = (open.space, open.name.clone());
+            let name = (open.space, open.name.as_str().into());
             if taken.contains(last(&open.name))
                 && past.offered.contains(&name)
                 && !is_touched(file, open.line)

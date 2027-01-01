@@ -3,10 +3,14 @@
 use anyhow::{Context, Result, bail};
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::{Request, State};
-use axum::http::StatusCode;
+use axum::extract::connect_info::Connected;
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
+use axum::http::request::Parts;
+use axum::http::{Extensions, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::serve::IncomingStream;
+use forma::askers::{Asker, Connection};
 use forma::calls::{NOT_SET_UP, OPENING, SETUP, TREES, discover, update};
 use forma::facts::{Base, LANGUAGES, Language, Places, Projects, Reader, Trees, start_reader};
 use forma::tools::{INSTRUCTIONS, call, no_answer, paths, tools};
@@ -156,7 +160,7 @@ fn add(root: &Path, python: &Path, places: &Places) -> Result<()> {
         let stores = PathBuf::from(std::env::var_os(STORES_VAR).context(STORES_VAR)?);
         if let Some(trees) = open(Path::new(file), &stores, places, &discovery, &mut Vec::new())? {
             projects.put(trees);
-            update(vec![root.to_path_buf()], None);
+            update(vec![root.to_path_buf()], None, None);
         }
     }
     Ok(())
@@ -243,11 +247,13 @@ impl ServerHandler for FormaServer {
         let args = request.arguments.unwrap_or_default();
         let gone = Arc::new(AtomicBool::new(false));
         let _unwanted = Unwanted(gone.clone());
+        let line = context.extensions.get::<Parts>().and_then(|parts| Line::of(&parts.extensions));
         let search = tokio::task::spawn_blocking(move || {
             let start = Instant::now();
-            let answer = call(&request.name, &args, &gone);
+            let asker = line.map_or(Asker::UNSEEN, |line| line.0.asker());
+            let answer = asker.during(|| call(&request.name, &args, &gone));
             // So the next answer is of the files as they are now.
-            update(paths(&args), Some(start));
+            update(paths(&args), Some(start), Some(asker));
             answer
         });
         let answer = tokio::select! {
@@ -259,6 +265,25 @@ impl ServerHandler for FormaServer {
             Err(e) => no_answer(&e)?,
         };
         Ok(result.into())
+    }
+}
+
+/// The connection a request came over.
+#[derive(Clone)]
+struct Line(Arc<Connection>);
+
+impl Line {
+    fn of(extensions: &Extensions) -> Option<Self> {
+        Some(extensions.get::<ConnectInfo<Self>>()?.0.clone())
+    }
+}
+
+impl Connected<IncomingStream<'_, TcpListener>> for Line {
+    fn connect_info(stream: IncomingStream<'_, TcpListener>) -> Self {
+        let peer = *stream.remote_addr();
+        // Without its own end nobody is found at the other one.
+        let here = stream.io().local_addr().unwrap_or(peer);
+        Self(Arc::new(Connection::new(peer, here)))
     }
 }
 
@@ -277,23 +302,27 @@ async fn answer(State(door): State<Arc<Door>>, request: Request) -> Response {
     match request.uri().path() {
         "/mcp" => door.service.handle(request).await.map(Body::new),
         // An agent has begun to work in this folder.
-        "/update" => match to_bytes(request.into_body(), LONGEST_PATH).await {
-            Ok(folder) => {
-                let folder = PathBuf::from(String::from_utf8_lossy(&folder).trim());
-                let mut notice = String::new();
-                if folder.is_absolute() {
-                    // The hook already bounds its wait. Keep the folder until the projects are known.
-                    let _ = door.ready.clone().wait_for(|ready| *ready).await;
-                    if let Some(projects) = TREES.get() {
-                        notice = projects.notice(&folder, None);
-                    }
-                    discover(std::slice::from_ref(&folder), None);
-                    update(vec![folder], None);
+        "/update" => {
+            let line = Line::of(request.extensions());
+            let Ok(folder) = to_bytes(request.into_body(), LONGEST_PATH).await else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            let folder = PathBuf::from(String::from_utf8_lossy(&folder).trim());
+            let mut notice = String::new();
+            if folder.is_absolute() {
+                // The hook soon gives up, and once it has ended nobody can say who has started it.
+                let asker = move || line.map_or(Asker::UNSEEN, |line| line.0.asker());
+                let asker = tokio::task::spawn_blocking(asker).await.unwrap_or(Asker::UNSEEN);
+                // It already bounds its wait. Keep the folder until the projects are known.
+                let _ = door.ready.clone().wait_for(|ready| *ready).await;
+                if let Some(projects) = TREES.get() {
+                    notice = projects.notice(&folder, None);
                 }
-                (StatusCode::ACCEPTED, notice).into_response()
+                discover(std::slice::from_ref(&folder), None);
+                update(vec![folder], None, Some(asker));
             }
-            Err(_) => StatusCode::BAD_REQUEST.into_response(),
-        },
+            (StatusCode::ACCEPTED, notice).into_response()
+        }
         _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -306,7 +335,7 @@ fn begin(discovery: &Value, folders: std::sync::mpsc::Receiver<PathBuf>) -> Resu
         // Nobody else sets it.
         let _ = TREES.set(projects);
         // Other trees begin with what is known of these.
-        update(named, None);
+        update(named, None, None);
     }
     if let Some(python) = std::env::var_os("FORMA_PYTHON") {
         std::thread::spawn(move || {
@@ -375,6 +404,7 @@ async fn main() -> Result<()> {
     let listener = TcpListener::bind(listen).await.with_context(|| format!("address {listen}"))?;
     info!("Forma {} answers on http://{listen}/mcp", env!("CARGO_PKG_VERSION"));
     let app = Router::new().fallback(answer).with_state(Arc::new(Door { token, service, ready }));
+    let app = app.into_make_service_with_connect_info::<Line>();
     axum::serve(listener, app).with_graceful_shutdown(told_to_stop()).await?;
     info!("Forma stopped");
     Ok(())

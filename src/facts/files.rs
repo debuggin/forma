@@ -4,6 +4,7 @@ use super::graph::Graph;
 use super::language::Language;
 use super::made::Made;
 use super::store;
+use super::texts::shared;
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -26,9 +27,9 @@ pub(super) struct Files {
 /// What the last look has seen. Whoever has it goes by it while others look again.
 #[derive(Clone, Default)]
 pub(super) struct Seen {
-    now: Arc<HashMap<String, Stamp>>,
+    now: Arc<HashMap<Arc<str>, Stamp>>,
     /// Files that came in since the first look.
-    new: Arc<HashSet<String>>,
+    new: Arc<HashSet<Arc<str>>>,
 }
 
 /// What is in a folder: folders, and files that count, each with whether git takes it in.
@@ -45,7 +46,7 @@ type Found = (String, u64, Option<SystemTime>);
 struct Stamp {
     size: u64,
     changed: Option<SystemTime>,
-    sha256: String,
+    sha256: Arc<str>,
     /// Git ignores it; it counts because a unit has read it.
     ignored: bool,
     /// Another program holds it. The state is the last that is known, and empty when none is.
@@ -105,14 +106,13 @@ impl Files {
     /// Looks at every file; only one whose size or time is another is read. `known` are the files the units have read, and
     /// `more` others that count, each with its state when it was read. What a build has made stands only in the tree that
     /// was built. A file that cannot be read, since another program holds it, keeps the state in which it was last known.
-    pub fn look(&mut self, root: &Path, built: &Path, known: &Graph, more: &HashMap<String, String>) {
+    pub fn look(&mut self, root: &Path, built: &Path, known: &Graph, more: &HashMap<Arc<str>, Arc<str>>) {
         let mut found = self.list(root).unwrap_or_else(|| self.walk(root));
         let there: HashSet<String> = found.iter().map(|(path, ..)| path.clone()).collect();
-        let mut then: HashMap<&str, &str> =
-            more.iter().map(|(path, state)| (path.as_str(), state.as_str())).collect();
+        let mut then: HashMap<&str, &str> = more.iter().map(|(path, state)| (&**path, &**state)).collect();
         for (file, reads) in &known.reads {
-            if let (Some(path), Some((state, _))) = (known.files.get(*file as usize), reads.first()) {
-                then.insert(path, state);
+            if let Some((state, _)) = reads.first() {
+                then.insert(known.path(*file), state);
             }
         }
         let hidden: Vec<&str> = then.keys().copied().filter(|path| !there.contains(*path)).collect();
@@ -128,11 +128,10 @@ impl Files {
         }
         let look = |(path, size, changed): Found| {
             let ignored = !there.contains(&path);
-            let before = self.seen.now.get(&path);
-            let same = before.filter(|one| !one.held && one.size == size && one.changed == changed);
-            if let Some(stamp) = same {
-                let stamp = Stamp { ignored, ..stamp.clone() };
-                return Some((path, stamp));
+            let before = self.seen.now.get_key_value(path.as_str());
+            let is_same = |one: &Stamp| !one.held && one.size == size && one.changed == changed;
+            if let Some((path, stamp)) = before.filter(|(_, one)| is_same(one)) {
+                return Some((path.clone(), Stamp { ignored, ..stamp.clone() }));
             }
             let read = match std::fs::read(root.join(&path)) {
                 Err(error) if error.kind() == ErrorKind::NotFound && ignored => {
@@ -145,16 +144,17 @@ impl Files {
                 Err(error) if error.kind() == ErrorKind::NotFound => return None,
                 Err(_) => {
                     let last =
-                        before.map(|one| one.sha256.as_str()).or_else(|| then.get(path.as_str()).copied());
+                        before.map(|(_, one)| &*one.sha256).or_else(|| then.get(path.as_str()).copied());
                     (last.unwrap_or_default().to_string(), true)
                 }
             };
-            Some((path, Stamp { size, changed, sha256, ignored, held }))
+            let sha256 = shared(&sha256);
+            Some((shared(&path), Stamp { size, changed, sha256, ignored, held }))
         };
-        let now: HashMap<String, Stamp> = found.into_par_iter().filter_map(look).collect();
+        let now: HashMap<Arc<str>, Stamp> = found.into_par_iter().filter_map(look).collect();
         if !self.seen.now.is_empty() {
             let new = now.iter().filter(|(path, stamp)| !stamp.ignored && !self.seen.now.contains_key(*path));
-            let new: Vec<String> = new.map(|(path, _)| path.clone()).collect();
+            let new: Vec<Arc<str>> = new.map(|(path, _)| path.clone()).collect();
             if !new.is_empty() {
                 Arc::make_mut(&mut self.seen.new).extend(new);
             }
@@ -233,7 +233,7 @@ impl Seen {
     /// The files that another program holds, so that nobody can say how they are now.
     pub fn held(&self) -> Vec<&str> {
         let held = self.now.iter().filter(|(_, stamp)| stamp.held);
-        held.map(|(path, _)| path.as_str()).collect()
+        held.map(|(path, _)| &**path).collect()
     }
 
     /// The states of a unit's files as one number each, added up, so that their order makes no difference: the numbers of
@@ -242,8 +242,8 @@ impl Seen {
         let mut sums: Vec<Option<u128>> =
             graph.units.iter().map(|unit| wanted(&unit.path).then_some(0)).collect();
         for (file, reads) in &graph.reads {
-            let Some(path) = graph.files.get(*file as usize) else { continue };
-            let state = self.now.get(path).map_or("", |stamp| stamp.sha256.as_str());
+            let path = graph.path(*file);
+            let state = self.now.get(path).map_or("", |stamp| &*stamp.sha256);
             let one = Sha256::digest(format!("{path}\n{state}"));
             let one = u128::from_le_bytes(std::array::from_fn(|at| one[at]));
             for unit in reads.iter().flat_map(|(_, units)| units) {
@@ -252,24 +252,24 @@ impl Seen {
                 }
             }
         }
-        graph.units.iter().zip(sums).filter_map(|(unit, sum)| Some((unit.path.as_str(), sum?))).collect()
+        graph.units.iter().zip(sums).filter_map(|(unit, sum)| Some((&*unit.path, sum?))).collect()
     }
 
     /// The paths of the files there are now, without those that git ignores: what a build has made is read with the unit
     /// that needs it, and is none of its own.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.now.iter().filter(|(_, stamp)| !stamp.ignored).map(|(path, _)| path.as_str())
+        self.now.iter().filter(|(_, stamp)| !stamp.ignored).map(|(path, _)| &**path)
     }
 
     /// The hash of a file as it is now, if it is there.
     pub fn state(&self, file: &str) -> Option<&str> {
-        self.now.get(file).map(|stamp| stamp.sha256.as_str())
+        self.now.get(file).map(|stamp| &*stamp.sha256)
     }
 
     /// The same for any file, also one that this tree has not read yet; empty when it is not there.
     pub fn state_now(&self, made: &mut Made, root: &Path, built: &Path, file: &str) -> String {
         if let Some(stamp) = self.now.get(file) {
-            return stamp.sha256.clone();
+            return stamp.sha256.to_string();
         }
         let is_made = built != root && made.is(built, file);
         let read = std::fs::read(root.join(file));
@@ -283,17 +283,17 @@ impl Seen {
     pub fn stale(&self, graph: &Graph, languages: &[Readable]) -> Vec<Stale> {
         let mut stale: HashMap<&str, Changed> = HashMap::new();
         let known: HashMap<&str, &str> =
-            graph.units.iter().map(|unit| (unit.path.as_str(), unit.reader.as_str())).collect();
+            graph.units.iter().map(|unit| (&*unit.path, &*unit.reader)).collect();
         for one in languages {
             for unit in &one.units {
                 let is_read =
                     known.get(unit.as_str()).is_some_and(|by| one.by(unit).is_none_or(|now| now == *by));
-                if let Some(stamp) = self.now.get(unit).filter(|stamp| !is_read && !stamp.held) {
+                if let Some(stamp) = self.now.get(unit.as_str()).filter(|stamp| !is_read && !stamp.held) {
                     let changed = stale.entry(unit).or_default();
                     changed.files.insert(unit, &stamp.sha256);
                     changed.is_unread = true;
                     // Somebody has just written it, and asks about it before all that the server has not come to yet.
-                    changed.first = self.new.contains(unit);
+                    changed.first = self.new.contains(unit.as_str());
                 }
             }
             // What the build has given up is known no more. A database without a unit says nothing.
@@ -306,15 +306,10 @@ impl Seen {
             }
         }
         // A file that is new: the unit it belongs to has not looked at it.
-        let looked_at: HashSet<&str> = graph
-            .reads
-            .keys()
-            .filter_map(|file| graph.files.get(*file as usize))
-            .map(String::as_str)
-            .collect();
-        let is_new = |(file, stamp): &(&String, &Stamp)| !stamp.held && !looked_at.contains(file.as_str());
+        let looked_at: HashSet<&str> = graph.reads.keys().map(|file| graph.path(*file)).collect();
+        let is_new = |(file, stamp): &(&Arc<str>, &Stamp)| !stamp.held && !looked_at.contains(&***file);
         for (file, stamp) in self.now.iter().filter(is_new) {
-            let of = Language::of(Path::new(file));
+            let of = Language::of(Path::new(&**file));
             let Some(one) = languages.iter().find(|one| Some(one.language) == of) else { continue };
             for unit in
                 one.language.homes(file, &one.units).into_iter().filter(|unit| known.contains_key(unit))
@@ -325,13 +320,13 @@ impl Seen {
             }
         }
         for (file, reads) in &graph.reads {
-            let Some(file) = graph.files.get(*file as usize) else { continue };
-            let state = self.now.get(file).map_or("", |stamp| stamp.sha256.as_str());
-            let other = reads.iter().filter(|(sha256, _)| sha256 != state).flat_map(|(_, units)| units);
+            let file = graph.path(*file);
+            let state = self.now.get(file).map_or("", |stamp| &*stamp.sha256);
+            let other = reads.iter().filter(|(sha256, _)| **sha256 != *state).flat_map(|(_, units)| units);
             let old: Vec<&super::graph::Unit> = other.map(|unit| &graph.units[*unit as usize]).collect();
             // Once anyone has read the file as it is now, its own functions are known and there is no hurry any more.
-            let is_known = reads.iter().any(|(sha256, _)| sha256 == state);
-            let own = old.iter().find(|unit| unit.path == *file);
+            let is_known = reads.iter().any(|(sha256, _)| **sha256 == *state);
+            let own = old.iter().find(|unit| *unit.path == *file);
             let first = own.or_else(|| old.iter().min_by_key(|unit| unit.reads)).filter(|_| !is_known);
             for unit in &old {
                 let changed = stale.entry(&unit.path).or_default();
@@ -424,8 +419,8 @@ mod tests {
             files.seen.now = found
                 .iter()
                 .map(|(path, size, changed)| {
-                    let (size, changed, sha256) = (*size, *changed, String::new());
-                    (path.clone(), Stamp { size, changed, sha256, ignored: false, held: false })
+                    let (size, changed, sha256) = (*size, *changed, shared(""));
+                    (shared(path), Stamp { size, changed, sha256, ignored: false, held: false })
                 })
                 .collect::<HashMap<_, _>>()
                 .into();
@@ -458,7 +453,7 @@ mod tests {
         let stamp = |state: &str| Stamp {
             size: 0,
             changed: None,
-            sha256: state.to_string(),
+            sha256: shared(state),
             ignored: false,
             held: false,
         };

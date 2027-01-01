@@ -6,8 +6,10 @@
 
 mod answer;
 mod commands;
+mod common;
 mod diff;
 mod files;
+mod gone;
 mod graph;
 mod language;
 mod made;
@@ -16,6 +18,7 @@ mod places;
 mod reader;
 mod states;
 pub mod store;
+mod texts;
 mod trees;
 mod words;
 
@@ -36,7 +39,7 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Condvar, Mutex, RwLock, RwLockReadGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, RwLockReadGuard, Weak};
 use std::time::Instant;
 use store::Store;
 use words::{Code, Names, Sort, Sought};
@@ -202,6 +205,8 @@ pub struct Facts {
     built: PathBuf,
     reader: Option<Sender<reader::Order>>,
     names: Option<names::Watch>,
+    /// These facts themselves, for whoever still reads for them when nobody else has them any more.
+    this: OnceLock<Weak<Self>>,
 }
 
 /// A reader with the commands of the build, when it goes by them.
@@ -315,7 +320,19 @@ impl Facts {
                 .spawn(move || readers.serve(store, &shared, &orders))
                 .map(|_| order)
         });
-        Ok(Self { shared, built, reader: reader.transpose()?, names })
+        Ok(Self { shared, built, reader: reader.transpose()?, names, this: OnceLock::new() })
+    }
+
+    /// The same for many. What is being read keeps them until it is in the store, so that nobody opens the same tree
+    /// anew beside it.
+    fn shared(self) -> Arc<Self> {
+        let shared = Arc::new(self);
+        let _ = shared.this.set(Arc::downgrade(&shared));
+        shared
+    }
+
+    fn this(&self) -> Option<Arc<Self>> {
+        self.this.get().and_then(Weak::upgrade)
     }
 
     /// Of the function written in these lines of a file: who calls it, what it calls, how far a change reaches and what
@@ -612,7 +629,7 @@ impl Facts {
                     *shared.seen.write().unwrap_or_else(|broken| broken.into_inner()) = looking.seen.clone();
                     *looked() = Some((start, Arc::downgrade(&graph)));
                     if let Some(names) = &self.names {
-                        names.renew(&looking.seen);
+                        names.renew(&looking.seen, self.this());
                     }
                 }
                 let files = looking.seen.clone();
@@ -662,7 +679,7 @@ impl Facts {
                 unread.waiting.extend(order.iter().map(|unit| unit.unit.clone()));
                 ordered.extend(order.iter().map(|unit| (unit.unit.clone(), unit.state.clone())));
                 // The thread ends only with this value.
-                let _ = reader.send(order);
+                let _ = reader.send((order, self.this()));
             }
         }
         let mut behind = Behind { held, ..Behind::default() };

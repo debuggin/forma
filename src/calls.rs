@@ -1,6 +1,7 @@
 //! Who calls a function and what it calls, as the compilers know it. This is the one place where it comes into an
 //! answer.
 
+use crate::askers::Asker;
 use crate::facts::{Facts, Known, Language, Moment, Projects, Written, by_name, working_tree, written};
 use crate::find::Counted;
 use anyhow::{Context, Result, bail};
@@ -225,14 +226,18 @@ static UPDATING: Mutex<BTreeMap<PathBuf, bool>> = Mutex::new(BTreeMap::new());
 
 /// Has read what has changed in the trees these paths are in, and returns at once. For each tree one update runs at a
 /// time: a wish that comes meanwhile joins it. Where a question that began at `since` has looked at the files itself, there
-/// is nothing to do.
-pub fn update(paths: Vec<PathBuf>, since: Option<Instant>) {
+/// is nothing to do. Whoever has asked keeps these trees; what the server wishes for itself nobody keeps.
+pub fn update(paths: Vec<PathBuf>, since: Option<Instant>, asker: Option<Asker>) {
     let Some(projects) = TREES.get() else { return };
     let updating = || UPDATING.lock().unwrap_or_else(|broken| broken.into_inner());
     std::thread::spawn(move || {
         let roots: BTreeSet<PathBuf> = paths.iter().filter_map(|path| projects.root(path)).collect();
         for root in roots {
-            if let (Some(since), Known::Loaded(facts)) = (since, projects.known(&root))
+            if let Some(asker) = asker {
+                projects.keep(&root, asker);
+            }
+            if let Some(since) = since
+                && let Known::Loaded(facts) = asker.unwrap_or(Asker::UNSEEN).during(|| projects.known(&root))
                 && facts.is_up_to_date(since)
             {
                 continue;
@@ -263,6 +268,13 @@ pub fn update(paths: Vec<PathBuf>, since: Option<Instant>) {
             });
         }
     });
+}
+
+/// This one has ended and asks no more.
+pub(crate) fn let_go(asker: Asker) {
+    if let Some(projects) = TREES.get() {
+        projects.let_go(asker);
+    }
 }
 
 /// What is known of a tree cannot be read: nothing that was asked wrongly.

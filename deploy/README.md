@@ -161,7 +161,7 @@ The server keeps what it knows about a worktree in memory while somebody works w
 of a session there until every program that asked about it has ended, or the worktree is deleted. After that, the next query
 loads it again from the store. What several worktrees of a repository have in common is in memory once.
 As an example: with a repository of about 1,300 C++ sources and some smaller ones, the server took about 50 MB before
-anybody asked, 1 GB for 12 worktrees in use at the same time, and 3.9 GB for 122.
+anybody asked, 1 GB for 12 worktrees in use at the same time, and 3.7 GB for 121.
 
 The server sees which program is at the other end of a connection only on Windows and Linux, and only if that program runs
 on the same machine. On macOS, or if the query comes from WSL or another machine, it keeps the worktree until the worktree

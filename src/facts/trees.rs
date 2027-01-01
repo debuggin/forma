@@ -367,6 +367,7 @@ impl Project {
 
     /// The folder of this tree is gone, and with it all that somebody has kept of it.
     pub(super) fn leave(&self, root: &Path) {
+        gone::forget(root, &self.this);
         let tree = lock(&self.open).remove(root);
         let stays: Vec<Stay> = lock(&self.kept).values_mut().filter_map(|trees| trees.remove(root)).collect();
         drop((tree, stays));
@@ -723,17 +724,34 @@ mod tests {
         let projects = Projects::default();
         projects.put(project(folder.path(), "one"));
         let trees = &projects.open()[0];
-        // Another tree of the same repository, which nobody opens a further one after.
-        let root = plain(&folder.path().canonicalize().unwrap()).join("other");
-        let own = folder.path().join("one/.git/worktrees/other");
-        std::fs::create_dir_all(&own).unwrap();
-        std::fs::write(own.join("commondir"), "../..").unwrap();
-        std::fs::create_dir(&root).unwrap();
-        std::fs::write(root.join(".git"), format!("gitdir: {}", own.display())).unwrap();
-        until(|| matches!(projects.known(&root), Known::Loaded(_)));
-        let last = lock(&lock(&trees.open)[&root].state).last.clone();
-        std::fs::remove_dir_all(&root).unwrap();
-        until(|| last.strong_count() == 0 && !lock(&trees.open).contains_key(&root));
+        // Other trees of the same repository in a folder of their own, which nobody opens a further one after.
+        let place = plain(&folder.path().canonicalize().unwrap()).join("trees");
+        let make = |name: &str| {
+            let (root, own) = (place.join(name), folder.path().join("one/.git/worktrees").join(name));
+            std::fs::create_dir_all(&own).unwrap();
+            std::fs::write(own.join("commondir"), "../..").unwrap();
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join(".git"), format!("gitdir: {}", own.display())).unwrap();
+            until(|| matches!(projects.known(&root), Known::Loaded(_)));
+            let last = lock(&lock(&trees.open)[&root].state).last.clone();
+            (root, last)
+        };
+        let is_gone = |(root, last): &(PathBuf, Weak<Facts>)| {
+            last.strong_count() == 0 && !lock(&trees.open).contains_key(root)
+        };
+        let (one, mut other) = (make("other"), make("further"));
+        std::fs::remove_dir_all(&one.0).unwrap();
+        until(|| is_gone(&one));
+        assert!(!is_gone(&other));
+        // The folder they stand in goes as well, and comes again.
+        for _ in 0..3 {
+            std::fs::remove_dir_all(&place).unwrap();
+            until(|| is_gone(&other));
+            let again = make("other");
+            std::fs::remove_dir_all(&again.0).unwrap();
+            until(|| is_gone(&again));
+            other = make("further");
+        }
     }
 
     #[test]

@@ -468,7 +468,7 @@ impl Graph {
             };
             writeln!(more, " {who} may call it as {}", named(&for_others)).unwrap();
         }
-        let is_named = |pointer, what: &str| {
+        let is_named = |pointer: bool, what: &str| {
             !pointer && language.map_or(what == word, |language| language.same(what, word))
         };
         let mut open = self.open(is_named);

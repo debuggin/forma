@@ -298,6 +298,15 @@ class Discovery(unittest.TestCase):
             self.file(self.root / "out/compile_commands.json", json.dumps([{"file": str(source / "a.cpp")}]))
             self.assertEqual(tools.database(root), root / "out")
 
+    def test_a_working_tree_inside_has_a_database_of_its_own(self):
+        other = self.root / "worktrees/other"
+        for root, age in [(self.root, 60), (other, 0)]:
+            database = self.file(root / "out/compile_commands.json", json.dumps([{"file": str(root / "a.cpp")}]))
+            os.utime(database, (1000 - age, 1000 - age))
+        self.file(other / ".git", "gitdir: elsewhere")
+        self.assertEqual(tools.database(self.root), self.root / "out")
+        self.assertEqual(tools.database(other), other / "out")
+
     def test_add_finds_the_build_and_preserves_explicit_settings(self):
         self.tool("go", "go version go1.27.4", "go/bin")
         self.tool("dotnet", "11.0.101 [sdk]", "dotnet")

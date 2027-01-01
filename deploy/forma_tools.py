@@ -385,9 +385,15 @@ def program(place, key):
 
 
 def database(root):
-    # Build directories are often ignored by git. Prefer the latest database for this tree.
+    # Build directories are often ignored by git. Prefer the latest database for this tree. Another working tree or
+    # repository inside it has its own, and there can be many of them.
     tree = root.resolve()
-    for path in sorted(root.rglob("compile_commands.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True):
+    found = []
+    for folder, inside, files in os.walk(root):
+        inside[:] = [name for name in inside if not os.path.lexists(os.path.join(folder, name, ".git"))]
+        if "compile_commands.json" in files:
+            found.append(Path(folder, "compile_commands.json"))
+    for path in sorted(found, key=lambda p: p.stat().st_mtime_ns, reverse=True):
         files = (Path(c["file"]) for c in commands(path.parent) if c.get("file"))
         if any(file.is_absolute() and file.resolve().is_relative_to(tree) for file in files):
             return path.parent

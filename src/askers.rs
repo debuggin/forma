@@ -307,7 +307,8 @@ mod system {
                 }
                 OwnedFd::from_raw_fd(file as i32)
             };
-            AsyncFd::with_interest(file, Interest::READABLE).ok().map(Self)
+            // SAFETY: the file is open and stays the same for as long as this has it.
+            unsafe { AsyncFd::register_with_interest(file, Interest::READABLE) }.ok().map(Self)
         }
 
         /// The file can be read once the process has ended.

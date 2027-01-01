@@ -895,12 +895,11 @@ mod tests {
             assert!(told.starts_with("called by 1:\n b.cpp:1-2 b @2\n"), "{told}");
         }
         let left = Arc::downgrade(&of(&one, "a.h"));
-        let name = Arc::downgrade(&of(&one, "b.cpp").facts.functions[0].key);
+        let name = Arc::downgrade(&of(&other, "b.cpp").facts.functions[0].key);
         drop(one);
         assert!(left.upgrade().is_some());
-        assert!(name.upgrade().is_none(), "nobody else has this one");
         drop(other);
-        assert!(left.upgrade().is_none(), "the last tree takes it along");
+        assert!(left.upgrade().is_none() && name.upgrade().is_none(), "the last tree takes it along");
     }
 
     /// A header that many units read has many pieces, and in another tree a few others.

@@ -138,7 +138,7 @@ fn open(
 }
 
 /// Ask the same program as run.sh add, without the token. Only the new project is opened.
-fn add(root: &Path, python: &Path, places: &Places) -> Result<()> {
+fn add(root: &Path, asker: Asker, python: &Path, places: &Places) -> Result<()> {
     let projects = TREES.get().context("the projects are not open")?;
     let mut known = projects.languages(root).unwrap_or_default();
     // The database may have been made since the last session.
@@ -160,9 +160,9 @@ fn add(root: &Path, python: &Path, places: &Places) -> Result<()> {
         let stores = PathBuf::from(std::env::var_os(STORES_VAR).context(STORES_VAR)?);
         if let Some(trees) = open(Path::new(file), &stores, places, &discovery, &mut Vec::new())? {
             projects.put(trees);
-            update(vec![root.to_path_buf()], None, None);
         }
     }
+    update(vec![root.to_path_buf()], None, Some(asker));
     Ok(())
 }
 
@@ -318,7 +318,7 @@ async fn answer(State(door): State<Arc<Door>>, request: Request) -> Response {
                 if let Some(projects) = TREES.get() {
                     notice = projects.notice(&folder, None);
                 }
-                discover(std::slice::from_ref(&folder), None);
+                asker.during(|| discover(std::slice::from_ref(&folder), None));
                 update(vec![folder], None, Some(asker));
             }
             (StatusCode::ACCEPTED, notice).into_response()
@@ -327,7 +327,7 @@ async fn answer(State(door): State<Arc<Door>>, request: Request) -> Response {
     }
 }
 
-fn begin(discovery: &Value, folders: std::sync::mpsc::Receiver<PathBuf>) -> Result<()> {
+fn begin(discovery: &Value, folders: std::sync::mpsc::Receiver<(PathBuf, Asker)>) -> Result<()> {
     let places = Places::new(std::thread::available_parallelism().map_or(4, usize::from));
     let projects = projects(discovery, &places)?;
     if SETUP.get().is_some() || !projects.open().is_empty() || !projects.broken.is_empty() {
@@ -339,8 +339,9 @@ fn begin(discovery: &Value, folders: std::sync::mpsc::Receiver<PathBuf>) -> Resu
     }
     if let Some(python) = std::env::var_os("FORMA_PYTHON") {
         std::thread::spawn(move || {
-            for root in folders {
-                let failed = add(&root, Path::new(&python), &places).err().map(|error| format!("{error:#}"));
+            for (root, asker) in folders {
+                let failed =
+                    add(&root, asker, Path::new(&python), &places).err().map(|error| format!("{error:#}"));
                 if let Some(why) = &failed {
                     tracing::error!("{} was not set up: {why}", root.display());
                 }

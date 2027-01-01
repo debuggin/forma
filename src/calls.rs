@@ -20,8 +20,9 @@ pub static TREES: OnceLock<Projects> = OnceLock::new();
 /// A session can take searches before it knows which readers are available.
 pub static OPENING: AtomicBool = AtomicBool::new(false);
 
-/// Only the installed server has the helper that sets up readers. It takes one tree at a time.
-pub static SETUP: OnceLock<Sender<PathBuf>> = OnceLock::new();
+/// Only the installed server has the helper that sets up readers. It takes one tree at a time, with whoever has asked about
+/// it and keeps it then.
+pub static SETUP: OnceLock<Sender<(PathBuf, Asker)>> = OnceLock::new();
 
 /// The trees a project could not be made for, each with the reason.
 pub static NOT_SET_UP: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
@@ -52,7 +53,7 @@ fn discover_if(paths: &[PathBuf], needs: impl Fn(&Path, &BTreeSet<Language>) -> 
         if known.as_ref().is_some_and(|known| !needs(path, known)) {
             continue;
         }
-        let _ = setup.send(root);
+        let _ = setup.send((root, Asker::now()));
     }
 }
 
